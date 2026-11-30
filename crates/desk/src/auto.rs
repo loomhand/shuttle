@@ -183,13 +183,13 @@ mod tests {
                 "desk_key",
                 Os::Windows,
                 &none,
-                "hotkey: Background delivery of ctrl+b is not available on this modern XAML / UWP target (hwnd 5): the UIA accelerator route failed: matched AcceleratorKey `Ctrl+B`, but Invoke / Toggle failed: 0x80004005. Posted WM_KEYDOWN/UP is ignored by this target.",
+                "hotkey: ctrl+b on hwnd 5: matched AcceleratorKey `Ctrl+B`, but Invoke / Toggle failed: TogglePattern.Toggle: 0x80004005, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
             ),
             (
                 "desk_key",
                 Os::Windows,
                 &none,
-                "hotkey: the UI Automation accelerator scan for ctrl+b on hwnd 5 did not finish within 4 s; a UIA provider in the target app is likely unresponsive, and an Invoke or Toggle may already have reached it. No key messages were sent. The effect is unknown; inspect the target state before another action.",
+                "hotkey: ctrl+b on hwnd 5: the UI Automation accelerator scan did not finish within 4 s; a UIA provider in the target app is likely unresponsive, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
             ),
         ] {
             assert!(!pre_send(tool, os, args, e), "{tool} {e}");
