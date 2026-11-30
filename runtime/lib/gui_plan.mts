@@ -901,13 +901,13 @@ async function spot(r: Recorded | undefined, target: string, w: Win, rec: Rec, a
   const roots = !!r?.root
   const missed: string[] = []
   let v: View | undefined
-  const settled = async (p: [number, number]): Promise<[number, number]> => {
+  const moved = async (): Promise<[number, number] | null> => {
     const of = v?.of ?? (ANDROID ? undefined : host(w, ws))
-    if (!of?.bounds) return p
+    if (!of?.bounds) return null
     const list = await desk.windows(); const get = (x: Win) => list.find((y) => y.id === x.id && y.pid === x.pid)
     const [now, fresh] = [get(of), get(w)]
     if (now?.stale || fresh?.stale) throw new Surprise(`"${w.title}" did not answer the window list in time, so where it is now is unknown and nothing was clicked`, await seen())
-    if (now && fresh && isDeepStrictEqual(now.bounds, of.bounds)) return p
+    if (now && fresh && isDeepStrictEqual(now.bounds, of.bounds)) return null
     if (!now || !fresh || again) throw new Surprise(`"${w.title}" moved, changed size or closed while its target was found in its shot, so nothing was clicked`, await seen())
     return spot(r, target, fresh, rec, true, list)
   }
@@ -920,7 +920,7 @@ async function spot(r: Recorded | undefined, target: string, w: Win, rec: Rec, a
     const [x, y] = [(area.left ?? 0) + m.x / k + (r.offset?.[0] ?? 0), (area.top ?? 0) + m.y / k + (r.offset?.[1] ?? 0)]
     tick('crop', t0); rec.p = +m.score.toFixed(2)
     t0 = Date.now(); const c = m.score >= MATCH_BAR ? await placed(x, y, w, roots) : null; tick('check', t0)
-    if (c?.ok) { rec.how = 'crop'; return settled([x, y]) }
+    if (c?.ok) { rec.how = 'crop'; return await moved() ?? [x, y] }
     missed.push(c ? `the recorded crop matched ${told(c)}` : `the recorded crop matched nothing (best ${rec.p})`)
   }
   try {
@@ -931,7 +931,8 @@ async function spot(r: Recorded | undefined, target: string, w: Win, rec: Rec, a
     const g = await grounded(x, y, target, w, v, roots)
     rec.ground_hit = g.what.slice(0, 80); rec.checked = g.check; rec.p = g.p; rec.p_zoom = g.p_zoom; rec.p_full = g.p_full
     const c = g.ok ? await placed(x, y, w, roots) : g
-    if (c.ok) { rec.how = 'ground'; return await settled([x, y]) }
+    if (c.ok) { rec.how = 'ground'; return await moved() ?? [x, y] }
+    const p = await moved(); if (p) return p
     missed.push(`grounding pointed at ${told(c)}`)
   } catch (e: unknown) {
     if (!r || spent(e) || e instanceof Surprise) throw e

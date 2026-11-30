@@ -329,6 +329,42 @@ test('grounding on a window that moves while the model grounds its target ground
   }
 })
 
+test('grounding on a window that moves so far while the model grounds its target that the old point lies outside it grounds again, and stops when it moves again or closes', async (t) => {
+  const stop = /^"notes.txt - Mousepad" moved, changed size or closed while its target was found in its shot, so nothing was clicked/
+  for (const [moves, gone, grounded, reason, clicked] of [
+    [0, false, [900], /^no element matches "the Save button"; grounding pointed at image under window "Desktop", which lies outside the plan window/, []],
+    [1, false, [250, 850], null, ['850,290']],
+    [2, false, [250, 850], stop, []],
+    [1, true, [250], stop, []],
+  ] as const) {
+    const clicks: string[] = []; const grounds: number[] = []
+    const places = [[600, 50, 500, 400], [0, 50, 500, 400]]
+    let at: number[] | null = [0, 50, 500, 400]
+    const pad = { id: '6/1', title: 'notes.txt - Mousepad', role: 'window', pid: process.pid, active: true }
+    const inside = (x: number) => !!at && x >= (at[0] ?? 0) && x < (at[0] ?? 0) + (at[2] ?? 0)
+    await daemon(t, ({ tool, args }) => {
+      if (tool === 'desk_windows') return JSON.stringify(at ? [{ ...pad, bounds: at }] : [])
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: { ...pad, bounds: at }, truncated: false, nodes: [{ ref: 0, id: '6/1', parent: -1, depth: 0, role: 'window', name: pad.title, states: ['showing'] }] })
+      if (tool === 'desk_screen') return '{"width":1280,"height":800}'
+      if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(Number(args.w ?? 1280), Number(args.h ?? 800)).toString('base64') }
+      if (tool === 'model_ground') {
+        const x = moves ? (at?.[0] ?? 0) + 250 : 900; grounds.push(x)
+        if (grounds.length <= moves) at = gone ? null : places.shift() ?? at
+        return JSON.stringify({ x, y: 290, usage })
+      }
+      if (tool === 'desk_at') return JSON.stringify(inside(Number(args.x)) ? { found: { ref: 1, id: '6/2', parent: 0, depth: 1, role: 'image', name: '', states: [] }, path: [{ id: '6/1', role: 'window', name: pad.title }], pid: process.pid } : { found: { ref: 1, id: '9/2', parent: 0, depth: 1, role: 'image', name: '', states: [] }, path: [{ id: '9/1', role: 'window', name: 'Desktop' }], pid: 1 })
+      if (tool === 'model_decide') return JSON.stringify({ answers: { on: { probability: 0.95 } }, served: { model: 'm', build: BUILD, id: null }, usage })
+      if (tool === 'desk_click') clicks.push(`${args.x},${args.y}`)
+      return '{"ok":true}'
+    })
+    const r = await main({ steps: [{ click: 'the Save button' }] })
+    const label = `${moves} ${gone} ${JSON.stringify(r)}`
+    assert.deepEqual([grounds, clicks], [grounded, clicked], label)
+    if (reason) assert.match(r.escalate?.reason ?? '', reason, label)
+    else assert.equal(r.ok, true, label)
+  }
+})
+
 test('grounding stops without a click when the window list read before the click marks the window stale with its old bounds', async (t) => {
   const clicks: string[] = []; let grounded = false
   const pad = { id: '6/1', title: 'notes.txt - Mousepad', role: 'window', pid: process.pid, active: true, bounds: [100, 50, 640, 480] }
