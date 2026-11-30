@@ -488,6 +488,28 @@ test('a background click with a button, count or modifiers goes into the plan wi
   assert.deepEqual(heard.unverified, [{ step: 1, note }], JSON.stringify(heard))
 })
 
+test('a Windows background click with a button or count goes into the plan window in its image pixels, and one with modifiers stops with nothing sent', { skip: process.platform !== 'win32' }, async (t) => {
+  const win = { ...notepad(), bounds: [100, 50, 600, 400] }
+  const file = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'button', name: 'report.txt', states: ['showing'], bounds: [300, 250, 40, 20] }
+  for (const [step, click] of [
+    [{ click: 'report.txt', count: 2 }, { x: 440, y: 420, count: 2, window: win.title, pid: 4 }],
+    [{ click: 'report.txt', button: 'right' }, { x: 440, y: 420, button: 'right', window: win.title, pid: 4 }],
+    [{ click: 'report.txt', mods: ['shift'] as string[] }, null],
+  ] as const) {
+    const d = desktop([user(), win], ({ tool }) => {
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: [root('window', win.title), file] })
+      if (tool === 'desk_read') return JSON.stringify(file)
+      if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(1200, 800).toString('base64') }
+      return undefined
+    })
+    await daemon(t, d.reply)
+    const r = await main({ steps: [{ app: 'Notepad' }, step] })
+    assert.equal(r.ok, !!click, JSON.stringify(r))
+    assert.deepEqual(sent(d.calls, 'desk_click'), click ? [click] : [], JSON.stringify(step))
+    if (!click) assert.equal(r.escalate?.reason, 'a background click with modifiers reaches "Untitled - Notepad" only on macOS')
+  }
+})
+
 test('a background check whose state cannot be read after its press says the control was pressed', async (t) => {
   let pressed = false
   const box = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'checkbox', name: 'Wrap lines', states: ['showing'] }
