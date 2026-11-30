@@ -62,8 +62,14 @@ async fn listening(
         match child.as_mut().map(Child::try_wait) {
             Some(Ok(Some(status))) => return Err(exited(status)),
             None => {
+                #[cfg(target_os = "macos")]
+                let ended = ended(endpoint);
                 if let Ok(e) = std::fs::read_to_string(failed(endpoint)) {
                     return Err(format!("the daemon did not start: {e}"));
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(e) = ended {
+                    return Err(e);
                 }
             }
             _ => {}
@@ -97,6 +103,22 @@ async fn opened_error(endpoint: &str, e: String) -> String {
     e
 }
 
+#[cfg(target_os = "macos")]
+fn ended(endpoint: &str) -> Option<String> {
+    let pid: u32 = std::fs::read_to_string(started(endpoint))
+        .ok()?
+        .parse()
+        .ok()?;
+    let gone = crate::signal_pid(pid, 0) == 0
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    gone.then(|| {
+        format!(
+            "the daemon (pid {pid}) exited before it listened; run `{} serve` to see why",
+            crate::NAME
+        )
+    })
+}
+
 fn exited(status: ExitStatus) -> String {
     format!(
         "the daemon exited with {status}; run `{} serve` to see why",
@@ -111,6 +133,7 @@ async fn start(endpoint: &str) -> Result<Option<Child>, String> {
         .map_err(|e| format!("locate this program: {e}"))?;
     if let Some(app) = app_bundle(&exe) {
         let _ = std::fs::remove_file(failed(endpoint));
+        let _ = std::fs::remove_file(started(endpoint));
         // TCC attributes a daemon LaunchServices starts to its app, not to the terminal or agent that runs `mcp`
         let status = open_command(app, endpoint)
             .status()
@@ -155,6 +178,10 @@ fn daemon(exe: &Path, endpoint: &str) -> Command {
 
 pub(crate) fn failed(endpoint: &str) -> PathBuf {
     format!("{endpoint}.err").into()
+}
+
+pub(crate) fn started(endpoint: &str) -> PathBuf {
+    format!("{endpoint}.pid").into()
 }
 
 pub(crate) fn app_bundle(exe: &Path) -> Option<&Path> {
@@ -267,6 +294,40 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "{:?}",
             started.elapsed()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_daemon_started_through_its_app_that_ends_before_it_listens_is_answered_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = dir.path().join("desk.sock").to_string_lossy().into_owned();
+        let out = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+            .output()
+            .unwrap();
+        let pid: u32 = String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        std::fs::write(started(&endpoint), pid.to_string()).unwrap();
+        let at = endpoint.clone();
+        let waiting = tokio::spawn(async move { listening(&at, None).await.map(drop) });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(crate::signal_pid(pid, libc::SIGKILL), 1);
+        let killed = std::time::Instant::now();
+        let err = waiting.await.unwrap().unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "the daemon (pid {pid}) exited before it listened; run `shuttle serve` to see why"
+            )
+        );
+        assert!(
+            killed.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            killed.elapsed()
         );
     }
 
