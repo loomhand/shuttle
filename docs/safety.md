@@ -103,7 +103,7 @@ With `[desk] input = "background"` ([config.md](config.md#desk-input)), shuttle 
 
 The driver refuses or cannot deliver some input in the background:
 - macOS drag and drop follows the real pointer;
-- modifier clicks need the foreground;
+- on Windows and Linux, modifier clicks need the foreground;
 - some toolkits (Tk, LibreOffice) refuse background input;
 - on macOS a key combination reaches a menu item only while the app keeps that item enabled; some apps disable items while they are not in front, such as TextEdit's Format > Font, and the keys then reach nothing: use a menu step or foreground input;
 - on X11, GTK and Chromium ignore synthetic events, and Chrome drops core keyboard input while a second master keyboard exists. Second-cursor delivery needs a real Xorg server and `/dev/uinput`.
