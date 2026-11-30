@@ -1117,6 +1117,10 @@ pub fn key_combos(binding: &str) -> (Option<String>, Option<String>) {
     (mnemonic, shortcut)
 }
 
+pub fn placeless(bus: &str) -> bool {
+    lock(&SCREEN_COORDS).get(bus) == Some(&false)
+}
+
 fn first_wake(bus: &str) -> bool {
     let mut woken = lock(&WOKEN);
     !woken.contains(bus) && woken.insert(bus.to_owned())
@@ -2264,6 +2268,15 @@ mod tests {
         assert!(answers_screen_coords("Chromium", "156.0.8078.47"));
         assert!(answers_screen_coords("Qt", "6.4.2"));
         assert!(answers_screen_coords("", ""));
+    }
+
+    #[test]
+    fn only_an_app_read_as_one_without_screen_coordinates_is_placeless() {
+        lock(&SCREEN_COORDS).insert(":1.901".to_owned(), false);
+        lock(&SCREEN_COORDS).insert(":1.902".to_owned(), true);
+        assert!(placeless(":1.901"));
+        assert!(!placeless(":1.902"));
+        assert!(!placeless(":1.903"));
     }
 
     #[test]

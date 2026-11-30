@@ -87,7 +87,18 @@ impl Spi {
 
 impl Access for Spi {
     fn frames(&mut self) -> Result<Vec<Frame>, String> {
-        let mut frames: Vec<Frame> = self.listed()?.into_iter().map(frame).collect();
+        let mut listed = self.listed()?;
+        let pids: Vec<u32> = listed
+            .iter()
+            .filter(|f| unplaced(f))
+            .filter_map(|f| f.pid)
+            .collect();
+        if !pids.is_empty()
+            && let Some(clients) = self.shm(|g| g.clients_of(&pids))
+        {
+            place(&mut listed, &clients, unplaced);
+        }
+        let mut frames: Vec<Frame> = listed.into_iter().map(frame).collect();
         let Some(Some((w, pid, title))) =
             self.shm(|g| Ok(g.active().and_then(|w| Some((w, g.pid(w), g.title(w)?)))))
         else {
@@ -229,6 +240,39 @@ fn frame(f: atspi::Frame) -> Frame {
         title: f.name,
         bounds: f.bounds,
         ..Frame::default()
+    }
+}
+
+fn unplaced(f: &atspi::Frame) -> bool {
+    f.bounds.is_none() && atspi::placeless(&f.obj.bus)
+}
+
+fn place(
+    frames: &mut [atspi::Frame],
+    clients: &[(u32, String, [i32; 4])],
+    wants: impl Fn(&atspi::Frame) -> bool,
+) {
+    let found: Vec<(usize, [i32; 4])> = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| wants(f))
+        .filter_map(|(i, f)| {
+            let pid = f.pid?;
+            let twin = frames
+                .iter()
+                .filter(|g| g.pid == f.pid && g.name == f.name)
+                .nth(1);
+            let mut of = clients
+                .iter()
+                .filter(|(p, title, _)| *p == pid && *title == f.name);
+            match (of.next(), of.next(), twin) {
+                (Some((_, _, rect)), None, None) => Some((i, *rect)),
+                _ => None,
+            }
+        })
+        .collect();
+    for (i, rect) in found {
+        frames[i].bounds = Some(rect);
     }
 }
 
@@ -775,6 +819,54 @@ mod tests {
         assert_eq!(frame(atspi::Frame { bounds: None, ..f }).bounds, None);
     }
 
+    #[test]
+    fn a_gtk_4_frame_takes_the_rectangle_of_the_one_x_client_of_its_pid_and_title() {
+        let mut frames = vec![
+            gtk4("notes - Text Editor", Some(7)),
+            gtk4("Preferences", Some(7)),
+            atspi::Frame {
+                bounds: Some([0, 27, 827, 517]),
+                ..gtk4("a.txt - Mousepad", Some(9))
+            },
+            gtk4("Preferences", None),
+        ];
+        let clients = [
+            (7, "notes - Text Editor".to_owned(), [453, 283, 829, 518]),
+            (11, "Preferences".to_owned(), [10, 10, 400, 300]),
+            (7, "Preferences".to_owned(), [600, 200, 400, 300]),
+            (9, "a.txt - Mousepad".to_owned(), [1, 1, 1, 1]),
+        ];
+        place(&mut frames, &clients, |f| f.bounds.is_none());
+        let got: Vec<_> = frames.iter().map(|f| f.bounds).collect();
+        assert_eq!(
+            got,
+            [
+                Some([453, 283, 829, 518]),
+                Some([600, 200, 400, 300]),
+                Some([0, 27, 827, 517]),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn frames_or_x_clients_that_share_a_process_and_title_take_no_rectangle() {
+        let clients = [
+            (7, "Untitled".to_owned(), [0, 0, 400, 300]),
+            (7, "Untitled".to_owned(), [30, 30, 400, 300]),
+            (7, "Notes".to_owned(), [60, 60, 400, 300]),
+        ];
+        let mut frames = vec![gtk4("Untitled", Some(7))];
+        place(&mut frames, &clients, |_| true);
+        assert_eq!(frames[0].bounds, None);
+        let mut frames = vec![gtk4("Notes", Some(7)), gtk4("Notes", Some(7))];
+        place(&mut frames, &clients, |_| true);
+        assert_eq!((frames[0].bounds, frames[1].bounds), (None, None));
+        let mut frames = vec![gtk4("Notes", Some(7))];
+        place(&mut frames, &clients, |_| false);
+        assert_eq!(frames[0].bounds, None);
+    }
+
     struct Seg {
         id: usize,
         size: (u16, u16),
@@ -794,6 +886,18 @@ mod tests {
             pid: Some(pid),
             active,
             ..Frame::default()
+        }
+    }
+
+    fn gtk4(name: &str, pid: Option<u32>) -> atspi::Frame {
+        atspi::Frame {
+            obj: Obj::parse("1.17/5").unwrap(),
+            role: 23,
+            name: name.into(),
+            states: 0,
+            pid,
+            stale: false,
+            bounds: None,
         }
     }
 
