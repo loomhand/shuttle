@@ -31,7 +31,7 @@ const SHUTTLE: [&str; 7] = [
 ];
 const CLASS: &str = "Background delivery is not available for target window class";
 const CLASS_KIND: &str = "on this event kind (";
-const XAML_HOTKEY: &str = "could not find a UIA AcceleratorKey";
+const XAML_HOTKEY: &str = "no UIA AcceleratorKey or";
 const MAC_HIDDEN: &str = "is minimized or its application is hidden";
 const MAC_OFF_SPACE: &str = "is not among the process's current AXWindows";
 const MAC_OCCLUDED: &str = "Background pointer press refused at screen";
@@ -125,7 +125,7 @@ mod tests {
             (
                 "desk_key",
                 Os::Windows,
-                "hotkey: hotkey on a modern XAML / UWP target (pid 4, hwnd 5) could not find a UIA AcceleratorKey or `(Ctrl+X)`-style name hint",
+                "hotkey: Background delivery of ctrl+s is not available on this modern XAML / UWP target (hwnd 5): no UIA AcceleratorKey or `(Ctrl+X)`-style name hint matches `ctrl+s` (scanned 40 element(s)); the action may sit behind a closed menu. Posted WM_KEYDOWN/UP is ignored by this target. Retry with delivery_mode:\"foreground\" to send the chord through SendInput, or `click` the matching element from get_window_state.",
             ),
             (
                 "desk_key",
@@ -178,6 +178,18 @@ mod tests {
                 Os::Mac,
                 &none,
                 "press_key: window 7 cannot receive input: the screen is locked",
+            ),
+            (
+                "desk_key",
+                Os::Windows,
+                &none,
+                "hotkey: earlier_call_failed: ctrl+b on hwnd 5: matched AcceleratorKey `Ctrl+B`, but Invoke / Toggle failed: TogglePattern.Toggle: 0x80004005, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
+            ),
+            (
+                "desk_key",
+                Os::Windows,
+                &none,
+                "hotkey: earlier_call_failed: ctrl+b on hwnd 5: the UI Automation accelerator scan did not finish within 4 s; a UIA provider in the target app is likely unresponsive, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
             ),
         ] {
             assert!(!pre_send(tool, os, args, e), "{tool} {e}");
