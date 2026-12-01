@@ -1,7 +1,5 @@
 //! Which refusals of background input auto input takes to the foreground: those raised before any input was sent.
 
-use serde_json::Value;
-
 use crate::desk::{
     BACKGROUND_DESKTOP, BACKGROUND_ELEMENT, BACKGROUND_NO_WINDOW, BACKGROUND_TARGET,
     BACKGROUND_TERMINAL, BACKGROUND_UIA,
@@ -31,6 +29,7 @@ const SHUTTLE: [&str; 7] = [
 ];
 const CLASS: &str = "Background delivery is not available for target window class";
 const CLASS_KIND: &str = "on this event kind (";
+const CLASS_OCCLUDED: &str = "background coordinate injection cannot reach this target at";
 const XAML_HOTKEY: &str = "no UIA AcceleratorKey or";
 const MAC_HIDDEN: &str = "is minimized or its application is hidden";
 const MAC_OFF_SPACE: &str = "is not among the process's current AXWindows";
@@ -39,7 +38,7 @@ const MAC_MENU_BEHIND: &str = "invoke_menu does not activate a background app";
 const MAC_CONSENT_PENDING: &str = "automation_consent_pending";
 
 /// Whether error `e` of background `tool` on `os` came before anything was delivered, so the foreground may run it once.
-pub(crate) fn pre_send(tool: &str, os: Os, args: &Value, e: &str) -> bool {
+pub(crate) fn pre_send(tool: &str, os: Os, e: &str) -> bool {
     if tool == "desk_press" && os != Os::Windows {
         return false;
     }
@@ -47,8 +46,7 @@ pub(crate) fn pre_send(tool: &str, os: Os, args: &Value, e: &str) -> bool {
         return true;
     }
     if e.contains(CLASS) {
-        let double = tool == "desk_click" && args["count"].as_u64().is_some_and(|c| c >= 2);
-        return !double && class_only(e);
+        return class_only(e) || e.contains(CLASS_OCCLUDED);
     }
     e.contains(XAML_HOTKEY)
         || (os == Os::Mac
@@ -69,18 +67,16 @@ fn class_only(e: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     const REFUSED: &str = "hotkey: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (key_combo). Retry this action with delivery_mode:\"foreground\"; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
+    const OCCLUDED: &str = "click: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (mouse_click): background coordinate injection cannot reach this target at (278,241) — it is occluded by another window (raising it would break the no-foreground contract). Escalate to delivery_mode:\"foreground\".. Retry this action with delivery_mode:\"foreground\"; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
     const TRIED: &str = "click: Background delivery is not available for target window class 'Foo' on this event kind (mouse_click): coordinate injection failed (x). Retry this action with delivery_mode:\"foreground\".";
 
     #[test]
     fn a_macos_key_whose_menu_item_is_disabled_in_the_background_goes_to_the_foreground() {
-        let none = json!({});
         let refused = "hotkey: Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window.";
-        assert!(pre_send("desk_key", Os::Mac, &none, refused));
+        assert!(pre_send("desk_key", Os::Mac, refused));
         for (tool, os) in [
             ("desk_key", Os::Windows),
             ("desk_key", Os::Linux),
@@ -89,13 +85,12 @@ mod tests {
             ("desk_press", Os::Mac),
             ("desk_act", Os::Mac),
         ] {
-            assert!(!pre_send(tool, os, &none, refused), "{tool} {os:?}");
+            assert!(!pre_send(tool, os, refused), "{tool} {os:?}");
         }
     }
 
     #[test]
     fn a_macos_save_waiting_on_consent_is_not_retried_but_a_denied_one_is() {
-        let none = json!({});
         let save = |cause: &str| {
             format!(
                 "hotkey: cmd+s is the key equivalent of File > Save. Key events do not reach a background app's menus, so no keys were sent. invoke_menu: path segment 1 is disabled while the app is in the background, and saving through TextEdit's scripting interface did not complete ({cause}). Nothing was saved. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window."
@@ -107,13 +102,12 @@ mod tests {
         let denied = save(
             "automation_denied: macOS does not allow Shuttle to control TextEdit. The user can allow it in System Settings > Privacy & Security > Automation",
         );
-        assert!(!pre_send("desk_key", Os::Mac, &none, &pending));
-        assert!(pre_send("desk_key", Os::Mac, &none, &denied));
+        assert!(!pre_send("desk_key", Os::Mac, &pending));
+        assert!(pre_send("desk_key", Os::Mac, &denied));
     }
 
     #[test]
     fn a_refusal_raised_before_any_input_goes_to_the_foreground() {
-        let none = json!({});
         for (tool, os, e) in [
             ("desk_key", Os::Windows, BACKGROUND_TARGET),
             ("desk_click", Os::Mac, BACKGROUND_NO_WINDOW),
@@ -122,6 +116,8 @@ mod tests {
             ("desk_press", Os::Windows, BACKGROUND_NO_POINT),
             ("desk_press", Os::Windows, BACKGROUND_ELEMENT),
             ("desk_key", Os::Windows, REFUSED),
+            ("desk_click", Os::Windows, REFUSED),
+            ("desk_click", Os::Windows, OCCLUDED),
             (
                 "desk_key",
                 Os::Windows,
@@ -143,56 +139,44 @@ mod tests {
                 "click: Background pointer press refused at screen (412, 300): window 81 of pid 7 is drawn over window 80 there",
             ),
         ] {
-            assert!(pre_send(tool, os, &none, e), "{tool} {e}");
+            assert!(pre_send(tool, os, e), "{tool} {e}");
         }
     }
 
     #[test]
     fn a_refusal_that_may_follow_delivered_input_stays_an_error() {
-        let none = json!({});
-        for (tool, os, args, e) in [
-            ("desk_click", Os::Windows, &none, TRIED),
-            ("desk_click", Os::Windows, &json!({"count": 2}), REFUSED),
-            ("desk_press", Os::Mac, &none, BACKGROUND_ELEMENT),
-            (
-                "desk_press",
-                Os::Windows,
-                &none,
-                crate::desk::BACKGROUND_TWINS,
-            ),
-            ("desk_act", Os::Mac, &none, crate::desk::BACKGROUND_TWINS),
+        for (tool, os, e) in [
+            ("desk_click", Os::Windows, TRIED),
+            ("desk_press", Os::Mac, BACKGROUND_ELEMENT),
+            ("desk_press", Os::Windows, crate::desk::BACKGROUND_TWINS),
+            ("desk_act", Os::Mac, crate::desk::BACKGROUND_TWINS),
             (
                 "desk_click",
                 Os::Windows,
-                &none,
                 "click: UIA pixel click timeout for pid 4. No fallback input was sent.",
             ),
             (
                 "desk_key",
                 Os::Windows,
-                &none,
                 "press_key: window 7 is minimized or its application is hidden",
             ),
             (
                 "desk_key",
                 Os::Mac,
-                &none,
                 "press_key: window 7 cannot receive input: the screen is locked",
             ),
             (
                 "desk_key",
                 Os::Windows,
-                &none,
                 "hotkey: earlier_call_failed: ctrl+b on hwnd 5: matched AcceleratorKey `Ctrl+B`, but Invoke / Toggle failed: TogglePattern.Toggle: 0x80004005, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
             ),
             (
                 "desk_key",
                 Os::Windows,
-                &none,
                 "hotkey: earlier_call_failed: ctrl+b on hwnd 5: the UI Automation accelerator scan did not finish within 4 s; a UIA provider in the target app is likely unresponsive, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
             ),
         ] {
-            assert!(!pre_send(tool, os, args, e), "{tool} {e}");
+            assert!(!pre_send(tool, os, e), "{tool} {e}");
         }
     }
 }

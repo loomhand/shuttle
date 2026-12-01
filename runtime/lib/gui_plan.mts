@@ -657,6 +657,7 @@ function changed(w: Win, note: string) { return `"${w.title}" changed while the 
 
 function frozen(w: Win, i: number, prev: Step | undefined) { return `"${w.title}" stopped answering accessibility${prev ? ` after step ${i - 1} ${JSON.stringify(unrecorded(prev))}` : ''}: its app is busy or hung; wait and continue from step ${i}, or close it` }
 function titles(ws: Win[]) { return ws.filter((x) => x.title && !isShell(x)).map((x) => x.title) }
+function unlisted(w: Win) { return `"${w.title}" did not answer the window list in time, so where it is now is unknown and nothing was clicked` }
 function unresponsive(app: string, w: Win) { return `app "${app}" is not answering accessibility: "${w.title}" (pid ${w.pid ?? 'unknown'}) is busy or hung; wait and retry, or close it; a launch would open a second instance` }
 function unanswered(title: string) { return `"${title}" answers no accessibility calls (a dialog opened by an accessibility action blocks its app, and a key would deadlock it): close it with {close: true}, then reopen it by its keyboard shortcut` }
 function isAlert(o: string) { return /^- alert/.test(o) }
@@ -901,13 +902,13 @@ async function spot(r: Recorded | undefined, target: string, w: Win, rec: Rec, a
   const roots = !!r?.root
   const missed: string[] = []
   let v: View | undefined
-  const settled = async (p: [number, number]): Promise<[number, number]> => {
+  const moved = async (): Promise<[number, number] | null> => {
     const of = v?.of ?? (ANDROID ? undefined : host(w, ws))
-    if (!of?.bounds) return p
+    if (!of?.bounds) return null
     const list = await desk.windows(); const get = (x: Win) => list.find((y) => y.id === x.id && y.pid === x.pid)
     const [now, fresh] = [get(of), get(w)]
-    if (now?.stale || fresh?.stale) throw new Surprise(`"${w.title}" did not answer the window list in time, so where it is now is unknown and nothing was clicked`, await seen())
-    if (now && fresh && isDeepStrictEqual(now.bounds, of.bounds)) return p
+    if (now?.stale || fresh?.stale) throw new Surprise(unlisted(w), await seen())
+    if (now && fresh && isDeepStrictEqual(now.bounds, of.bounds)) return null
     if (!now || !fresh || again) throw new Surprise(`"${w.title}" moved, changed size or closed while its target was found in its shot, so nothing was clicked`, await seen())
     return spot(r, target, fresh, rec, true, list)
   }
@@ -920,7 +921,7 @@ async function spot(r: Recorded | undefined, target: string, w: Win, rec: Rec, a
     const [x, y] = [(area.left ?? 0) + m.x / k + (r.offset?.[0] ?? 0), (area.top ?? 0) + m.y / k + (r.offset?.[1] ?? 0)]
     tick('crop', t0); rec.p = +m.score.toFixed(2)
     t0 = Date.now(); const c = m.score >= MATCH_BAR ? await placed(x, y, w, roots) : null; tick('check', t0)
-    if (c?.ok) { rec.how = 'crop'; return settled([x, y]) }
+    if (c?.ok) { rec.how = 'crop'; return await moved() ?? [x, y] }
     missed.push(c ? `the recorded crop matched ${told(c)}` : `the recorded crop matched nothing (best ${rec.p})`)
   }
   try {
@@ -931,7 +932,8 @@ async function spot(r: Recorded | undefined, target: string, w: Win, rec: Rec, a
     const g = await grounded(x, y, target, w, v, roots)
     rec.ground_hit = g.what.slice(0, 80); rec.checked = g.check; rec.p = g.p; rec.p_zoom = g.p_zoom; rec.p_full = g.p_full
     const c = g.ok ? await placed(x, y, w, roots) : g
-    if (c.ok) { rec.how = 'ground'; return await settled([x, y]) }
+    if (c.ok) { rec.how = 'ground'; return await moved() ?? [x, y] }
+    const p = await moved(); if (p) return p
     missed.push(`grounding pointed at ${told(c)}`)
   } catch (e: unknown) {
     if (!r || spent(e) || e instanceof Surprise) throw e
@@ -951,11 +953,13 @@ function pointer(s: Step) {
   return { ...(s.button && s.button !== 'left' ? { button: s.button } : {}), ...(s.count && s.count > 1 ? { count: s.count } : {}), ...(s.mods?.length ? { modifiers: s.mods } : {}) }
 }
 
-async function inWindow(w: Win, x: number, y: number): Promise<[number, number, desk.Target]> {
+async function inWindow(w: Win, x: number, y: number, s: Step): Promise<[number, number, desk.Target]> {
   if (!BG) return [x, y, FG]
-  const t = at(w); const to = listed.find((v) => v.title === t.window && v.pid === t.pid)
-  if (!MAC || !to?.bounds) {
-    if (!AUTO) throw new Surprise(MAC ? `"${w.title}" has no screen bounds, and a background click with a button, count or modifiers needs them to reach its window` : `a background click with a button, count or modifiers reaches "${w.title}" only on macOS`, await seen())
+  const t = at(w); const own = MAC || (OS === 'win32' && !s.mods?.length && s.button !== 'middle')
+  const v = own ? (await desk.windows()).find((v) => v.title === t.window && v.pid === t.pid) : undefined
+  const to = v?.stale ? undefined : v
+  if (!own || !to?.bounds) {
+    if (!AUTO) throw new Surprise(!own ? (OS === 'win32' ? `a background click with modifiers or the middle button reaches "${w.title}" only on macOS` : `a background click with a button, count or modifiers does not reach "${w.title}" on this desktop`) : v?.stale ? unlisted(w) : v ? `"${w.title}" has no screen bounds, and a background click with a button, count or modifiers needs them to reach its window` : `"${w.title}" is no longer in the window list, so nothing was clicked`, await seen())
     await front(w); return [x, y, FG]
   }
   const k = (await desk.shot({ window: t.window, pid: t.pid ?? undefined })).readUInt32BE(16) / to.bounds[2]
@@ -1701,7 +1705,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   if (s.click && Object.keys(pointer(s)).length) {
     const b = (await desk.read(hit.n.id)).bounds ?? hit.n.bounds
     if (!b) throw new Surprise(`${rec.ref} has no screen position for a ${s.button ?? ''} click`, await seen())
-    const [x, y, into] = await inWindow(w, b[0] + b[2] / 2, b[1] + b[3] / 2)
+    const [x, y, into] = await inWindow(w, b[0] + b[2] / 2, b[1] + b[3] / 2, s)
     const c = into === FG && !hit.n.role.startsWith('menu') ? await placed(x, y, w) : null
     if (c?.check === 'covered-hit' || c?.check === 'foreign-hit') throw new Surprise(`the centre of ${rec.ref} is on ${told(c)}, so the click was not sent`, await seen())
     t0 = Date.now(); const sent = await desk.click(x, y, { ...pointer(s), ...into }); pressedId = hit.n.id; tick('act', t0)

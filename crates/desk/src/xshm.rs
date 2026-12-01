@@ -14,8 +14,8 @@ use x11rb::protocol::shm::ConnectionExt as _;
 use x11rb::protocol::xinput::{ConnectionExt as _, DeviceType};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, GetGeometryReply,
-    GetWindowAttributesReply, GrabMode, GrabStatus, ImageFormat, ImageOrder, MapState, Rectangle,
-    Window, WindowClass,
+    GetPropertyReply, GetWindowAttributesReply, GrabMode, GrabStatus, ImageFormat, ImageOrder,
+    MapState, Rectangle, Window, WindowClass,
 };
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
@@ -520,6 +520,30 @@ impl Grabber {
         self.first(w, self.net_wm_pid, AtomEnum::CARDINAL)
     }
 
+    pub fn clients_of(&self, pids: &[u32]) -> Result<Vec<(u32, String, [i32; 4])>, String> {
+        let clients = self.clients()?;
+        let owners: Vec<_> = clients
+            .iter()
+            .map(|&c| {
+                self.conn
+                    .get_property(false, c, self.net_wm_pid, AtomEnum::CARDINAL, 0, 1)
+                    .ok()
+            })
+            .collect();
+        let owned: Vec<(Window, u32)> = clients
+            .into_iter()
+            .zip(owners)
+            .filter_map(|(c, owner)| {
+                let pid = owner?.reply().ok()?.value32()?.next()?;
+                pids.contains(&pid).then_some((c, pid))
+            })
+            .collect();
+        Ok(owned
+            .into_iter()
+            .filter_map(|(c, pid)| Some((pid, self.name(c)?, self.framed_rect(c)?)))
+            .collect())
+    }
+
     /// The title and process of the window manager frame on top at the screen point `at` when it is not the frame of the window with accessibility `bounds`, process `pid` and name `title`; past the desktop shell's windows and the frames' shadows.
     pub fn cover_at(
         &self,
@@ -863,6 +887,35 @@ impl Grabber {
         ])
     }
 
+    fn framed_rect(&self, w: Window) -> Option<[i32; 4]> {
+        let at = self.conn.translate_coordinates(w, self.root, 0, 0).ok()?;
+        let geometry = self.conn.get_geometry(w).ok()?;
+        let property = |atom| {
+            self.conn
+                .get_property(false, w, atom, AtomEnum::CARDINAL, 0, 4)
+                .ok()
+        };
+        let (frame, shadow) = (property(self.net_extents)?, property(self.gtk_extents)?);
+        let (at, g) = (at.reply().ok()?, geometry.reply().ok()?);
+        let sides = |c: Cookie<'_, RustConnection, GetPropertyReply>| {
+            c.reply()
+                .ok()
+                .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
+                .unwrap_or_default()
+                .map(|v| i32::try_from(v).unwrap_or(0))
+        };
+        let (frame, shadow) = (sides(frame), sides(shadow));
+        Some(with_extents(
+            [
+                at.dst_x.into(),
+                at.dst_y.into(),
+                g.width.into(),
+                g.height.into(),
+            ],
+            std::array::from_fn(|i| frame[i] - shadow[i]),
+        ))
+    }
+
     fn kids(&self, w: Window) -> Vec<Window> {
         self.conn
             .query_tree(w)
@@ -1175,6 +1228,10 @@ fn around(frame: [i32; 4], bounds: [i32; 4]) -> bool {
         frame[1] + frame[3] - bounds[1] - bounds[3],
     ];
     spare.iter().all(|s| (0..=FRAME_MARGIN).contains(s))
+}
+
+fn with_extents([x, y, w, h]: [i32; 4], [left, right, top, bottom]: [i32; 4]) -> [i32; 4] {
+    [x - left, y - top, w + left + right, h + top + bottom]
 }
 
 fn placement(
@@ -2092,6 +2149,22 @@ mod tests {
             [(72, 52, Some(7)), (51, 51, Some(6)), (70, 50, Some(5))]
         );
         assert_eq!(asked.into_inner(), [vec![60], vec![61]]);
+    }
+
+    #[test]
+    fn a_client_rectangle_grows_by_its_window_manager_frame_and_shrinks_by_its_gtk_shadow() {
+        assert_eq!(
+            with_extents([454, 311, 827, 489], [1, 1, 28, 1]),
+            [453, 283, 829, 518]
+        );
+        assert_eq!(
+            with_extents([100, 100, 600, 400], [0; 4]),
+            [100, 100, 600, 400]
+        );
+        assert_eq!(
+            with_extents([100, 100, 652, 458], [-26, -26, -23, -29]),
+            [126, 123, 600, 406]
+        );
     }
 
     fn over(

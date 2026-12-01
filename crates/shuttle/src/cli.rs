@@ -220,6 +220,11 @@ fn save_image(b64: &str) -> Result<PathBuf, String> {
 /// The daemon on a worker thread, and this OS's controls on this, the main, thread.
 #[cfg(any(target_os = "macos", windows))]
 fn controls_serve(endpoint: String) -> ExitCode {
+    #[cfg(target_os = "macos")]
+    let _ = crate::write_private(
+        &crate::proxy::started(&endpoint),
+        std::process::id().to_string().as_bytes(),
+    );
     let (tx, rx) = std::sync::mpsc::channel();
     let serving = std::thread::spawn(move || {
         let ready = move |controls, safety: Safety, hotkey: Option<Hotkey>, input: &str| {

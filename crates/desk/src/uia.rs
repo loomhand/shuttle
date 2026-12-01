@@ -9,7 +9,9 @@ use std::time::Instant;
 
 use desk_core::text::clip;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, SAFEARRAY,
 };
@@ -1034,8 +1036,17 @@ fn visible(hwnd: HWND) -> bool {
 
 fn window_rect(hwnd: HWND) -> Option<[i32; 4]> {
     let mut r = RECT::default();
-    // SAFETY: GetWindowRect takes any handle and writes only `r`; a stale handle fails.
-    unsafe { GetWindowRect(hwnd, &raw mut r) }.ok()?;
+    // SAFETY: both calls take any handle and write at most the RECT `r`; a stale handle fails.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut r).cast(),
+            size_of::<RECT>() as u32,
+        )
+        .or_else(|_| GetWindowRect(hwnd, &raw mut r))
+    }
+    .ok()?;
     Some(uia_roles::rect_bounds(r.left, r.top, r.right, r.bottom))
 }
 
