@@ -1216,6 +1216,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         for (i, line) in text.split('\n').enumerate() {
             let mut returned = false;
             let mut closed = false;
+            let mut part = 0;
             let sent: Result<(), String> = async {
                 let mut checked = false;
                 if i >= 2
@@ -1273,6 +1274,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                                 &mut note,
                             )
                             .await?;
+                        part += run.chars().count();
                     }
                     return Ok(());
                 }
@@ -1313,6 +1315,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     if let Some(from) = run.take() {
                         let req = json!({"text": &line[from..at], "literal": true});
                         self.send("type_text", req, to, &mut note).await?;
+                        part += line[from..at].chars().count();
                     }
                     let (tool, req) = match key {
                         Some(key) => key_request(vec![key]),
@@ -1322,6 +1325,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                         ),
                     };
                     self.send(tool, req, to, &mut note).await?;
+                    part += 1;
                 }
                 if let Some(from) = run {
                     let req = json!({"text": &line[from..], "literal": true});
@@ -1331,7 +1335,17 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             }
             .await;
             after_blank = line.trim_end_matches('\r').is_empty();
+            let n = line.trim_end_matches('\r').chars().count();
             sent.map_err(|e| match (i, returned) {
+                (_, true) if part > 0 => format!(
+                    "{i} of {lines} lines and the Return after line {i} were typed, then this stopped the rest: {part} of the {n} characters of the next line were typed, then {e}"
+                ),
+                (0, _) if part > 0 && lines > 1 => format!(
+                    "{part} of the {n} characters of line 1 were typed, then this stopped the rest: {e}"
+                ),
+                (0, _) if part > 0 => {
+                    format!("{part} of the {n} characters were typed, then this stopped the rest: {e}")
+                }
                 (0, _) => e,
                 (_, false) if let Some(why) = moved => format!(
                     "{i} of {lines} lines were typed, then {why}, so the rest were not sent"
@@ -5392,6 +5406,48 @@ pub(crate) mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(err, want, "{key} {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_windows_background_type_refused_inside_a_line_says_how_much_of_it_went_in() {
+        let hung = "Window 1 did not answer within 2 s (its app is not responding), so the press_key was refused and no input was sent. Retry once the app responds.";
+        for (text, key, want) in [
+            (
+                "alpha",
+                "p",
+                format!(
+                    "2 of the 5 characters were typed, then this stopped the rest: press_key: {hung}"
+                ),
+            ),
+            (
+                "alpha\nzulu",
+                "p",
+                format!(
+                    "2 of the 5 characters of line 1 were typed, then this stopped the rest: press_key: {hung}"
+                ),
+            ),
+            (
+                "alpha\nbravo",
+                "r",
+                format!(
+                    "1 of 2 lines and the Return after line 1 were typed, then this stopped the rest: 1 of the 5 characters of the next line were typed, then press_key: {hung}"
+                ),
+            ),
+            ("alpha", "a", format!("press_key: {hung}")),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(
+                || Ok(notepad()),
+                Gone(Behind(Arc::clone(&calls)), key, hung),
+                Os::Windows,
+            )
+            .background(true);
+            let err = desk
+                .run("desk_type", json!({"text": text, "pid": 4}))
+                .await
+                .unwrap_err();
+            assert_eq!(err, want, "{text}");
         }
     }
 
