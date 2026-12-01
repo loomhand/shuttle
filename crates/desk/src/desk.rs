@@ -1335,16 +1335,18 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             }
             .await;
             after_blank = line.trim_end_matches('\r').is_empty();
-            let n = line.trim_end_matches('\r').chars().count();
+            let n = || line.trim_end_matches('\r').chars().count();
             sent.map_err(|e| match (i, returned) {
                 (_, true) if part > 0 => format!(
-                    "{i} of {lines} lines and the Return after line {i} were typed, then this stopped the rest: {part} of the {n} characters of the next line were typed, then {e}"
+                    "{i} of {lines} lines and the Return after line {i} were typed, then this stopped the rest: {part} of the {} characters of the next line were typed, then {e}",
+                    n()
                 ),
                 (0, _) if part > 0 && lines > 1 => format!(
-                    "{part} of the {n} characters of line 1 were typed, then this stopped the rest: {e}"
+                    "{part} of the {} characters of line 1 were typed, then this stopped the rest: {e}",
+                    n()
                 ),
                 (0, _) if part > 0 => {
-                    format!("{part} of the {n} characters were typed, then this stopped the rest: {e}")
+                    format!("{part} of the {} characters were typed, then this stopped the rest: {e}", n())
                 }
                 (0, _) => e,
                 (_, false) if let Some(why) = moved => format!(
