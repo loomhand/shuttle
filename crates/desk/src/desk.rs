@@ -431,7 +431,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 (out, SENT.with(Cell::get))
             });
             match tried.await {
-                (Err(e), 0) if auto::pre_send(tool, self.os, &args, &e) => refused = Some(e),
+                (Err(e), 0) if auto::pre_send(tool, self.os, &e) => refused = Some(e),
                 (out, _) => return out,
             }
         }
