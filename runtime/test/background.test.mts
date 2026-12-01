@@ -497,6 +497,16 @@ test('a background click with a button, count or modifiers goes into the plan wi
   const after = await main({ steps: [{ app: 'Report' }, { click: 'report.txt', count: 2 }] })
   assert.equal(after.ok, true, JSON.stringify(after))
   assert.deepEqual(sent(m.calls, 'desk_click'), [{ x: 440, y: 420, count: 2, window: 'Report', pid: 4 }])
+  const late = desktop([user(), report], ({ tool }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: report, truncated: false, nodes: [{ ref: 0, id: '1', parent: -1, depth: 0, role: 'window', name: 'Report', states: ['showing'] }, file] })
+    if (tool === 'desk_read') { Object.assign(report, { stale: true }); return JSON.stringify(file) }
+    if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(1200, 800).toString('base64') }
+    return undefined
+  })
+  await daemon(t, late.reply)
+  const hung = await main({ steps: [{ app: 'Report' }, { click: 'report.txt', count: 2 }] })
+  assert.equal(hung.escalate?.reason, '"Report" did not answer the window list in time, so where it is now is unknown and nothing was clicked', JSON.stringify(hung))
+  assert.deepEqual(sent(late.calls, 'desk_click'), [])
 })
 
 test('a Windows background click with a button or count goes into the plan window in its image pixels, and one with modifiers stops with nothing sent', { skip: process.platform !== 'win32' }, async (t) => {
