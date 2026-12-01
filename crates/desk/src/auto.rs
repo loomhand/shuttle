@@ -29,6 +29,7 @@ const SHUTTLE: [&str; 7] = [
 ];
 const CLASS: &str = "Background delivery is not available for target window class";
 const CLASS_KIND: &str = "on this event kind (";
+const CLASS_OCCLUDED: &str = "background coordinate injection cannot reach this target at";
 const XAML_HOTKEY: &str = "no UIA AcceleratorKey or";
 const MAC_HIDDEN: &str = "is minimized or its application is hidden";
 const MAC_OFF_SPACE: &str = "is not among the process's current AXWindows";
@@ -45,7 +46,7 @@ pub(crate) fn pre_send(tool: &str, os: Os, e: &str) -> bool {
         return true;
     }
     if e.contains(CLASS) {
-        return class_only(e);
+        return class_only(e) || e.contains(CLASS_OCCLUDED);
     }
     e.contains(XAML_HOTKEY)
         || (os == Os::Mac
@@ -69,6 +70,7 @@ mod tests {
     use super::*;
 
     const REFUSED: &str = "hotkey: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (key_combo). Retry this action with delivery_mode:\"foreground\"; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
+    const OCCLUDED: &str = "click: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (mouse_click): background coordinate injection cannot reach this target at (278,241) — it is occluded by another window (raising it would break the no-foreground contract). Escalate to delivery_mode:\"foreground\".. Retry this action with delivery_mode:\"foreground\"; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
     const TRIED: &str = "click: Background delivery is not available for target window class 'Foo' on this event kind (mouse_click): coordinate injection failed (x). Retry this action with delivery_mode:\"foreground\".";
 
     #[test]
@@ -115,6 +117,7 @@ mod tests {
             ("desk_press", Os::Windows, BACKGROUND_ELEMENT),
             ("desk_key", Os::Windows, REFUSED),
             ("desk_click", Os::Windows, REFUSED),
+            ("desk_click", Os::Windows, OCCLUDED),
             (
                 "desk_key",
                 Os::Windows,
