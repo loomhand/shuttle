@@ -140,10 +140,12 @@ pub(crate) fn check_grab((pid, window): (i64, i64)) -> Result<(), String> {
         return Ok(());
     };
     let setup = conn.setup();
-    let (root, mask) = (setup.roots[n].root, setup.resource_id_mask);
+    let screen = &setup.roots[n];
+    let (root, mask) = (screen.root, setup.resource_id_mask);
+    let size = (screen.width_in_pixels, screen.height_in_pixels);
     let held = keyboard_held(&conn, root);
     let popups = if held {
-        popups(&conn, root)
+        popups(&conn, root, size)
     } else {
         Vec::new()
     };
@@ -480,7 +482,7 @@ fn keyboard_held(conn: &RustConnection, root: Window) -> bool {
     )
 }
 
-fn popups(conn: &RustConnection, root: Window) -> Vec<(Window, Option<u32>)> {
+fn popups(conn: &RustConnection, root: Window, size: (u16, u16)) -> Vec<(Window, Option<u32>)> {
     let atoms = [
         &b"_NET_WM_PID"[..],
         b"_NET_WM_WINDOW_TYPE",
@@ -529,9 +531,20 @@ fn popups(conn: &RustConnection, root: Window) -> Vec<(Window, Option<u32>)> {
                 .and_then(|c| c.reply().ok())
                 .and_then(|r| r.value32()?.next())
                 .filter(|p| *p != 0);
-            (p.popup && p.drawn && p.width > 1 && p.height > 1 && !quiet).then_some((w, pid))
+            (p.popup && p.drawn && on_screen(p.x, p.y, p.width, p.height, size) && !quiet)
+                .then_some((w, pid))
         })
         .collect()
+}
+
+fn on_screen(x: i16, y: i16, width: u16, height: u16, (sw, sh): (u16, u16)) -> bool {
+    let (x, y, w, h) = (
+        i32::from(x),
+        i32::from(y),
+        i32::from(width),
+        i32::from(height),
+    );
+    w > 1 && h > 1 && x + w > 0 && y + h > 0 && x < i32::from(sw) && y < i32::from(sh)
 }
 
 fn grab_verdict(
@@ -660,6 +673,17 @@ mod tests {
         let err = verdict(true, &[(0x0440_0003, None)]).unwrap_err();
         assert!(err.contains("(window 0x4400003)"), "{err}");
         assert!(grab_verdict(true, &[(0x0360_0009, None)], None, pid, mask).is_err());
+    }
+
+    #[test]
+    fn a_popup_counts_only_where_it_shows_on_the_screen() {
+        let screen = (1280, 800);
+        assert!(on_screen(100, 200, 180, 240, screen));
+        assert!(on_screen(-50, -50, 60, 60, screen));
+        assert!(!on_screen(-1000, -1000, 5, 5, screen));
+        assert!(!on_screen(1280, 0, 100, 100, screen));
+        assert!(!on_screen(0, 800, 100, 100, screen));
+        assert!(!on_screen(10, 10, 1, 1, screen));
     }
 
     #[test]
