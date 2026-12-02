@@ -1520,7 +1520,10 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             _ => None,
         };
         let out = self.call(tool, req).await.map_err(|e| {
-            if locked && e.contains("locked_input") {
+            if locked
+                && e.split_once("; accepted: ")
+                    .is_some_and(|(unknown, _)| unknown.contains("locked_input"))
+            {
                 format!("{tool}: {LOCKED_INPUT_UNSUPPORTED}")
             } else {
                 e
@@ -6638,6 +6641,19 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, format!("type_text: {LOCKED_INPUT_UNSUPPORTED}"));
+        let refusing = Desk::new(
+            || Ok(Apps),
+            LockedRefusal(Behind(Arc::new(Mutex::new(Vec::new())))),
+            Os::Mac,
+        )
+        .background(true)
+        .locked_input(true);
+        let err = refusing
+            .run("desk_type", json!({"text": "a", "pid": 4}))
+            .await
+            .unwrap_err();
+        assert!(err.contains(LOCKED_REFUSAL), "{err}");
+        assert!(!err.contains(LOCKED_INPUT_UNSUPPORTED), "{err}");
     }
 
     #[tokio::test]
@@ -12905,6 +12921,19 @@ pub(crate) mod tests {
                 return Err(format!(
                     "{tool}: argument locked_input; accepted: text, pid, window_id, delivery_mode"
                 ));
+            }
+            self.0.call(tool, args).await
+        }
+    }
+
+    const LOCKED_REFUSAL: &str = "locked_input cannot focus by x,y: the focus click is pointer input, which the lock leaves blind. Address the window alone";
+
+    struct LockedRefusal(Behind);
+
+    impl Input for LockedRefusal {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            if args.get("locked_input").is_some() {
+                return Err(format!("{tool}: {LOCKED_REFUSAL}"));
             }
             self.0.call(tool, args).await
         }
