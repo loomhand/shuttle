@@ -8,14 +8,16 @@ use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::cookie::VoidCookie;
 use x11rb::protocol::xkb::{ConnectionExt as _, ID};
 use x11rb::protocol::xproto::{
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, KEY_PRESS_EVENT,
-    KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, ModMask, Window,
+    AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt as _, CreateWindowAux,
+    GrabMode, GrabStatus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, ModMask, Window,
+    WindowClass,
 };
 use x11rb::protocol::xtest::{self, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use crate::desk::{Clicks, Gesture};
+use crate::xshm::placement;
 
 const SHIFT_L: u32 = 0xffe1;
 const TAB: u32 = 0xff09;
@@ -131,6 +133,27 @@ pub(crate) fn hand(gesture: Gesture, stop: &AtomicBool) -> Result<bool, String> 
         Gesture::Point(to, clicks) => glide(to, clicks, stop),
         Gesture::Keys(keysyms) => press_keys(&keysyms, stop),
     }
+}
+
+pub(crate) fn check_grab((pid, window): (i64, i64)) -> Result<(), String> {
+    let Ok((conn, n)) = x11rb::connect(None) else {
+        return Ok(());
+    };
+    let setup = conn.setup();
+    let (root, mask) = (setup.roots[n].root, setup.resource_id_mask);
+    let held = keyboard_held(&conn, root);
+    let popups = if held {
+        popups(&conn, root)
+    } else {
+        Vec::new()
+    };
+    grab_verdict(
+        held,
+        &popups,
+        u32::try_from(window).ok(),
+        u32::try_from(pid).ok(),
+        mask,
+    )
 }
 
 /// Presses `keysyms` in order, each held, and releases them in reverse; false, pressing nothing, when one has no unshifted keycode or X is unreachable.
@@ -422,6 +445,117 @@ fn keysym(c: char) -> Option<u32> {
     }
 }
 
+fn keyboard_held(conn: &RustConnection, root: Window) -> bool {
+    let Ok(probe) = conn.generate_id() else {
+        return false;
+    };
+    let aux = CreateWindowAux::new();
+    let _ = conn.create_window(
+        0,
+        probe,
+        root,
+        -1,
+        -1,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &aux,
+    );
+    let (mode, now) = (GrabMode::ASYNC, x11rb::CURRENT_TIME);
+    let status = conn
+        .grab_keyboard(false, probe, now, mode, mode)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.status);
+    if status == Some(GrabStatus::SUCCESS) {
+        let _ = conn.ungrab_keyboard(now);
+    }
+    let _ = conn.destroy_window(probe);
+    let _ = conn.flush();
+    matches!(
+        status,
+        Some(GrabStatus::ALREADY_GRABBED | GrabStatus::FROZEN)
+    )
+}
+
+fn popups(conn: &RustConnection, root: Window) -> Vec<(Window, Option<u32>)> {
+    let atoms = [
+        &b"_NET_WM_PID"[..],
+        b"_NET_WM_WINDOW_TYPE",
+        b"_NET_WM_WINDOW_TYPE_TOOLTIP",
+        b"_NET_WM_WINDOW_TYPE_NOTIFICATION",
+        b"_NET_WM_WINDOW_TYPE_DND",
+    ]
+    .map(|name| conn.intern_atom(false, name).ok());
+    let tree = conn.query_tree(root).ok();
+    let [wm_pid, wm_type, passive @ ..] = atoms.map(|c| {
+        c.and_then(|c| c.reply().ok())
+            .map_or(x11rb::NONE, |r| r.atom)
+    });
+    let Some(tree) = tree.and_then(|c| c.reply().ok()) else {
+        return Vec::new();
+    };
+    let asked: Vec<_> = tree
+        .children
+        .iter()
+        .rev()
+        .map(|&w| {
+            (
+                w,
+                conn.get_window_attributes(w).ok(),
+                conn.get_geometry(w).ok(),
+                conn.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 16)
+                    .ok(),
+                conn.get_property(false, w, wm_pid, AtomEnum::CARDINAL, 0, 1)
+                    .ok(),
+                conn.get_property(false, w, wm_type, AtomEnum::ATOM, 0, 16)
+                    .ok(),
+            )
+        })
+        .collect();
+    asked
+        .into_iter()
+        .filter_map(|(w, attrs, geometry, name, pid, kind)| {
+            let attrs = attrs?.reply().ok()?;
+            let geometry = geometry?.reply().ok()?;
+            let p = placement(w, &attrs, &geometry, &name?.reply().ok()?.value)?;
+            let quiet = kind
+                .and_then(|c| c.reply().ok())
+                .and_then(|r| r.value32().map(|mut ts| ts.any(|t| passive.contains(&t))))
+                .unwrap_or(false);
+            let pid = pid
+                .and_then(|c| c.reply().ok())
+                .and_then(|r| r.value32()?.next())
+                .filter(|p| *p != 0);
+            (p.popup && p.drawn && p.width > 1 && p.height > 1 && !quiet).then_some((w, pid))
+        })
+        .collect()
+}
+
+fn grab_verdict(
+    held: bool,
+    popups: &[(Window, Option<u32>)],
+    window: Option<Window>,
+    pid: Option<u32>,
+    mask: u32,
+) -> Result<(), String> {
+    if !held {
+        return Ok(());
+    }
+    let owned = |&(w, p): &(Window, Option<u32>)| {
+        window.is_some_and(|t| w & !mask == t & !mask) || (p.is_some() && p == pid)
+    };
+    let Some(&(w, p)) = popups.iter().find(|p| !owned(p)) else {
+        return Ok(());
+    };
+    let of = p.map_or_else(|| format!("window 0x{w:x}"), |p| format!("pid {p}"));
+    Err(format!(
+        "nothing was sent: another application's menu or popup holds the keyboard ({of}), so keys would go to it; close it (Escape on it or click elsewhere) and retry"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +639,27 @@ mod tests {
                 (KEY_RELEASE_EVENT, 37, None)
             ]
         );
+    }
+
+    #[test]
+    fn a_held_grab_refuses_only_while_another_app_s_popup_is_open() {
+        let (mask, target, pid) = (0x1f_ffff, 0x0360_0005, Some(42));
+        let verdict = |held, popups: &[(Window, Option<u32>)]| {
+            grab_verdict(held, popups, Some(target), pid, mask)
+        };
+        let foreign = [(0x0360_0009, Some(42)), (0x0440_0003, Some(77))];
+        assert_eq!(verdict(false, &foreign), Ok(()));
+        assert_eq!(verdict(true, &[]), Ok(()));
+        assert_eq!(verdict(true, &foreign[..1]), Ok(()));
+        assert_eq!(verdict(true, &[(0x0360_0009, None)]), Ok(()));
+        assert_eq!(verdict(true, &[(0x0440_0003, Some(42))]), Ok(()));
+        assert_eq!(
+            verdict(true, &foreign),
+            Err("nothing was sent: another application's menu or popup holds the keyboard (pid 77), so keys would go to it; close it (Escape on it or click elsewhere) and retry".to_owned())
+        );
+        let err = verdict(true, &[(0x0440_0003, None)]).unwrap_err();
+        assert!(err.contains("(window 0x4400003)"), "{err}");
+        assert!(grab_verdict(true, &[(0x0360_0009, None)], None, pid, mask).is_err());
     }
 
     #[test]
