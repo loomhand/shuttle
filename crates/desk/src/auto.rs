@@ -35,6 +35,7 @@ const MAC_HIDDEN: &str = "is minimized or its application is hidden";
 const MAC_OFF_SPACE: &str = "is not among the process's current AXWindows";
 const MAC_OCCLUDED: &str = "Background pointer press refused at screen";
 const MAC_MENU_BEHIND: &str = "invoke_menu does not activate a background app";
+const MAC_MENU_OPEN: &str = "may still be open: press escape";
 const MAC_CONSENT_PENDING: &str = "automation_consent_pending";
 
 /// Whether error `e` of background `tool` on `os` came before anything was delivered, so the foreground may run it once.
@@ -55,6 +56,7 @@ pub(crate) fn pre_send(tool: &str, os: Os, e: &str) -> bool {
                 || e.contains(MAC_OCCLUDED)
                 || (tool == "desk_key"
                     && e.contains(MAC_MENU_BEHIND)
+                    && !e.contains(MAC_MENU_OPEN)
                     && !e.contains(MAC_CONSENT_PENDING))))
 }
 
@@ -87,6 +89,12 @@ mod tests {
         ] {
             assert!(!pre_send(tool, os, refused), "{tool} {os:?}");
         }
+    }
+
+    #[test]
+    fn a_macos_key_whose_menu_may_still_be_open_is_not_retried() {
+        let open = "The Edit menu this call opened may still be open: press escape on the window before other input. hotkey: Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window.";
+        assert!(!pre_send("desk_key", Os::Mac, open));
     }
 
     #[test]
