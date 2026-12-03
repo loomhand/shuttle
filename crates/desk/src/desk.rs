@@ -6702,7 +6702,11 @@ pub(crate) mod tests {
         assert_eq!(err, format!("type_text: {LOCKED_INPUT_UNSUPPORTED}"));
         let refusing = Desk::new(
             || Ok(Apps),
-            LockedRefusal(Behind(Arc::new(Mutex::new(Vec::new())))),
+            Refuses(
+                Behind(Arc::new(Mutex::new(Vec::new()))),
+                |_, a| a.get("locked_input").is_some(),
+                LOCKED_REFUSAL,
+            ),
             Os::Mac,
         )
         .background(true)
@@ -12986,17 +12990,6 @@ pub(crate) mod tests {
     }
 
     const LOCKED_REFUSAL: &str = "locked_input cannot focus by x,y: the focus click is pointer input, which the lock leaves blind. Address the window alone";
-
-    struct LockedRefusal(Behind);
-
-    impl Input for LockedRefusal {
-        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-            if args.get("locked_input").is_some() {
-                return Err(format!("{tool}: {LOCKED_REFUSAL}"));
-            }
-            self.0.call(tool, args).await
-        }
-    }
 
     async fn click_one_of_twins(title: &'static str, fake: fn() -> Result<Fake, String>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
