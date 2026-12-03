@@ -1234,7 +1234,7 @@ fn with_extents([x, y, w, h]: [i32; 4], [left, right, top, bottom]: [i32; 4]) ->
     [x - left, y - top, w + left + right, h + top + bottom]
 }
 
-fn placement(
+pub(crate) fn placement(
     id: Window,
     attrs: &GetWindowAttributesReply,
     g: &GetGeometryReply,

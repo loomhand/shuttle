@@ -79,6 +79,10 @@ pub(crate) const TYPER: Typer = |_, _, _| Ok(false);
 pub(crate) const HAND: Hand = crate::xtest::hand;
 #[cfg(not(target_os = "linux"))]
 pub(crate) const HAND: Hand = |_, _| Ok(false);
+#[cfg(target_os = "linux")]
+pub(crate) const GRAB_CHECK: GrabCheck = crate::xtest::check_grab;
+#[cfg(not(target_os = "linux"))]
+pub(crate) const GRAB_CHECK: GrabCheck = |_| Ok(());
 
 const APP_INPUT: [&str; 5] = [
     "desk_key",
@@ -201,6 +205,7 @@ pub(crate) type Turn = Arc<tokio::sync::OwnedMutexGuard<()>>;
 pub(crate) type Typer = fn(&str, bool, &AtomicBool) -> Result<bool, String>;
 /// Sends a gesture at a person's pace; false when it pressed nothing and leaves the press to the driver.
 pub(crate) type Hand = fn(Gesture, &AtomicBool) -> Result<bool, String>;
+pub(crate) type GrabCheck = fn((i64, i64)) -> Result<(), String>;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Gesture {
@@ -238,6 +243,7 @@ pub struct Desk<B, D> {
     bases: std::sync::Mutex<Baselines>,
     typer: Typer,
     hand: Hand,
+    grab: GrabCheck,
     #[cfg(test)]
     skew: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -264,6 +270,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             bases: std::sync::Mutex::new(Baselines::default()),
             typer: TYPER,
             hand: HAND,
+            grab: GRAB_CHECK,
             #[cfg(test)]
             skew: Arc::default(),
         }
@@ -377,6 +384,12 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     #[cfg(test)]
     fn with_hand(mut self, hand: Hand) -> Self {
         self.hand = hand;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_grab(mut self, grab: GrabCheck) -> Self {
+        self.grab = grab;
         self
     }
 
@@ -1142,6 +1155,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 None
             }
         };
+        self.check_grab(raised).await?;
         let mut note = None;
         let mut budget = ANSWER_WAIT;
         for left in (0..times).rev() {
@@ -1239,6 +1253,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     front = self.raise_watched(w).await?;
                 } else if !checked {
                     self.raise(raised).await?;
+                }
+                if i == 0 {
+                    self.check_grab(raised).await?;
                 }
                 let line = line.trim_end_matches('\r');
                 if i > 0 {
@@ -1487,6 +1504,16 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok((focused, field, secret))
     }
 
+    async fn check_grab(&self, raised: Option<(i64, i64)>) -> Result<(), String> {
+        let (Some(w), Os::Linux) = (raised, self.os) else {
+            return Ok(());
+        };
+        let grab = self.grab;
+        tokio::task::spawn_blocking(move || grab(w))
+            .await
+            .map_err(|e| format!("XTest: {e}"))?
+    }
+
     async fn keyboard_focus(&self, pid: i64) -> Option<Node> {
         let pid = u32::try_from(pid).ok()?;
         self.access
@@ -1520,7 +1547,10 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             _ => None,
         };
         let out = self.call(tool, req).await.map_err(|e| {
-            if locked && e.contains("locked_input") {
+            if locked
+                && e.split_once("; accepted: ")
+                    .is_some_and(|(unknown, _)| unknown.contains("locked_input"))
+            {
                 format!("{tool}: {LOCKED_INPUT_UNSUPPORTED}")
             } else {
                 e
@@ -4532,6 +4562,38 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn on_linux_foreground_keys_and_text_another_app_s_grab_would_take_send_nothing() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux)
+            .with_typer(|_, _, _| Err("the typer ran".to_owned()))
+            .with_hand(|_, _| Err("the hand ran".to_owned()))
+            .with_grab(|w| match w {
+                (8, 2) => Err("grabbed".to_owned()),
+                _ => Ok(()),
+            });
+        for (tool, args) in [
+            ("desk_key", json!({"keys": "a", "window": "Inbox"})),
+            (
+                "desk_key",
+                json!({"keys": "a", "window": "Inbox", "human": true}),
+            ),
+            ("desk_type", json!({"text": "q\nr", "window": "Inbox"})),
+        ] {
+            assert_eq!(desk.run(tool, args).await.unwrap_err(), "grabbed");
+        }
+        desk.run("desk_key", json!({"keys": "a"})).await.unwrap();
+        assert_eq!(
+            order(&calls),
+            [
+                "bring_to_front -",
+                "bring_to_front -",
+                "bring_to_front -",
+                "press_key desktop"
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_linux_multi_line_type_to_a_window_named_by_pid_stops_when_it_leaves_the_front() {
         static RETURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let taken = || {
@@ -6638,6 +6700,23 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, format!("type_text: {LOCKED_INPUT_UNSUPPORTED}"));
+        let refusing = Desk::new(
+            || Ok(Apps),
+            Refuses(
+                Behind(Arc::new(Mutex::new(Vec::new()))),
+                |_, a| a.get("locked_input").is_some(),
+                LOCKED_REFUSAL,
+            ),
+            Os::Mac,
+        )
+        .background(true)
+        .locked_input(true);
+        let err = refusing
+            .run("desk_type", json!({"text": "a", "pid": 4}))
+            .await
+            .unwrap_err();
+        assert!(err.contains(LOCKED_REFUSAL), "{err}");
+        assert!(!err.contains(LOCKED_INPUT_UNSUPPORTED), "{err}");
     }
 
     #[tokio::test]
@@ -12909,6 +12988,8 @@ pub(crate) mod tests {
             self.0.call(tool, args).await
         }
     }
+
+    const LOCKED_REFUSAL: &str = "locked_input cannot focus by x,y: the focus click is pointer input, which the lock leaves blind. Address the window alone";
 
     async fn click_one_of_twins(title: &'static str, fake: fn() -> Result<Fake, String>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
