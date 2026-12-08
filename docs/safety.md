@@ -60,7 +60,8 @@ The screenshot mask is per window rectangle, not per pixel:
 - every desk verb, on your desktop and with your signed-in apps;
 - `gui_plan` and, with `script_run` on, `script_run` and the plugin tools, which run as your user;
 - the tools of any service plugin, which run as your user whatever `script_run` says;
-- the model calls on your key, which stays in the daemon but pays for theirs.
+- the model calls on your key, which stays in the daemon but pays for theirs;
+- `usage`: your coding agents' token totals per day and model, their projects as opaque ids, Codex's rate limits, and the calls each client made to shuttle's tools.
 
 The daemon reads the user of each connection's peer and answers `safety_stop`, `safety_resume` and the recording calls only from its own user, so a member cannot send them directly. That keeps the stop yours only while `script_run` is off and no service plugin is installed: a member's script or service runs as your user, and its calls, the stop and the resume among them, pass as yours. The app allowlist and the confirm mode apply to their calls as to yours. Give the group only to accounts you would let use your desktop; `script_run = false` with no service plugin installed keeps them to the desk tools.
 

@@ -77,6 +77,7 @@ claude mcp add --transport http shuttle http://localhost:8765/mcp --header "Auth
 | `desk` | One desk call: windows, unanswered, wait, snapshot, find, read, press, act, at, key, type, click, scroll, drag, still, focus, close, launch, shot, screen, web |
 | `screenshot` | A PNG of the screen, a rectangle or one window |
 | `status` | Name, version, OS and architecture |
+| `usage` | Tokens Claude Code and Codex used on this machine per day, model and project, and the calls to shuttle's tools, read from local files on request ([wire](docs/wire.md#usage)) |
 | `record_start`, `record_note`, `record_stop` | macOS: record what the user does, with notes, and answer a draft `gui_plan` that replays it with other values |
 
 ## Safety

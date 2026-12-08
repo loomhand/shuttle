@@ -13,6 +13,8 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
+pub(crate) const LEFT: &str = "; what it left: ";
+
 const DEFAULT_TIMEOUT_S: u64 = 90;
 const MAX_TIMEOUT_S: u64 = 110;
 const MAX_OUTPUT: usize = 32 << 10;
@@ -151,7 +153,7 @@ impl Runner {
         }
         match report["error"]["message"].as_str() {
             Some(e) if report["result"].is_null() => Err(format!("{name}: {e}")),
-            Some(e) => Err(format!("{name}: {e}; what it left: {}", report["result"])),
+            Some(e) => Err(format!("{name}: {e}{LEFT}{}", report["result"])),
             None => Ok(report["result"].take()),
         }
     }

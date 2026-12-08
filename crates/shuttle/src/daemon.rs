@@ -5,7 +5,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use desk_core::args::parse;
 use desk_core::text::clip;
@@ -25,6 +25,7 @@ use crate::plugins::Plugin;
 use crate::record::{self, Recorder};
 use crate::runner::Runner;
 use crate::services;
+use crate::usage::{Entry, Ledger};
 use crate::{NAME, STOPPED, lock};
 
 const BUSY: &str = "desk busy: another run or action is still going";
@@ -35,6 +36,8 @@ const ENDING: &str = "the daemon is stopping, so nothing ran: call again in a fe
 const PLAN_BACKGROUND: &str = "background gui_plan is not measured on Linux: set [desk] input = \"foreground\" for plans, or use the desk verbs with a window";
 const NO_ASK: &str = "confirm needs the menu-bar controls, which this OS does not have yet: set confirm = \"off\" under [safety] in config.toml";
 const CONFIRM_OPEN: &str = "a confirm dialog is open: answer it first";
+const NO_LEDGER: &str = "usage: this daemon keeps no usage ledger";
+const RUN: &str = "run-";
 const ANDROID_LIST: &str =
     "Android computer_act takes one action, not an actions list; nothing was sent";
 const QUESTION_CHARS: usize = 200;
@@ -110,6 +113,7 @@ pub struct Daemon<H> {
     runs: AtomicU64,
     wait: Duration,
     recorder: Recorder,
+    ledger: Option<Ledger>,
 }
 
 impl<H: Handler> Daemon<H> {
@@ -133,6 +137,7 @@ impl<H: Handler> Daemon<H> {
             nonce: RandomState::new().hash_one(std::process::id()),
             runs: AtomicU64::new(1),
             wait: TURN_WAIT,
+            ledger: None,
         }
     }
 
@@ -175,6 +180,13 @@ impl<H: Handler> Daemon<H> {
     #[must_use]
     pub fn with_services(mut self, services: HashMap<String, String>) -> Self {
         self.services = services;
+        self
+    }
+
+    /// Adds the ledger of answered calls, which the `usage` tool reads.
+    #[must_use]
+    pub fn with_ledger(mut self, ledger: Ledger) -> Self {
+        self.ledger = Some(ledger);
         self
     }
 
@@ -256,7 +268,7 @@ impl<H: Handler> Daemon<H> {
             turn = tokio::time::timeout(self.wait, self.turn.lock()) => turn.map_err(|_| BUSY.to_owned())?,
         };
         let n = self.runs.fetch_add(1, Ordering::Relaxed);
-        let agent = format!("run-{:x}-{n}", self.nonce);
+        let agent = format!("{RUN}{:x}-{n}", self.nonce);
         *lock(&self.running) = Some(agent.clone());
         let _running = Defer(|| *lock(&self.running) = None);
         self.actions.fetch_add(1, Ordering::Relaxed);
@@ -362,17 +374,8 @@ impl<H: Handler> Daemon<H> {
             other => Err(format!("unknown tool {other}")),
         }
     }
-}
 
-impl<H: Handler> Handler for Daemon<H> {
-    fn owner_only(&self, tool: &str) -> bool {
-        matches!(
-            tool,
-            "safety_stop" | "safety_resume" | "record_start" | "record_note" | "record_stop"
-        )
-    }
-
-    async fn answer(&self, call: Call) -> Output {
+    async fn reply(&self, call: Call) -> Output {
         match call.tool.as_str() {
             "safety_stop" => return self.stop(true),
             "safety_resume" => return self.stop(false),
@@ -383,6 +386,12 @@ impl<H: Handler> Handler for Daemon<H> {
         }
         if *self.halted.borrow() {
             return Output::error(STOPPED);
+        }
+        if call.tool == "usage" {
+            return self
+                .usage(call.args)
+                .await
+                .map_or_else(Output::error, Output::text);
         }
         let models = match &self.models {
             Ok(m) => m,
@@ -418,6 +427,36 @@ impl<H: Handler> Handler for Daemon<H> {
             out = out => out,
             _ = halted.wait_for(|h| *h) => Output::error(STOPPED),
         }
+    }
+
+    async fn usage(&self, args: Value) -> Result<String, String> {
+        let ledger = self.ledger.as_ref().ok_or(NO_LEDGER)?;
+        ledger.report(args).await.map(|v| v.to_string())
+    }
+}
+
+impl<H: Handler> Handler for Daemon<H> {
+    fn owner_only(&self, tool: &str) -> bool {
+        matches!(
+            tool,
+            "safety_stop" | "safety_resume" | "record_start" | "record_note" | "record_stop"
+        )
+    }
+
+    async fn answer(&self, call: Call) -> Output {
+        let Some(ledger) = self
+            .ledger
+            .as_ref()
+            .filter(|_| !call.agent_id.starts_with(RUN))
+        else {
+            return self.reply(call).await;
+        };
+        let mut entry = Entry::new(&call);
+        let started = Instant::now();
+        let out = self.reply(call).await;
+        entry.finish(&out, started.elapsed());
+        ledger.add(entry);
+        out
     }
 
     fn splicing(&self) -> bool {
@@ -675,10 +714,11 @@ mod tests {
     }
 
     #[test]
-    fn the_stop_resume_and_recording_are_kept_to_the_daemons_own_user() {
+    fn the_stop_resume_and_recording_are_kept_to_the_daemons_own_user_and_usage_is_not() {
         let d = daemon(Slow, Guard::default());
         assert!(d.owner_only("safety_stop") && d.owner_only("safety_resume"));
         assert!(d.owner_only("record_start") && d.owner_only("record_stop"));
+        assert!(!d.owner_only("usage"));
         assert!(!d.owner_only("desk_click") && !d.owner_only("script_run"));
     }
 
@@ -696,6 +736,34 @@ mod tests {
         action.await.unwrap();
         d.answer(call("safety_resume", json!({}))).await;
         assert!(!d.acting());
+    }
+
+    #[tokio::test]
+    async fn a_clients_calls_land_in_the_ledger_that_usage_reads_and_a_runs_own_calls_do_not() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("usage");
+        let d = daemon(Echo, Guard::default())
+            .with_ledger(Ledger::open(dir.clone(), Some(home.path().to_owned())));
+        for agent in ["mcp-claude-code-1a2b3c4d", "run-1f-3"] {
+            let mut windows = call("desk_windows", json!({"title": "Secret Doc"}));
+            windows.agent_id = agent.into();
+            d.answer(windows).await;
+        }
+        let ledger = dir.join("ledger.jsonl");
+        let read = || std::fs::read_to_string(&ledger).unwrap_or_default();
+        assert!(crate::until(40, || !read().is_empty()).await);
+        let out = d.answer(call("usage", json!({"days": 1}))).await;
+        assert!(!out.is_error, "{}", out.text);
+        let mut summary: Value = serde_json::from_str(&out.text).unwrap();
+        let tools = summary["tools"].as_array_mut().unwrap();
+        assert!(tools[0].as_object_mut().unwrap().remove("ms").is_some());
+        assert_eq!(
+            tools[..],
+            [
+                json!({"tool": "desk_windows", "client": "claude-code", "calls": 1, "errors": 0, "bytes": 26, "images": 0})
+            ]
+        );
+        assert!(!read().contains("Secret"), "{}", read());
     }
 
     #[tokio::test]

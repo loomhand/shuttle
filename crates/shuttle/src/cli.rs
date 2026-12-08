@@ -31,6 +31,7 @@ use crate::mac as controls;
 use crate::runner::Runner;
 use crate::services::{self, Services};
 use crate::tools::{self, DESK_VERBS};
+use crate::usage::Ledger;
 #[cfg(windows)]
 use crate::win as controls;
 use crate::{NAME, VENDOR, VERSION, home, http, log, mcp, plugins};
@@ -402,7 +403,11 @@ async fn serve(
         Daemon::new(desk, models, runner, guard)
             .with_plugins(plugins.runs)
             .with_services(routes)
-            .with_recordings(recordings.into()),
+            .with_recordings(recordings.into())
+            .with_ledger(Ledger::open(
+                path.with_file_name("usage"),
+                std::env::home_dir(),
+            )),
     );
     let recorder = Arc::clone(&daemon);
     tokio::spawn(async move { recorder.recordings().await });
