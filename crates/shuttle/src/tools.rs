@@ -7,12 +7,13 @@ use crate::plugins::Plugins;
 use crate::{NAME, VERSION, proxy};
 
 /// The built-in MCP tools, whose names no plugin may take.
-pub const NAMES: [&str; 8] = [
+pub const NAMES: [&str; 9] = [
     "gui_plan",
     "script_run",
     "desk",
     "screenshot",
     "status",
+    "usage",
     "record_start",
     "record_note",
     "record_stop",
@@ -174,6 +175,17 @@ fn builtins() -> Value {
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
+            "name": "usage",
+            "description": "A summary of this machine's AI use, read from local files on request and sent nowhere: the tokens Claude Code and Codex used per day and model, and per project as an opaque id, with Codex's latest rate limits; and the calls to these tools per tool and client, with their errors, time, reply bytes and images, and for gui_plan its steps, flow replays and model tokens.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "days": {"type": "integer", "description": "Today and the days before it, 1 to 30, default 7"},
+                    "tz_offset_min": {"type": "integer", "description": "The days' time zone in minutes east of UTC, default 0"}
+                }
+            }
+        },
+        {
             "name": "record_start",
             "description": "macOS: start recording what the user does on this desktop, so that it can be replayed with other values; the user stops it from the menu bar or you call record_stop. Keys typed into password fields, and input in password managers, Keychain Access, Passwords and System Settings, are left out.",
             "inputSchema": {
@@ -221,7 +233,9 @@ fn route(name: &str, mut args: Value) -> Option<Result<(String, Value), String>>
         },
         "screenshot" => ("desk_shot".to_owned(), args),
         "script_run" => (name.to_owned(), absolute_script(args)),
-        "gui_plan" | "record_start" | "record_note" | "record_stop" => (name.to_owned(), args),
+        "gui_plan" | "usage" | "record_start" | "record_note" | "record_stop" => {
+            (name.to_owned(), args)
+        }
         _ => return None,
     }))
 }
@@ -344,6 +358,15 @@ mod tests {
             listed["tools"][1]["inputSchema"]
         );
         assert_eq!(listed["tools"][1]["name"], "script_run");
+    }
+
+    #[test]
+    fn usage_goes_to_the_daemon_with_its_arguments() {
+        let routed = route("usage", json!({"days": 3}));
+        assert!(
+            matches!(&routed, Some(Ok((tool, args))) if tool == "usage" && args["days"] == 3),
+            "{routed:?}"
+        );
     }
 
     #[test]

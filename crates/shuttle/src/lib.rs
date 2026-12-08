@@ -20,6 +20,7 @@ pub mod services;
 #[cfg(target_os = "macos")]
 mod tap;
 pub mod tools;
+pub mod usage;
 #[cfg(windows)]
 pub mod win;
 

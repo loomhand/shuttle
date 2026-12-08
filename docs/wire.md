@@ -126,13 +126,20 @@ The draft is `{id, apps, params, steps, notes, gaps, recording}`: `steps` is a `
 
 [safety.md](safety.md#recording) says what a recording holds and leaves out.
 
+## Usage
+
+`usage` (`days`, 1 to 30, default 7: today and the days before it; `tz_offset_min`, the days' zone in minutes east of UTC, default 0) answers the daemon's user and, with `socket_group`, the group's members, who can already drive the desktop. It reads local files when called and sends nothing anywhere:
+
+- `agents`: for `claude-code` (`~/.claude/projects`, each request once, though its log repeats it) and `codex` (`~/.codex/sessions`, compressed sessions included; a session's cumulative count adds what it grew to its day and model, and its last turn at a file's first count or after the count goes down, so a forked or resumed session does not count its parent again), `days` rows of `day`, `model`, `input`, `output`, `cache_read`, `cache_write` and `sessions`, and `projects` rows with the same counts for the 20 projects with the most tokens, then one `other` row that sums the rest. `input` leaves out cached and cache-write input, and Claude Code's `<synthetic>` messages are left out. A project is a 12-hex-digit hash of its working directory under a random salt kept in the `usage` directory beside `config.toml`, so no path or name shows. `codex` adds its latest `rate_limits` (`used_percent`, `window_minutes`, `resets_at`) of its own `codex` limit. A fork written by Codex before 0.152 counts its parent's turns again. Not counted: compaction usage (a `token_usage_record` after a `compacted` line). Not read: `~/.codex/archived_sessions`, and a `CODEX_HOME` or `CLAUDE_CONFIG_DIR` that moves the logs elsewhere; without a home directory there is no `agents`.
+- `tools`: the calls the daemon answered per `tool` and `client` (an MCP session's client name, without its nonce): `calls`, `errors`, `ms`, `bytes` and `images` of the replies, and for `gui_plan` its `steps` done, `replays` of a saved flow and the `model_tokens` it used. `tools_since` is the time, in Unix seconds, of the earliest call the ledger holds, or null when it holds none: at or before the window's start the ledger covers the whole window, and later means the ledger starts inside the window: older calls dropped, or none were recorded yet. For each call the daemon queues one line, without the call's arguments or output, and a thread of its own appends it to `usage/ledger.jsonl` (mode 0600); past 1 MiB the file moves to `ledger.jsonl.1`, so the oldest calls drop. Not counted: the calls a run makes, a call its client cancels, the calls of a [service plugin](#service-plugins)'s tool, and `status`, which `shuttle mcp` answers without the daemon.
+
 ## Plugins
 
 A plugin adds one tool that runs scripts with `script_run`'s contract and its own program in place of Node. This section is the schema's source of truth.
 
 - **Where.** One `*.json` file per tool in the plugin directory: `tools.d` next to `config.toml`, or the directory `[tools] plugins` names ([config.md](config.md)). The daemon reads it when it starts and the MCP server when an agent starts it, in file-name order.
 - **Spec.** `{"name": string, "description": string, "bin": string, "resources"?: [{"uri": string, "path": string, "mime": string, "description": string}]}`, and no other field.
-  - `name` matches `^[a-z][a-z0-9_]*_run$` and is no built-in tool (`gui_plan`, `script_run`, `desk`, `screenshot`, `status`, `record_start`, `record_note`, `record_stop`) and no earlier file's name.
+  - `name` matches `^[a-z][a-z0-9_]*_run$` and is no built-in tool (`gui_plan`, `script_run`, `desk`, `screenshot`, `status`, `usage`, `record_start`, `record_note`, `record_stop`) and no earlier file's name.
   - `description` is at most 2048 characters.
   - `bin` and each resource `path` are absolute.
   - Each resource `uri` appears once in the file and in no earlier file.
@@ -155,7 +162,7 @@ A service plugin is a long-lived program that serves its own tools on the desk w
 - **Spec.** `{"service": string, "bin": string, "args"?: [string], "tools": [{"name": string, "description": string, "input_schema": object, "mcp"?: bool}]}`, and no other field, in the file or in a tool.
   - `service` matches `^[a-z][a-z0-9_]*$`, is at most 32 characters and is no earlier file's service.
   - `bin` is absolute; `args` defaults to none.
-  - `tools` holds at least one tool. Each `name` matches `^[a-z][a-z0-9_]*$` and is at most 64 characters. It is no built-in tool (`gui_plan`, `script_run`, `desk`, `screenshot`, `status`, `record_start`, `record_note`, `record_stop`), starts with none of `desk_`, `model_` and `safety_`, does not end in `_run`, which plugins take, and is no other tool of this file or an earlier service.
+  - `tools` holds at least one tool. Each `name` matches `^[a-z][a-z0-9_]*$` and is at most 64 characters. It is no built-in tool (`gui_plan`, `script_run`, `desk`, `screenshot`, `status`, `usage`, `record_start`, `record_note`, `record_stop`), starts with none of `desk_`, `model_` and `safety_`, does not end in `_run`, which plugins take, and is no other tool of this file or an earlier service.
   - `description` is at most 2048 characters; `input_schema` is a JSON Schema whose `type` is `object`.
   - `mcp`, default `true`, lists the tool on MCP; with `false` the tool is reached on the desk wire only, which suits a tool that streams frames.
   - A file that breaks any rule is skipped whole, with one log line.
