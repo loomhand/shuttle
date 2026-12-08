@@ -21,6 +21,21 @@ const WINDOW_WATCH: &str = "CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS";
 const WINDOW_WATCH_MS: &str = "50";
 const REMOVE_MASTERS: &str = "CUA_DRIVER_RS_REMOVE_MPX_MASTERS";
 const GLIDE_MS: &str = "1";
+#[cfg(target_os = "macos")]
+const DRIVER_ENV: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PATH",
+    "TMPDIR",
+    "LANG",
+    "TZ",
+    "__CF_USER_TEXT_ENCODING",
+    "SSH_AUTH_SOCK",
+];
+#[cfg(target_os = "macos")]
+const DRIVER_ENV_PREFIXES: &[&str] = &["LC_", "CUA_DRIVER_"];
 const LISTEN_WAIT: Duration = Duration::from_secs(10);
 const STOP_WAIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -117,6 +132,12 @@ impl Proc {
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.bin);
+        #[cfg(target_os = "macos")]
+        cmd.env_clear().envs(std::env::vars_os().filter(|(k, _)| {
+            k.to_str().is_some_and(|k| {
+                DRIVER_ENV.contains(&k) || DRIVER_ENV_PREFIXES.iter().any(|p| k.starts_with(p))
+            })
+        }));
         cmd.args(["serve", "--socket", &self.endpoint, "--pid-file"])
             .arg(&self.pid_file)
             .args(["--glide-ms", GLIDE_MS])
@@ -270,6 +291,7 @@ open(args["--socket"] + ".env", "w").write(os.environ.get("CUA_DRIVER_EMBEDDED",
 open(args["--socket"] + ".watch", "w").write(os.environ.get("CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS", ""))
 open(args["--socket"] + ".consent", "w").write(os.environ.get("CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT", ""))
 open(args["--socket"] + ".masters", "w").write(os.environ.get("CUA_DRIVER_RS_REMOVE_MPX_MASTERS", ""))
+open(args["--socket"] + ".environ", "w").write("\n".join(os.environ))
 if os.path.exists(args["--socket"]):
     os.remove(args["--socket"])
 s = socket.socket(socket.AF_UNIX)
@@ -312,13 +334,17 @@ while True:
             key_vars: key_vars.map(str::to_owned).to_vec(),
         };
         let telemetry = std::ffi::OsStr::new(TELEMETRY);
-        for cmd in [proc.command(), proc.stop_command()] {
+        for (cmd, cleared) in [
+            (proc.command(), cfg!(target_os = "macos")),
+            (proc.stop_command(), false),
+        ] {
             let envs = || cmd.as_std().get_envs();
             assert!(
-                key_vars
-                    .iter()
-                    .all(|var| envs().any(|(k, v)| k == *var && v.is_none()))
-                    && envs().any(|(k, v)| k == telemetry && v == Some("false".as_ref())),
+                key_vars.iter().all(|var| if cleared {
+                    envs().all(|(k, _)| k != *var)
+                } else {
+                    envs().any(|(k, v)| k == *var && v.is_none())
+                }) && envs().any(|(k, v)| k == telemetry && v == Some("false".as_ref())),
                 "{:?} {:?}",
                 cmd.as_std().get_args().collect::<Vec<_>>(),
                 cmd.as_std().get_envs().collect::<Vec<_>>()
@@ -459,6 +485,24 @@ while True:
             driver.stop().await;
             assert_eq!(masters, want, "embedded {embedded}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_macos_driver_gets_only_the_allowed_variables_and_its_own() {
+        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+        let (_dir, endpoint, driver) = started(FAKE, true).await;
+        let environ = std::fs::read_to_string(format!("{endpoint}.environ")).unwrap_or_default();
+        driver.stop().await;
+        let names: Vec<&str> = environ.lines().collect();
+        assert!(
+            names.contains(&"HOME") && names.contains(&"PATH") && names.contains(&TELEMETRY),
+            "{names:?}"
+        );
+        assert_eq!(
+            names.contains(&"CARGO_PKG_NAME"),
+            !cfg!(target_os = "macos"),
+            "{names:?}"
+        );
     }
 
     #[tokio::test]
