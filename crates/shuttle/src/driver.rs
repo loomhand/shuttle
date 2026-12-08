@@ -34,8 +34,6 @@ const DRIVER_ENV: &[&str] = &[
     "__CF_USER_TEXT_ENCODING",
     "SSH_AUTH_SOCK",
 ];
-#[cfg(target_os = "macos")]
-const DRIVER_ENV_PREFIXES: &[&str] = &["LC_", "CUA_DRIVER_"];
 const LISTEN_WAIT: Duration = Duration::from_secs(10);
 const STOP_WAIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -134,9 +132,8 @@ impl Proc {
         let mut cmd = Command::new(&self.bin);
         #[cfg(target_os = "macos")]
         cmd.env_clear().envs(std::env::vars_os().filter(|(k, _)| {
-            k.to_str().is_some_and(|k| {
-                DRIVER_ENV.contains(&k) || DRIVER_ENV_PREFIXES.iter().any(|p| k.starts_with(p))
-            })
+            k.to_str()
+                .is_some_and(|k| DRIVER_ENV.contains(&k) || k.starts_with("LC_"))
         }));
         cmd.args(["serve", "--socket", &self.endpoint, "--pid-file"])
             .arg(&self.pid_file)
