@@ -7,6 +7,7 @@ use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher, RandomState};
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::ops::{AddAssign, RangeInclusive};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +32,8 @@ const TOP_PROJECTS: usize = 20;
 const CLAUDE_ASSISTANT: &str = r#""type":"assistant""#;
 const CLAUDE_SYNTHETIC: &str = "<synthetic>";
 const CODEX_KINDS: [&str; 3] = [r#""token_count""#, r#""turn_context""#, r#""session_meta""#];
+
+static SALT_MADE: Mutex<()> = Mutex::new(());
 
 /// The daemon's ledger of answered calls in its own directory, written by a thread of its own so that no reply waits for it.
 pub struct Ledger {
@@ -83,6 +86,8 @@ pub struct Entry {
     replay: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_tokens: Option<u64>,
+    #[serde(skip)]
+    start: u64,
 }
 
 impl Entry {
@@ -99,6 +104,11 @@ impl Entry {
             steps: None,
             replay: (call.tool == "gui_plan").then(|| call.args["flow"].is_string()),
             model_tokens: None,
+            start: if call.tool == "gui_plan" {
+                call.args["start"].as_u64().unwrap_or(0)
+            } else {
+                0
+            },
         }
     }
 
@@ -118,7 +128,7 @@ impl Entry {
                         .find_map(|(i, _)| plan(&text[i + LEFT.len()..]))
                 })
                 .unwrap_or_default();
-            self.steps = plan.done;
+            self.steps = plan.done.map(|d| d.saturating_sub(self.start));
             self.model_tokens = Some(plan.usage.values().fold(0u64, |n, u| {
                 n.saturating_add(u.input_tokens)
                     .saturating_add(u.output_tokens)
@@ -627,6 +637,7 @@ fn project(salt: &str, cwd: &str) -> String {
 }
 
 fn salt(dir: &Path) -> Result<String, String> {
+    let _made = crate::lock(&SALT_MADE);
     let path = dir.join(SALT);
     if let Ok(s) = std::fs::read_to_string(&path)
         && s.len() == 32
@@ -1007,6 +1018,34 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_plan_resumed_at_a_step_counts_only_the_steps_it_ran() {
+        let mut entry = Entry::new(&Call {
+            agent_id: "mcp-claude-code-1".into(),
+            tool: "gui_plan".into(),
+            args: json!({"steps": [], "start": 3}),
+        });
+        for (done, steps) in [(5, 2), (0, 0)] {
+            entry.finish(
+                &Output::text(json!({"ok": true, "done": done}).to_string()),
+                Duration::ZERO,
+            );
+            assert_eq!(entry.steps, Some(steps), "done {done}");
+        }
+    }
+
+    #[test]
+    fn calls_that_make_the_salt_at_once_all_get_the_same_salt() {
+        let dir = tempfile::tempdir().unwrap();
+        let salts: HashSet<String> = std::thread::scope(|s| {
+            let calls: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| salt(dir.path()).unwrap()))
+                .collect();
+            calls.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        assert_eq!(salts.len(), 1);
     }
 
     #[test]
