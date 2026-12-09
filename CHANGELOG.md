@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.66 - 2026-12-09
 
 - **`usage`: a `gui_plan` resumed with `start` counts only the steps it ran.** Its `steps` added the plan's `done`, which counts from the plan's first step, so a 5-step plan run as 3 steps and then resumed at step 3 counted 8. Two `usage` calls that both found no salt yet could each write one, so a project could show under two ids until the second write; the salt is now made by one call at a time. Cost: none per call.
 
