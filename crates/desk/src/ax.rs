@@ -33,6 +33,8 @@ use crate::model::{
 const WALK_BUDGET: Duration = Duration::from_secs(4);
 const MESSAGING_TIMEOUT: Duration = Duration::from_millis(500);
 const HUNG_SKIP: Duration = Duration::from_secs(10);
+const SELECT_SETTLE: Duration = Duration::from_millis(300);
+const SELECT_POLL: Duration = Duration::from_millis(25);
 const AX_SUCCESS: i32 = 0;
 const AX_CANNOT_COMPLETE: i32 = -25204;
 const AX_NO_VALUE: i32 = -25212;
@@ -664,7 +666,7 @@ impl Access for Ax {
             Act::Select if string(attr(&el, "AXRole")) == "AXRadioButton" => {
                 perform(&el, "AXPress")
             }
-            Act::Select => set_bool(&el, "AXSelected", true),
+            Act::Select => set_bool(&el, "AXSelected", true) && took_selection(&el),
             Act::Focus => set_bool(&el, "AXFocused", true),
         })
     }
@@ -1286,6 +1288,19 @@ fn perform_code(el: &CFType, action: &'static str) -> i32 {
     let action = CFString::from_static_string(action);
     // SAFETY: `el` is a live AXUIElement and `action` a live CFString.
     unsafe { AXUIElementPerformAction(el.as_CFTypeRef(), action.as_concrete_TypeRef()) }
+}
+
+fn took_selection(el: &CFType) -> bool {
+    let until = Instant::now() + SELECT_SETTLE;
+    loop {
+        if boolean(attr(el, "AXSelected")) == Some(true) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(SELECT_POLL);
+    }
 }
 
 fn set_bool(el: &CFType, name: &'static str, on: bool) -> bool {

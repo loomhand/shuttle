@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **macOS: `act` with `select` answers ok only when the element then reads as selected.** It set the element's selected state and answered ok whenever the accessibility call returned, so a web menu item, such as a React menu's `Edit`, answered ok and nothing happened. It now reads the state back for up to 300 ms, since a web page applies the selection after the call, and answers `ok: false` when the element does not read as selected; a menu item takes `action` or `click`. Cost: none when the element reads as selected at once; up to 300 ms on an element that does not take the selection.
+
 ## 0.1.66 - 2026-12-09
 
 - **`usage`: a `gui_plan` resumed with `start` counts only the steps it ran.** Its `steps` added the plan's `done`, which counts from the plan's first step, so a 5-step plan run as 3 steps and then resumed at step 3 counted 8. Two `usage` calls that both found no salt yet could each write one, so a project could show under two ids until the second write; the salt is now made by one call at a time. Cost: none per call.
