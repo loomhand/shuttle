@@ -104,7 +104,11 @@ impl Entry {
             steps: None,
             replay: (call.tool == "gui_plan").then(|| call.args["flow"].is_string()),
             model_tokens: None,
-            start: call.args["start"].as_u64().unwrap_or(0),
+            start: if call.tool == "gui_plan" {
+                call.args["start"].as_u64().unwrap_or(0)
+            } else {
+                0
+            },
         }
     }
 
