@@ -1824,7 +1824,7 @@ function templated(steps: Step[], params: Record<string, string>) {
     }
     return t
   })
-  for (const t of out) for (const k of ['wait', 'window', 'after', 'url'] as const) {
+  for (const t of out) for (const k of ['wait', 'expect', 'window', 'after', 'url'] as const) {
     let v = t[k]; if (!v) continue
     for (const [n, x] of Object.entries(p)) {
       const base = win32.basename(x)
