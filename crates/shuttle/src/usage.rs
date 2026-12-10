@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use desk_core::wire::{Call, Output};
 use ruzstd::decoding::StreamingDecoder;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -85,6 +86,8 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replay: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    escalated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     model_tokens: Option<u64>,
     #[serde(skip)]
     start: u64,
@@ -103,6 +106,7 @@ impl Entry {
             images: 0,
             steps: None,
             replay: (call.tool == "gui_plan").then(|| call.args["flow"].is_string()),
+            escalated: None,
             model_tokens: None,
             start: if call.tool == "gui_plan" {
                 call.args["start"].as_u64().unwrap_or(0)
@@ -129,6 +133,7 @@ impl Entry {
                 })
                 .unwrap_or_default();
             self.steps = plan.done.map(|d| d.saturating_sub(self.start));
+            self.escalated = Some(plan.escalate.is_some());
             self.model_tokens = Some(plan.usage.values().fold(0u64, |n, u| {
                 n.saturating_add(u.input_tokens)
                     .saturating_add(u.output_tokens)
@@ -140,6 +145,7 @@ impl Entry {
 #[derive(Default, Deserialize)]
 struct Plan {
     done: Option<u64>,
+    escalate: Option<IgnoredAny>,
     #[serde(default)]
     usage: HashMap<String, ModelUse>,
 }
@@ -310,6 +316,8 @@ struct Calls {
     steps: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replays: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    escalations: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model_tokens: Option<u64>,
 }
@@ -603,6 +611,9 @@ fn tools(dir: &Path, w: &Window) -> (Value, Option<i64>) {
             }
             if let Some(r) = e.replay {
                 add(c.replays.get_or_insert(0), u64::from(r));
+            }
+            if let Some(x) = e.escalated {
+                add(c.escalations.get_or_insert(0), u64::from(x));
             }
             if let Some(t) = e.model_tokens {
                 add(c.model_tokens.get_or_insert(0), t);
@@ -1037,6 +1048,29 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_that_hands_a_step_back_counts_an_escalation_and_no_error() {
+        let mut entry = Entry::new(&Call {
+            agent_id: "mcp-claude-code-1".into(),
+            tool: "gui_plan".into(),
+            args: json!({"steps": []}),
+        });
+        for (reply, escalated) in [
+            (
+                json!({"ok": false, "done": 1, "escalate": {"step": 1, "reason": "x"}}),
+                true,
+            ),
+            (json!({"ok": true, "done": 2}), false),
+        ] {
+            entry.finish(&Output::text(reply.to_string()), Duration::ZERO);
+            assert_eq!(
+                (entry.ok, entry.escalated),
+                (true, Some(escalated)),
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
     fn calls_that_make_the_salt_at_once_all_get_the_same_salt() {
         let dir = tempfile::tempdir().unwrap();
         let salts: HashSet<String> = std::thread::scope(|s| {
@@ -1068,7 +1102,7 @@ mod tests {
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys.len(), 10, "{line}");
+        assert_eq!(keys.len(), 11, "{line}");
         assert_eq!(line["tool"], "gui_plan");
         assert_eq!(line["client"], "claude-code");
         assert_eq!(line["ms"], 1500);
@@ -1076,6 +1110,7 @@ mod tests {
         assert_eq!(line["bytes"], report.to_string().len());
         assert_eq!(line["steps"], 3);
         assert_eq!(line["replay"], true);
+        assert_eq!(line["escalated"], false);
         assert_eq!(line["model_tokens"], 120);
         assert!(!line.to_string().contains("hunter2"), "{line}");
         let mut click = Entry::new(&Call {
@@ -1176,7 +1211,7 @@ mod tests {
             rows,
             json!([
                 {"tool": "desk_click", "client": "claude-code", "calls": clicks, "errors": clicks, "ms": clicks * 10, "bytes": clicks * 100, "images": clicks},
-                {"tool": "gui_plan", "client": "claude-code", "calls": 1, "errors": 0, "ms": 5, "bytes": plan.bytes, "images": 0, "steps": 2, "replays": 0, "model_tokens": 10}
+                {"tool": "gui_plan", "client": "claude-code", "calls": 1, "errors": 0, "ms": 5, "bytes": plan.bytes, "images": 0, "steps": 2, "replays": 0, "escalations": 0, "model_tokens": 10}
             ])
         );
     }
