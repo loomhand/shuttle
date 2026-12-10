@@ -14,7 +14,7 @@ curl -fsSL --retry 3 --retry-connrefused -o "$file" "$url"
 if command -v sha256sum >/dev/null; then got=$(sha256sum <"$file" | cut -d' ' -f1); else got=$(shasum -a 256 <"$file" | cut -d' ' -f1); fi
 [ "$got" = "$sum" ] || { echo "sha256 mismatch: $url" >&2; exit 1; }
 case "$file" in
-*.zip) unzip -q "$file" -d "$dir" ;;
+*.zip) 7z x -o"$dir" "$file" >/dev/null ;;
 *) tar -xf "$file" -C "$dir" ;;
 esac
 echo "$dir/$(ls "$dir")"

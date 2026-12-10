@@ -23,6 +23,14 @@ test('Windows paths: :base takes the file name, and a saved flow templates a tit
   assert.equal(flow('notepad').steps[2]?.wait, '{{text:base}} - Notepad')
 })
 
+test('a saved flow templates the text an expect step waits for', async (t) => {
+  const base = answer(() => [notepad])
+  await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))
+  const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'a.txt' }, { expect: 'a.txt - Notepad' }] })
+  assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
+  assert.equal(flow('notepad').steps[2]?.expect, '{{text}} - Notepad')
+})
+
 test('save renames the last flow without git and keeps the params it is given', async (t) => {
   const path = process.env.PATH
   process.env.PATH = ''

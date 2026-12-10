@@ -2277,13 +2277,16 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok(raised)
     }
 
-    /// Raises window `w`, the target of pointer input named by `window` or `pid`, when the point lies in it and another window than one of [`Self::own_popup`] is on top there.
+    /// Raises a normal (layer 0) window `w`, the target of pointer input named by `window` or `pid`, when the point lies in it and another window than one of [`Self::own_popup`] is on top there.
     async fn raise_past(
         &self,
         w: &Value,
         (x, y): (f64, f64),
         listed: Option<Vec<Value>>,
     ) -> Result<bool, String> {
+        if layer(w) != 0 {
+            return Ok(false);
+        }
         let scale = self.scale().await?;
         let point = (x / scale, y / scale);
         let [bx, by, bw, bh] = bounds(w);
@@ -5672,6 +5675,49 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_locked_line_gets_no_return_only_when_the_driver_names_a_terminal() {
+        for (said, stopped) in [
+            (
+                "\u{1f4e8} Sent (unverified) 1 char(s) via CGEvent (terminal emulator, 0ms delay). Sent while the screen is locked: the keys went to the app's key window as it was before the lock, and nothing could confirm them; check a window screenshot.",
+                true,
+            ),
+            (
+                "\u{1f4e8} Sent (unverified) 1 char(s) via CGEvent. Sent while the screen is locked: the keys went to the app's key window as it was before the lock, and nothing could confirm them; check a window screenshot.",
+                false,
+            ),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(|| Ok(Apps), Tty(Arc::clone(&calls), "a", said), Os::Mac)
+                .background(true)
+                .locked_input(true);
+            let out = desk
+                .run("desk_type", json!({"text": "a\nb", "window": "Doc"}))
+                .await;
+            if stopped {
+                assert_eq!(
+                    out.unwrap_err(),
+                    format!(
+                        "the terminal did not confirm line 1 of 2, so Return was not sent: unverifiable: {said}"
+                    )
+                );
+            } else {
+                assert!(out.is_ok(), "{out:?}");
+            }
+            assert_eq!(
+                sent(&calls, "press_key").len(),
+                usize::from(!stopped),
+                "{said}"
+            );
+            assert!(
+                sent(&calls, "type_text")
+                    .iter()
+                    .all(|a| a["locked_input"] == true),
+                "{said}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_text_read_keeps_its_head_or_with_tail_its_end_and_says_when_it_was_cut() {
         let desk = Desk::new(
             || Ok(Scrollback),
@@ -7722,6 +7768,75 @@ pub(crate) mod tests {
         }
         assert_eq!(sent(&calls, "bring_to_front").len(), 3);
         for tool in ["click", "scroll", "drag"] {
+            assert!(sent(&calls, tool).is_empty(), "{tool}: {:?}", order(&calls));
+        }
+    }
+
+    #[tokio::test]
+    async fn foreground_pointer_input_by_pid_into_its_modal_panel_is_sent_over_the_window_below() {
+        let alert = || {
+            Ok(Stub {
+                frames: vec![
+                    Frame {
+                        number: Some(1),
+                        ..frame("w", "Untitled - Notepad", 4, false, Some("Notepad"))
+                    },
+                    Frame {
+                        number: Some(5),
+                        ..frame("a", "", 4, true, Some("Notepad"))
+                    },
+                ],
+                ..Stub::default()
+            })
+        };
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(alert, ModalPanel(Behind(Arc::clone(&calls))), Os::Mac);
+        for (tool, args) in [
+            (
+                "desk_scroll",
+                json!({"direction": "down", "x": 400.0, "y": 250.0, "pid": 4}),
+            ),
+            (
+                "desk_drag",
+                json!({"x": 400.0, "y": 250.0, "to_x": 450.0, "to_y": 300.0, "pid": 4}),
+            ),
+        ] {
+            let out = desk.run(tool, args).await;
+            assert!(out.is_ok(), "{tool}: {out:?}");
+        }
+        assert_eq!(sent(&calls, "scroll").len(), 1);
+        assert_eq!(sent(&calls, "drag").len(), 1);
+        assert!(sent(&calls, "bring_to_front").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_point_another_app_owns_over_a_modal_panel_stays_refused() {
+        let owned = || {
+            let mut f = notepad();
+            f.untitled = true;
+            f.top = Some(9);
+            f.listed = Some(9);
+            Ok(f)
+        };
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(owned, ModalPanel(Behind(Arc::clone(&calls))), Os::Mac);
+        for (tool, args) in [
+            (
+                "desk_scroll",
+                json!({"direction": "down", "x": 550.0, "y": 250.0, "pid": 4}),
+            ),
+            (
+                "desk_drag",
+                json!({"x": 550.0, "y": 250.0, "to_x": 560.0, "to_y": 260.0, "pid": 4}),
+            ),
+        ] {
+            let err = desk.run(tool, args).await.unwrap_err();
+            assert!(
+                err.ends_with("covers the point; nothing was sent"),
+                "{tool}: {err}"
+            );
+        }
+        for tool in ["scroll", "drag", "bring_to_front"] {
             assert!(sent(&calls, tool).is_empty(), "{tool}: {:?}", order(&calls));
         }
     }
@@ -12436,6 +12551,20 @@ pub(crate) mod tests {
             let out = self.0.call(tool, args).await?;
             if tool == "press_key" && self.1.fetch_add(1, Ordering::SeqCst) >= self.2 {
                 return Err(format!("press_key: {}", self.3));
+            }
+            Ok(out)
+        }
+    }
+
+    struct ModalPanel(Behind);
+
+    impl Input for ModalPanel {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            let mut out = self.0.call(tool, args).await?;
+            if tool == "list_windows"
+                && let Some(windows) = out["structuredContent"]["windows"].as_array_mut()
+            {
+                windows.push(json!({"pid": 4, "window_id": 5, "layer": 8, "z_index": 3, "title": "", "app_name": "Notepad", "bounds": {"x": 300.0, "y": 200.0, "width": 300.0, "height": 150.0}}));
             }
             Ok(out)
         }
