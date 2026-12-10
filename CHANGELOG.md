@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.67 - 2026-12-11
 
 - **macOS: `act` with `select` answers ok only when the element then reads as selected.** It set the element's selected state and answered ok whenever the accessibility call succeeded, so a web menu item, such as a React menu's `Edit`, answered ok and nothing happened. It now reads the state back for up to 300 ms, since a web page applies the selection after the call, and answers `ok: false` when the element does not read as selected; a menu item takes `action` or `click`. `press` on a tree item (an outline row) that does not take the selection now goes on to click it or run its action, where it answered ok; a tab or radio button runs its press action as before. Cost: one attribute read when the element reads as selected at once; up to 300 ms on an element that does not take the selection.
 - **`usage`: `gui_plan` rows count `escalations`.** A plan that hands a step back mostly answers `ok: false` with `escalate` as a normal reply, not an error, so its row showed `errors: 0` and no sign of it. Each `gui_plan` row now adds `escalations`, the replies that carried `escalate`: a plan that hands a step back, a plan refused before any step ran (a malformed step, a missing param, a flow that cannot be loaded), and the error replies that carry one: a stop by a recorded check of a replayed flow or by a model endpoint out of credit, a stop and a timeout; `errors` keeps its meaning. Cost: one more field read from the plan's reply, which the ledger already parses.
