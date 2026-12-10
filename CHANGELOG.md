@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **macOS: `act` with `select` answers ok only when the element then reads as selected.** It set the element's selected state and answered ok whenever the accessibility call returned, so a web menu item, such as a React menu's `Edit`, answered ok and nothing happened. It now reads the state back for up to 300 ms, since a web page applies the selection after the call, and answers `ok: false` when the element does not read as selected; a menu item takes `action` or `click`. Cost: none when the element reads as selected at once; up to 300 ms on an element that does not take the selection.
+- **`usage`: `gui_plan` rows count `escalations`.** A plan that hands a step back answers `ok: false` with `escalate` as a normal reply, not an error, so its row showed `errors: 0` and no sign of it. Each `gui_plan` row now adds `escalations`, the replies that carried `escalate`, which a stopped or timed-out plan's error reply counts too; `errors` keeps its meaning. Cost: one more field read from the plan's reply, which the ledger already parses.
+- **`gui_plan`: a saved flow templates the text of an `expect` step.** Saving a flow turned typed and set values into `{{params}}` and replaced them in `wait`, `window`, `after` and `url`, but left an `expect` step's text as recorded, so a replay with other params waited for the old text and failed. `expect` now takes the same replacement. Flows saved before keep their literal text; save them again. Cost: none at run time.
 
 ## 0.1.66 - 2026-12-09
 
