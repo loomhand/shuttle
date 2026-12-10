@@ -5672,6 +5672,50 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_line_typed_under_the_screen_lock_gets_no_return_only_when_the_driver_names_a_terminal()
+     {
+        for (said, stopped) in [
+            (
+                "\u{1f4e8} Sent (unverified) 1 char(s) via CGEvent (terminal emulator, 0ms delay). Sent while the screen is locked: the keys went to the app's key window as it was before the lock, and nothing could confirm them; check a window screenshot.",
+                true,
+            ),
+            (
+                "\u{1f4e8} Sent (unverified) 1 char(s) via CGEvent. Sent while the screen is locked: the keys went to the app's key window as it was before the lock, and nothing could confirm them; check a window screenshot.",
+                false,
+            ),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(|| Ok(Apps), Tty(Arc::clone(&calls), "a", said), Os::Mac)
+                .background(true)
+                .locked_input(true);
+            let out = desk
+                .run("desk_type", json!({"text": "a\nb", "window": "Doc"}))
+                .await;
+            if stopped {
+                assert_eq!(
+                    out.unwrap_err(),
+                    format!(
+                        "the terminal did not confirm line 1 of 2, so Return was not sent: unverifiable: {said}"
+                    )
+                );
+            } else {
+                assert!(out.is_ok(), "{out:?}");
+            }
+            assert_eq!(
+                sent(&calls, "press_key").len(),
+                usize::from(!stopped),
+                "{said}"
+            );
+            assert!(
+                sent(&calls, "type_text")
+                    .iter()
+                    .all(|a| a["locked_input"] == true),
+                "{said}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_text_read_keeps_its_head_or_with_tail_its_end_and_says_when_it_was_cut() {
         let desk = Desk::new(
             || Ok(Scrollback),
