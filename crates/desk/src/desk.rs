@@ -2277,17 +2277,20 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok(raised)
     }
 
-    /// Raises window `w`, the target of pointer input named by `window` or `pid`, when the point lies in it and another window than one of [`Self::own_popup`] is on top there.
+    /// Raises a normal (layer 0) window `w`, the target of pointer input named by `window` or `pid`, when the point lies in it and another window than one of [`Self::own_popup`] is on top there.
     async fn raise_past(
         &self,
         w: &Value,
         (x, y): (f64, f64),
         listed: Option<Vec<Value>>,
     ) -> Result<bool, String> {
+        if layer(w) != 0 {
+            return Ok(false);
+        }
         let scale = self.scale().await?;
         let point = (x / scale, y / scale);
         let [bx, by, bw, bh] = bounds(w);
-        if !(bx..bx + bw).contains(&point.0) || !(by..by + bh).contains(&point.1) || layer(w) != 0 {
+        if !(bx..bx + bw).contains(&point.0) || !(by..by + bh).contains(&point.1) {
             return Ok(false);
         }
         let (tp, tid, _) = window_key(w)?;
@@ -5672,8 +5675,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_line_typed_under_the_screen_lock_gets_no_return_only_when_the_driver_names_a_terminal()
-     {
+    async fn a_locked_line_gets_no_return_only_when_the_driver_names_a_terminal() {
         for (said, stopped) in [
             (
                 "\u{1f4e8} Sent (unverified) 1 char(s) via CGEvent (terminal emulator, 0ms delay). Sent while the screen is locked: the keys went to the app's key window as it was before the lock, and nothing could confirm them; check a window screenshot.",
