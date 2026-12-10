@@ -116,7 +116,7 @@ impl Entry {
         }
     }
 
-    /// Completes the entry with `out`, the reply that took `took`; a plan adds its steps done and its model tokens.
+    /// Completes the entry with `out`, the reply that took `took`; a plan adds its steps done, whether it escalated and its model tokens.
     pub fn finish(&mut self, out: &Output, took: Duration) {
         self.ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
         self.ok = !out.is_error;
