@@ -2287,7 +2287,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let scale = self.scale().await?;
         let point = (x / scale, y / scale);
         let [bx, by, bw, bh] = bounds(w);
-        if !(bx..bx + bw).contains(&point.0) || !(by..by + bh).contains(&point.1) {
+        if !(bx..bx + bw).contains(&point.0) || !(by..by + bh).contains(&point.1) || layer(w) != 0 {
             return Ok(false);
         }
         let (tp, tid, _) = window_key(w)?;
@@ -7727,6 +7727,43 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn foreground_pointer_input_by_pid_into_its_modal_panel_is_sent_over_the_window_below() {
+        let alert = || {
+            Ok(Stub {
+                frames: vec![
+                    Frame {
+                        number: Some(1),
+                        ..frame("w", "Untitled - Notepad", 4, false, Some("Notepad"))
+                    },
+                    Frame {
+                        number: Some(5),
+                        ..frame("a", "", 4, true, Some("Notepad"))
+                    },
+                ],
+                ..Stub::default()
+            })
+        };
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(alert, ModalPanel(Behind(Arc::clone(&calls))), Os::Mac);
+        for (tool, args) in [
+            (
+                "desk_scroll",
+                json!({"direction": "down", "x": 400.0, "y": 250.0, "pid": 4}),
+            ),
+            (
+                "desk_drag",
+                json!({"x": 400.0, "y": 250.0, "to_x": 450.0, "to_y": 300.0, "pid": 4}),
+            ),
+        ] {
+            let out = desk.run(tool, args).await;
+            assert!(out.is_ok(), "{tool}: {out:?}");
+        }
+        assert_eq!(sent(&calls, "scroll").len(), 1);
+        assert_eq!(sent(&calls, "drag").len(), 1);
+        assert!(sent(&calls, "bring_to_front").is_empty());
+    }
+
+    #[tokio::test]
     async fn named_foreground_pointer_input_with_no_raise_lists_the_windows_once() {
         let pointer = [
             ("desk_click", json!({"x": 600.0, "y": 250.0, "pid": 8})),
@@ -12436,6 +12473,18 @@ pub(crate) mod tests {
             let out = self.0.call(tool, args).await?;
             if tool == "press_key" && self.1.fetch_add(1, Ordering::SeqCst) >= self.2 {
                 return Err(format!("press_key: {}", self.3));
+            }
+            Ok(out)
+        }
+    }
+
+    struct ModalPanel(Behind);
+
+    impl Input for ModalPanel {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            let mut out = self.0.call(tool, args).await?;
+            if let Value::Array(windows) = &mut out["structuredContent"]["windows"] {
+                windows.push(json!({"pid": 4, "window_id": 5, "layer": 8, "z_index": 3, "title": "", "app_name": "Notepad", "bounds": {"x": 300.0, "y": 200.0, "width": 300.0, "height": 150.0}}));
             }
             Ok(out)
         }
