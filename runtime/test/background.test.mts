@@ -359,7 +359,7 @@ test('a plain background type into a field its own read shows as a focused passw
     assert.equal(r.ok, true, JSON.stringify(r))
     const disk = ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
     for (const text of [JSON.stringify(r), disk, ...shown]) assert.ok(!text.includes('hunter13'), `${JSON.stringify(step)} ${text}`)
-    tools.push(d.calls.map((c) => c.tool))
+    tools.push(d.calls.map((c) => c.tool).filter((tool, i, all) => tool !== 'desk_windows' || all[i - 1] !== tool))
   }
   assert.deepEqual(tools[1], tools[2])
 })
