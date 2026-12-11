@@ -7511,7 +7511,10 @@ pub(crate) mod tests {
     async fn a_background_element_click_picks_its_window_by_frame_over_a_title_twin_on_another_space()
      {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let twins = SpaceTwins(Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0));
+        let twins = SpaceTwins(
+            Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0),
+            1,
+        );
         let desk = Desk::new(|| Ok(notepad()), twins, Os::Mac).background(true);
         desk.run("desk_act", json!({"id": "ok", "action": "click"}))
             .await
@@ -7535,7 +7538,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_background_element_click_into_its_window_on_another_space_says_so() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let twins = AwayTwin(Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0));
+        let twins = SpaceTwins(
+            Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0),
+            3,
+        );
         let desk = Desk::new(|| Ok(notepad()), twins, Os::Mac).background(true);
         let out = desk
             .run("desk_act", json!({"id": "ok", "action": "click"}))
@@ -12356,14 +12362,17 @@ pub(crate) mod tests {
         }
     }
 
-    struct SpaceTwins(Twins);
+    struct SpaceTwins(Twins, i64);
 
     impl Input for SpaceTwins {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             let mut out = self.0.call(tool, args).await?;
+            if tool == "click" {
+                out = json!({"structuredContent": {"effect": "unverifiable"}});
+            }
             if let Value::Array(windows) = &mut out["structuredContent"]["windows"] {
                 for w in windows {
-                    let here = w["window_id"] == 1;
+                    let here = w["window_id"] == self.1;
                     w["is_on_screen"] = here.into();
                     w["on_current_space"] = here.into();
                     w["space_ids"] = json!([if here { 8 } else { 18 }]);
@@ -13097,26 +13106,6 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(err.contains("own window is ambiguous"), "{title:?} {err}");
         assert!(sent(&calls, "click").is_empty(), "{title:?}");
-    }
-
-    struct AwayTwin(Twins);
-
-    impl Input for AwayTwin {
-        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-            let mut out = self.0.call(tool, args).await?;
-            if tool == "click" {
-                out = json!({"structuredContent": {"effect": "unverifiable"}});
-            }
-            if let Value::Array(windows) = &mut out["structuredContent"]["windows"] {
-                for w in windows {
-                    let here = w["window_id"] == 3;
-                    w["is_on_screen"] = here.into();
-                    w["on_current_space"] = here.into();
-                    w["space_ids"] = json!([if here { 8 } else { 18 }]);
-                }
-            }
-            Ok(out)
-        }
     }
 
     struct Unfronted(Behind);
