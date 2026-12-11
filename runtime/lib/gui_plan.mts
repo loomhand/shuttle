@@ -1827,13 +1827,21 @@ function templated(steps: Step[], params: Record<string, string>) {
     }
     return t
   })
-  const byLength = Object.entries(p).sort((a, b) => b[1].length - a[1].length)
+  const pieces = Object.entries(p).flatMap(([n, x]) => {
+    const base = win32.basename(x)
+    return [
+      ...x.length > 2 ? [{ n, x, to: `{{${n}}}`, whole: true }] : [],
+      ...(/[\\/]/.test(x) && base.length > 2 ? [{ n, x: base, to: `{{${n}:base}}`, whole: false }] : []),
+    ]
+  }).sort((a, b) => b.x.length - a.x.length || Number(b.whole) - Number(a.whole))
   for (const t of out) for (const k of ['wait', 'expect', 'verify', 'window', 'after', 'url'] as const) {
     let v = t[k]; if (!v) continue
-    for (const [n, x] of byLength) {
-      const base = win32.basename(x)
-      const whole: string = x.length > 2 ? outside(v, x, `{{${n}}}`) : v
-      v = whole !== v ? whole : /[\\/]/.test(x) && base.length > 2 ? outside(v, base, `{{${n}:base}}`) : v
+    const matched = new Set<string>()
+    for (const { n, x, to, whole } of pieces) {
+      if (!whole && matched.has(n)) continue
+      const next = outside(v, x, to)
+      if (whole && next !== v) matched.add(n)
+      v = next
     }
     t[k] = v
   }
