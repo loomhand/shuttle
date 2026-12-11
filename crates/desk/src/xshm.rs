@@ -28,7 +28,7 @@ pub use crate::screen::{Placement, block_hashes, clip, visible};
 
 const OVERLAY_NAME: &[u8] = b"Cua.AgentCursorOverlay";
 const ALL_MASTERS: u16 = 1;
-const TITLE_CHUNKS: u32 = 16;
+const TITLE_UNITS: u32 = 1024;
 const FRAME_MARGIN: i32 = 64;
 
 /// One X connection and one shared segment the size of the root window.
@@ -507,11 +507,7 @@ impl Grabber {
             .collect();
         asked
             .into_iter()
-            .map(|c| {
-                c.and_then(|c| c.reply().ok())
-                    .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
-                    .unwrap_or_default()
-            })
+            .map(|c| c.map(sides).unwrap_or_default())
             .collect()
     }
 
@@ -608,12 +604,7 @@ impl Grabber {
             .map(|(c, up, owner, extents)| {
                 let up = up.reply().map_or(x11rb::NONE, |t| t.parent);
                 let owner = owner.reply().ok().and_then(|r| r.value32()?.next());
-                let extents = extents
-                    .reply()
-                    .ok()
-                    .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
-                    .unwrap_or_default();
-                (c, up, owner, extents)
+                (c, up, owner, sides(extents))
             })
             .collect();
         let looks = looks
@@ -723,7 +714,6 @@ impl Grabber {
         })
     }
 
-    /// The window `w` is transient for, if any.
     fn transient_for(&self, w: Window) -> Option<Window> {
         self.first(w, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW)
             .filter(|w| *w != 0)
@@ -897,14 +887,8 @@ impl Grabber {
         };
         let (frame, shadow) = (property(self.net_extents)?, property(self.gtk_extents)?);
         let (at, g) = (at.reply().ok()?, geometry.reply().ok()?);
-        let sides = |c: Cookie<'_, RustConnection, GetPropertyReply>| {
-            c.reply()
-                .ok()
-                .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
-                .unwrap_or_default()
-                .map(|v| i32::try_from(v).unwrap_or(0))
-        };
-        let (frame, shadow) = (sides(frame), sides(shadow));
+        let [frame, shadow] =
+            [frame, shadow].map(|c| sides(c).map(|v| i32::try_from(v).unwrap_or(0)));
         Some(with_extents(
             [
                 at.dst_x.into(),
@@ -930,18 +914,13 @@ impl Grabber {
             (self.net_wm_name, self.utf8),
             (u32::from(AtomEnum::WM_NAME), u32::from(AtomEnum::STRING)),
         ] {
-            let value = whole(|offset| {
-                self.conn
-                    .get_property(false, w, atom, kind, offset, 64)
-                    .ok()
-                    .and_then(|c| c.reply().ok())
-                    .map(|r| (r.value, r.bytes_after))
-            })?;
-            if !value.is_empty() {
-                return Some(
-                    String::from_utf8(value)
-                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
-                );
+            let read = self
+                .conn
+                .get_property(false, w, atom, kind, 0, TITLE_UNITS)
+                .ok()
+                .and_then(|c| c.reply().ok());
+            if let Some(name) = read.and_then(|r| title(r, kind)) {
+                return name;
             }
         }
         Some(String::new())
@@ -1230,6 +1209,22 @@ fn around(frame: [i32; 4], bounds: [i32; 4]) -> bool {
     spare.iter().all(|s| (0..=FRAME_MARGIN).contains(s))
 }
 
+fn title(r: GetPropertyReply, kind: u32) -> Option<Option<String>> {
+    (r.type_ == kind && (!r.value.is_empty() || r.bytes_after > 0)).then(|| {
+        (r.bytes_after == 0).then(|| {
+            String::from_utf8(r.value)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        })
+    })
+}
+
+fn sides(c: Cookie<'_, RustConnection, GetPropertyReply>) -> [u32; 4] {
+    c.reply()
+        .ok()
+        .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
+        .unwrap_or_default()
+}
+
 fn with_extents([x, y, w, h]: [i32; 4], [left, right, top, bottom]: [i32; 4]) -> [i32; 4] {
     [x - left, y - top, w + left + right, h + top + bottom]
 }
@@ -1249,20 +1244,6 @@ pub(crate) fn placement(
         popup: attrs.override_redirect,
         drawn: attrs.class == WindowClass::INPUT_OUTPUT,
     })
-}
-
-fn whole(mut read: impl FnMut(u32) -> Option<(Vec<u8>, u32)>) -> Option<Vec<u8>> {
-    let mut value = Vec::new();
-    for _ in 0..TITLE_CHUNKS {
-        let Some((chunk, after)) = u32::try_from(value.len() / 4).ok().and_then(&mut read) else {
-            return Some(value);
-        };
-        value.extend_from_slice(&chunk);
-        if after == 0 || chunk.is_empty() {
-            return Some(value);
-        }
-    }
-    None
 }
 
 /// The reply to a request about a window; `None` when the window closed after it was listed (BadWindow).
@@ -1301,36 +1282,6 @@ mod tests {
     #[test]
     fn bgrx_pixels_become_rgb_and_a_trailing_partial_pixel_drops() {
         assert_eq!(bgrx_rgb(&[1, 2, 3, 0, 4, 5, 6, 9, 7]), [3, 2, 1, 6, 5, 4]);
-    }
-
-    #[test]
-    fn a_window_name_longer_than_one_read_comes_back_whole() {
-        let title: Vec<u8> = (0..600u32).map(|i| b'a' + (i % 26) as u8).collect();
-        let mut offsets = Vec::new();
-        let got = whole(|offset| {
-            offsets.push(offset);
-            property(&title, offset)
-        });
-        assert_eq!(got, Some(title));
-        assert_eq!(offsets, [0, 64, 128]);
-        assert_eq!(
-            whole(|_| Some((b"short".to_vec(), 0))),
-            Some(b"short".to_vec())
-        );
-        assert_eq!(whole(|_| None), Some(Vec::new()));
-    }
-
-    #[test]
-    fn a_window_name_over_4_kib_is_unavailable_rather_than_cut() {
-        let title = vec![b'a'; 4097];
-        let mut reads = 0;
-        let got = whole(|offset| {
-            reads += 1;
-            property(&title, offset)
-        });
-        assert_eq!((got, reads), (None, 16));
-        let fits = vec![b'a'; 4096];
-        assert_eq!(whole(|offset| property(&fits, offset)), Some(fits));
     }
 
     #[test]
@@ -1534,6 +1485,27 @@ mod tests {
         for (i, (mapped, grabbed, want)) in cases.into_iter().enumerate() {
             assert_eq!(reach(&mapped, grabbed), want, "case {i}");
         }
+    }
+
+    #[test]
+    fn a_name_property_of_another_type_falls_through_and_a_long_one_is_unavailable() {
+        let reply = |type_: u32, value: &[u8], bytes_after: u32| GetPropertyReply {
+            format: 8,
+            sequence: 0,
+            length: 0,
+            type_,
+            bytes_after,
+            value_len: value.len() as u32,
+            value: value.to_vec(),
+        };
+        let string = u32::from(AtomEnum::STRING);
+        assert_eq!(
+            title(reply(string, b"Twin", 0), string),
+            Some(Some("Twin".to_owned()))
+        );
+        assert_eq!(title(reply(string, b"Twin", 12), string), Some(None));
+        assert_eq!(title(reply(400, b"", 10), string), None);
+        assert_eq!(title(reply(0, b"", 0), string), None);
     }
 
     #[test]
@@ -2188,12 +2160,6 @@ mod tests {
             input: rect,
             pid,
         }
-    }
-
-    fn property(value: &[u8], offset: u32) -> Option<(Vec<u8>, u32)> {
-        let from = (offset as usize * 4).min(value.len());
-        let to = (from + 256).min(value.len());
-        Some((value[from..to].to_vec(), (value.len() - to) as u32))
     }
 
     fn x11_error(error_kind: ErrorKind) -> ReplyError {

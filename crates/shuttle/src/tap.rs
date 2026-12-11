@@ -4,7 +4,6 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
-use std::thread::JoinHandle;
 
 use shuttle_desk::ax;
 use tokio::sync::mpsc::UnboundedSender;
@@ -46,7 +45,6 @@ type Notified =
 /// A running tap; dropping it stops it.
 pub struct Tap {
     done: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Tap {
@@ -58,7 +56,7 @@ impl Tap {
         let (ready, started) = std::sync::mpsc::channel();
         let done = Arc::new(AtomicBool::new(false));
         let ended = Arc::clone(&done);
-        let thread = std::thread::spawn(move || {
+        std::thread::spawn(move || {
             let seen = Box::into_raw(Box::new(Seen {
                 tx,
                 acting,
@@ -111,22 +109,13 @@ impl Tap {
         let held = started
             .recv()
             .map_err(|_| "the event tap thread ended".to_owned())??;
-        Ok((
-            Self {
-                done,
-                thread: Some(thread),
-            },
-            held,
-        ))
+        Ok((Self { done }, held))
     }
 }
 
 impl Drop for Tap {
     fn drop(&mut self) {
         self.done.store(true, Ordering::Release);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -207,6 +196,23 @@ pub fn ask() {
     unsafe { CGRequestListenEventAccess() };
 }
 
+pub(crate) fn watch() {
+    WATCHED.call_once(|| {
+        // SAFETY: the observer is a function that lives as long as the process.
+        unsafe {
+            CFNotificationCenterAddObserver(
+                CFNotificationCenterGetDistributedCenter(),
+                std::ptr::null(),
+                switched,
+                kTISNotifySelectedKeyboardInputSourceChanged,
+                std::ptr::null(),
+                DELIVER_IMMEDIATELY,
+            );
+        }
+    });
+    *lock(&LAYOUT) = layout();
+}
+
 extern "C" fn heard(
     _proxy: *mut c_void,
     kind: u32,
@@ -227,23 +233,6 @@ extern "C" fn heard(
         let _ = seen.tx.send(input);
     }
     event
-}
-
-pub(crate) fn watch() {
-    WATCHED.call_once(|| {
-        // SAFETY: the observer is a function that lives as long as the process.
-        unsafe {
-            CFNotificationCenterAddObserver(
-                CFNotificationCenterGetDistributedCenter(),
-                std::ptr::null(),
-                switched,
-                kTISNotifySelectedKeyboardInputSourceChanged,
-                std::ptr::null(),
-                DELIVER_IMMEDIATELY,
-            );
-        }
-    });
-    *lock(&LAYOUT) = layout();
 }
 
 fn layout() -> Vec<u32> {

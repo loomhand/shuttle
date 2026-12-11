@@ -128,6 +128,18 @@ test('a note in the middle of typing keeps the run one step with its field', asy
   assert.deepEqual(d.notes, [{ step: 1, text: 'the address changes' }])
 })
 
+test('a shorter param value inside a longer one never replaces text inside the placeholder the longer one wrote', async (t) => {
+  await daemon(t, () => '{"ok":true}')
+  const d = await main({ recording: { id: 'rec-15', events: keys('admin') }, params: { user: 'admin', role: 'user' } })
+  assert.deepEqual(d.steps.filter((s) => 'type' in s).map((s) => s.type), ['{{user}}'])
+})
+
+test('a param value never replaces text inside a typed :base placeholder', async (t) => {
+  await daemon(t, () => '{"ok":true}')
+  const d = await main({ recording: { id: 'rec-16', events: keys('{{a:base}}') }, params: { x: 'a' } })
+  assert.deepEqual(d.steps.filter((s) => 'type' in s).map((s) => s.type), ['{{a:base}}'])
+})
+
 test('shift stays on a key combo and leaves only typed text', async (t) => {
   await daemon(t, () => '{"ok":true}')
   const events: Event[] = [

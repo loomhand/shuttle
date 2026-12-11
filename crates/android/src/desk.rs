@@ -996,7 +996,7 @@ async fn press(android: &Android, id: &str) -> Result<String, String> {
         None => e,
     };
     let mut ask = true;
-    for _ in 0..SCROLL_TRIES {
+    for tries in 0..=SCROLL_TRIES {
         if let Some((x, y)) = frame.tap_at(&node) {
             android.tap((x, y)).await.map_err(|e| match sent {
                 Some(what) => format!("{e}; the list of element {id} was {what} before it"),
@@ -1004,7 +1004,7 @@ async fn press(android: &Android, id: &str) -> Result<String, String> {
             })?;
             return Ok(json!({"ok": true, "how": "click", "x": x, "y": y}).to_string());
         }
-        let Some([sx, sy, sw, sh]) = node.scroller else {
+        let Some([sx, sy, sw, sh]) = node.scroller.filter(|_| tries < SCROLL_TRIES) else {
             break;
         };
         if ask {
@@ -1066,8 +1066,9 @@ async fn at(android: &Android, a: AtArgs) -> Result<String, String> {
     let frame = picked(android, None, a.window.as_deref(), a.pid).await?;
     let nodes = dumped(android, &frame).await?;
     let inside = |n: &Node| {
-        let [x, y, w, h] = n.bounds;
-        a.x >= x && a.x < x + w && a.y >= y && a.y < y + h
+        frame
+            .reach(n)
+            .is_some_and(|[x, y, w, h]| a.x >= x && a.x < x + w && a.y >= y && a.y < y + h)
     };
     let Some((i, hit)) = nodes
         .iter()
@@ -1265,7 +1266,7 @@ async fn focus(android: &Android, a: WindowArgs) -> Result<String, String> {
                 let frames = frames(android).await?;
                 if let Some(f) = frames
                     .into_iter()
-                    .find(|f| f.active && f.title.ends_with(&a.window))
+                    .find(|f| f.active && !f.guessed && f.title.ends_with(&a.window))
                 {
                     break f;
                 }

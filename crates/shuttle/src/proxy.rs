@@ -18,6 +18,22 @@ pub async fn call(endpoint: &str, call: &Call) -> Result<Output, String> {
     reach(endpoint, call, crate::embedded()).await
 }
 
+pub(crate) fn failed(endpoint: &str) -> PathBuf {
+    format!("{endpoint}.err").into()
+}
+
+pub(crate) fn started(endpoint: &str) -> PathBuf {
+    format!("{endpoint}.pid").into()
+}
+
+pub(crate) fn app_bundle(exe: &Path) -> Option<&Path> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    exe.ancestors()
+        .find(|p| p.extension().is_some_and(|e| e == "app"))
+}
+
 async fn reach(endpoint: &str, call: &Call, embedded: bool) -> Result<Output, String> {
     match server::connect(endpoint).await {
         Ok(conn) => return server::exchange(conn, call).await,
@@ -174,22 +190,6 @@ fn daemon(exe: &Path, endpoint: &str) -> Command {
         crate::win::disinherit_stdio();
     }
     cmd
-}
-
-pub(crate) fn failed(endpoint: &str) -> PathBuf {
-    format!("{endpoint}.err").into()
-}
-
-pub(crate) fn started(endpoint: &str) -> PathBuf {
-    format!("{endpoint}.pid").into()
-}
-
-pub(crate) fn app_bundle(exe: &Path) -> Option<&Path> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    exe.ancestors()
-        .find(|p| p.extension().is_some_and(|e| e == "app"))
 }
 
 #[cfg(test)]

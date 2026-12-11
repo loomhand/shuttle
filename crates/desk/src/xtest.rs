@@ -1,4 +1,4 @@
-//! Input through XTest: typing on the core keyboard, for text whose every character the current keyboard map holds, and pointer paths.
+//! Input through XTest: typing text the current keyboard map holds, a person's pointer path, clicks and key presses, and the check for a keyboard grab that would take foreground keys.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -38,6 +38,36 @@ const PATH_BEND_PX: (f64, f64) = (120.0, 80.0);
 /// One XTest event, its keycode or button, and the pause after it.
 type Step = (u8, u8, Option<(u64, u64)>);
 
+struct Rng(u64);
+
+impl Rng {
+    fn seeded() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        Self((nanos ^ (u64::from(std::process::id()) << 32)) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn between(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
+    }
+
+    fn int(&mut self, (lo, hi): (u64, u64)) -> u64 {
+        lo + self.next() % (hi - lo + 1)
+    }
+
+    fn ms(&mut self, range: (u64, u64)) -> Duration {
+        Duration::from_millis(self.int(range))
+    }
+}
+
 /// Types `text` with the keyboard map's own keycodes; false, typing nothing, when a character or modifier state needs the driver or X is unreachable.
 pub fn type_mapped(text: &str, human: bool, stop: &AtomicBool) -> Result<bool, String> {
     let Ok((conn, n)) = x11rb::connect(None) else {
@@ -72,59 +102,14 @@ pub fn type_mapped(text: &str, human: bool, stop: &AtomicBool) -> Result<bool, S
     let Some(keys) = keys else {
         return Ok(false);
     };
-    let mut pace = human.then(Rng::seeded);
-    let mut sent: Vec<VoidCookie<'_, RustConnection>> = Vec::new();
-    let mut held: Vec<u8> = Vec::new();
-    let typed = (|| {
-        for (code, shifted) in keys {
-            let events: &[(u8, u8)] = if shifted {
-                &[
-                    (KEY_PRESS_EVENT, shift),
-                    (KEY_PRESS_EVENT, code),
-                    (KEY_RELEASE_EVENT, code),
-                    (KEY_RELEASE_EVENT, shift),
-                ]
-            } else {
-                &[(KEY_PRESS_EVENT, code), (KEY_RELEASE_EVENT, code)]
-            };
-            for (i, &(kind, key)) in events.iter().enumerate() {
-                if stop.load(Ordering::Relaxed) {
-                    return Err(STOPPED.to_owned());
-                }
-                sent.push(
-                    conn.xtest_fake_input(kind, key, x11rb::CURRENT_TIME, root, 0, 0, 0)
-                        .map_err(|e| format!("XTest: {e}"))?,
-                );
-                if kind == KEY_PRESS_EVENT {
-                    held.push(key);
-                } else {
-                    held.retain(|k| *k != key);
-                }
-                let wait = if i + 1 == events.len() {
-                    Some(GAP_MS)
-                } else if kind != KEY_PRESS_EVENT {
-                    None
-                } else if key == code {
-                    Some(HOLD_MS)
-                } else {
-                    Some(MODIFIER_MS)
-                };
-                if let (Some(rng), Some(wait)) = (pace.as_mut(), wait) {
-                    conn.flush().map_err(|e| format!("XTest: {e}"))?;
-                    thread::sleep(rng.ms(wait));
-                }
-            }
-        }
-        Ok(())
-    })();
-    for &key in held.iter().rev() {
-        let _ = conn.xtest_fake_input(KEY_RELEASE_EVENT, key, x11rb::CURRENT_TIME, root, 0, 0, 0);
-    }
-    conn.sync().map_err(|e| format!("XTest: {e}"))?;
-    typed?;
-    for cookie in sent {
-        cookie.check().map_err(|e| format!("XTest: {e}"))?;
-    }
+    send_plan(
+        &conn,
+        root,
+        &type_plan(&keys, shift, human),
+        None,
+        &mut Rng::seeded(),
+        stop,
+    )?;
     Ok(true)
 }
 
@@ -135,7 +120,7 @@ pub(crate) fn hand(gesture: Gesture, stop: &AtomicBool) -> Result<bool, String> 
     }
 }
 
-pub(crate) fn check_grab((pid, window): (i64, i64)) -> Result<(), String> {
+pub(crate) fn check_grab((pid, window): (i64, i64), active: bool) -> Result<(), String> {
     let Ok((conn, n)) = x11rb::connect(None) else {
         return Ok(());
     };
@@ -155,6 +140,7 @@ pub(crate) fn check_grab((pid, window): (i64, i64)) -> Result<(), String> {
         u32::try_from(window).ok(),
         u32::try_from(pid).ok(),
         mask,
+        active,
     )
 }
 
@@ -194,6 +180,24 @@ fn key_plan(codes: &[u8]) -> Vec<Step> {
             (i + 1 < codes.len()).then_some(RELEASE_MS),
         )
     }));
+    plan
+}
+
+fn type_plan(keys: &[(u8, bool)], shift: u8, human: bool) -> Vec<Step> {
+    let mut plan = Vec::new();
+    for &(code, shifted) in keys {
+        if shifted {
+            plan.push((KEY_PRESS_EVENT, shift, Some(MODIFIER_MS)));
+        }
+        plan.push((KEY_PRESS_EVENT, code, Some(HOLD_MS)));
+        plan.push((KEY_RELEASE_EVENT, code, (!shifted).then_some(GAP_MS)));
+        if shifted {
+            plan.push((KEY_RELEASE_EVENT, shift, Some(GAP_MS)));
+        }
+    }
+    if !human {
+        plan.iter_mut().for_each(|step| step.2 = None);
+    }
     plan
 }
 
@@ -310,8 +314,8 @@ fn send_plan(
                 BUTTON_PRESS_EVENT => held.push((BUTTON_RELEASE_EVENT, detail)),
                 _ => held.retain(|h| *h != (kind, detail)),
             }
-            conn.flush().map_err(|e| format!("XTest: {e}"))?;
             if let Some(pause) = pause {
+                conn.flush().map_err(|e| format!("XTest: {e}"))?;
                 thread::sleep(rng.ms(pause));
             }
         }
@@ -394,36 +398,6 @@ fn pixel(v: f64) -> i16 {
     v.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
 }
 
-struct Rng(u64);
-
-impl Rng {
-    fn seeded() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64);
-        Self((nanos ^ (u64::from(std::process::id()) << 32)) | 1)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn between(&mut self, lo: f64, hi: f64) -> f64 {
-        lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
-    }
-
-    fn int(&mut self, (lo, hi): (u64, u64)) -> u64 {
-        lo + self.next() % (hi - lo + 1)
-    }
-
-    fn ms(&mut self, range: (u64, u64)) -> Duration {
-        Duration::from_millis(self.int(range))
-    }
-}
-
 /// Whether the core keyboard is on its first group with no lock modifier, so a keycode types its map's first or shifted keysym.
 fn plain(conn: &RustConnection) -> bool {
     let (Ok(ext), Ok(state)) = (
@@ -471,9 +445,6 @@ fn keyboard_held(conn: &RustConnection, root: Window) -> bool {
         .ok()
         .and_then(|c| c.reply().ok())
         .map(|r| r.status);
-    if status == Some(GrabStatus::SUCCESS) {
-        let _ = conn.ungrab_keyboard(now);
-    }
     let _ = conn.destroy_window(probe);
     let _ = conn.flush();
     matches!(
@@ -553,6 +524,7 @@ fn grab_verdict(
     window: Option<Window>,
     pid: Option<u32>,
     mask: u32,
+    active: bool,
 ) -> Result<(), String> {
     if !held {
         return Ok(());
@@ -561,7 +533,10 @@ fn grab_verdict(
         window.is_some_and(|t| w & !mask == t & !mask) || (p.is_some() && p == pid)
     };
     let Some(&(w, p)) = popups.iter().find(|p| !owned(p)) else {
-        return Ok(());
+        if active || !popups.is_empty() {
+            return Ok(());
+        }
+        return Err("nothing was sent: another application holds the keyboard, as a password prompt does, so keys would go to it; close that prompt or menu and retry".to_owned());
     };
     let of = p.map_or_else(|| format!("window 0x{w:x}"), |p| format!("pid {p}"));
     Err(format!(
@@ -655,24 +630,47 @@ mod tests {
     }
 
     #[test]
-    fn a_held_grab_refuses_only_while_another_app_s_popup_is_open() {
+    fn a_shifted_character_is_typed_inside_shift_and_only_human_typing_pauses() {
+        let human = [
+            (KEY_PRESS_EVENT, 38, Some(HOLD_MS)),
+            (KEY_RELEASE_EVENT, 38, Some(GAP_MS)),
+            (KEY_PRESS_EVENT, 50, Some(MODIFIER_MS)),
+            (KEY_PRESS_EVENT, 38, Some(HOLD_MS)),
+            (KEY_RELEASE_EVENT, 38, None),
+            (KEY_RELEASE_EVENT, 50, Some(GAP_MS)),
+        ];
+        assert_eq!(type_plan(&[(38, false), (38, true)], 50, true), human);
+        let fast: Vec<Step> = human.iter().map(|&(k, c, _)| (k, c, None)).collect();
+        assert_eq!(type_plan(&[(38, false), (38, true)], 50, false), fast);
+        assert_eq!(type_plan(&[], 50, true), []);
+    }
+
+    #[test]
+    fn a_held_grab_refuses_another_app_s_popup_and_with_no_popup_a_window_that_was_raised() {
         let (mask, target, pid) = (0x1f_ffff, 0x0360_0005, Some(42));
-        let verdict = |held, popups: &[(Window, Option<u32>)]| {
-            grab_verdict(held, popups, Some(target), pid, mask)
+        let verdict = |held, popups: &[(Window, Option<u32>)], active| {
+            grab_verdict(held, popups, Some(target), pid, mask, active)
         };
         let foreign = [(0x0360_0009, Some(42)), (0x0440_0003, Some(77))];
-        assert_eq!(verdict(false, &foreign), Ok(()));
-        assert_eq!(verdict(true, &[]), Ok(()));
-        assert_eq!(verdict(true, &foreign[..1]), Ok(()));
-        assert_eq!(verdict(true, &[(0x0360_0009, None)]), Ok(()));
-        assert_eq!(verdict(true, &[(0x0440_0003, Some(42))]), Ok(()));
+        for active in [true, false] {
+            assert_eq!(verdict(false, &foreign, active), Ok(()));
+            assert_eq!(verdict(false, &[], active), Ok(()));
+            assert_eq!(verdict(true, &foreign[..1], active), Ok(()));
+            assert_eq!(verdict(true, &[(0x0360_0009, None)], active), Ok(()));
+            assert_eq!(verdict(true, &[(0x0440_0003, Some(42))], active), Ok(()));
+            assert_eq!(
+                verdict(true, &foreign, active),
+                Err("nothing was sent: another application's menu or popup holds the keyboard (pid 77), so keys would go to it; close it (Escape on it or click elsewhere) and retry".to_owned())
+            );
+            let err = verdict(true, &[(0x0440_0003, None)], active).unwrap_err();
+            assert!(err.contains("(window 0x4400003)"), "{err}");
+            assert!(grab_verdict(true, &[(0x0360_0009, None)], None, pid, mask, active).is_err());
+        }
+        assert_eq!(verdict(true, &[], true), Ok(()));
         assert_eq!(
-            verdict(true, &foreign),
-            Err("nothing was sent: another application's menu or popup holds the keyboard (pid 77), so keys would go to it; close it (Escape on it or click elsewhere) and retry".to_owned())
+            verdict(true, &[], false),
+            Err("nothing was sent: another application holds the keyboard, as a password prompt does, so keys would go to it; close that prompt or menu and retry".to_owned())
         );
-        let err = verdict(true, &[(0x0440_0003, None)]).unwrap_err();
-        assert!(err.contains("(window 0x4400003)"), "{err}");
-        assert!(grab_verdict(true, &[(0x0360_0009, None)], None, pid, mask).is_err());
     }
 
     #[test]

@@ -346,7 +346,7 @@ pub async fn work<H: Handler>(desk: &H, s: Session) {
                             }
                             None => call(desk, "desk_at", json!({"x": x.round() as i32, "y": y.round() as i32})).await.unwrap_or_default(),
                         };
-                        let pid = at["pid"].as_u64();
+                        let pid = at["pid"].as_u64().or_else(|| at["window"]["pid"].as_u64());
                         if pid == Some(u64::from(std::process::id())) {
                             continue;
                         }
@@ -1380,6 +1380,14 @@ mod tests {
         let r = run(&only, &[], vec![key("a", false), vault]).await;
         let kinds = each(&r, "kind");
         assert_eq!(kinds, [&json!("key"), &json!("skipped")], "{r}");
+        let unresolved = Desk::new(
+            json!({"found": null, "window": {"id": "9/1", "title": "Vault", "role": "window", "pid": 9, "app": "1Password"}}),
+        );
+        let r = run(&unresolved, &[], vec![click(5.0, 5.0)]).await;
+        assert_eq!(
+            r["events"][0],
+            json!({"t": r["events"][0]["t"], "kind": "skipped"})
+        );
     }
 
     #[tokio::test]

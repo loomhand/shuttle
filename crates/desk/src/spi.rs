@@ -16,7 +16,6 @@ use crate::xshm::{Grabber, ask, clip};
 const FRAME_ROLES: [u32; 6] = [2, 16, 19, 20, 23, WINDOW_ROLE];
 const WINDOW_ROLE: u32 = 69;
 
-/// The AT-SPI client, the single-thread runtime its calls run on, and the MIT-SHM grabber once opened.
 pub struct Spi {
     rt: Runtime,
     atspi: Atspi,
@@ -62,11 +61,7 @@ impl Spi {
         ];
         let rects: Vec<(&str, [i32; 4])> = twins
             .iter()
-            .filter_map(|f| {
-                let obj = Obj::parse(&f.id).ok()?;
-                let rect = self.rt.block_on(self.atspi.extents(&obj)).ok()?;
-                Some((f.id.as_str(), rect))
-            })
+            .filter_map(|f| Some((f.id.as_str(), f.bounds.filter(|_| !f.stale)?)))
             .collect();
         twin_in(&rects, place).map(str::to_owned)
     }

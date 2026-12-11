@@ -244,7 +244,6 @@ static SCREEN_COORDS: LazyLock<std::sync::Mutex<HashMap<String, bool>>> =
 
 static BUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// An accessible object: the bus name of its app and its object path.
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub struct Obj {
     pub bus: String,
@@ -327,7 +326,6 @@ impl Node {
         !self.has(ENABLED) && !self.has(SENSITIVE)
     }
 
-    /// The names of the node's states that matter to a caller.
     pub fn state_names(&self) -> Vec<&'static str> {
         let mut names: Vec<&str> = STATE_NAMES
             .iter()
@@ -372,7 +370,6 @@ impl Frame {
     }
 }
 
-/// The tree of one window with the time each phase took.
 pub struct Tree {
     pub nodes: Vec<Node>,
     pub truncated: bool,
@@ -589,7 +586,8 @@ impl Atspi {
 
     /// The node's live role, name and states, with the reads `extras` asks for; a value has at most `chars` characters.
     pub async fn node(&self, obj: Obj, extras: Extras, chars: usize) -> Result<Node, String> {
-        let r = self.raw(&obj).await?;
+        let mut r = self.raw(&obj).await?;
+        r.name.truncate(r.name.trim_end().len());
         let value = extras
             .values
             .then(|| self.value(&obj, r.role, r.ifaces, chars, extras.tail));
@@ -605,7 +603,7 @@ impl Atspi {
         Ok(Node {
             obj: Rc::new(obj),
             role: r.role,
-            name: r.name.trim_end().to_owned(),
+            name: r.name,
             description: r.description,
             states: r.states,
             ifaces: r.ifaces,
@@ -751,7 +749,6 @@ impl Atspi {
         Ok(chain)
     }
 
-    /// The process id behind the accessibility bus name `bus`.
     pub async fn pid(&self, bus: &str) -> Result<u32, String> {
         let dbus = Obj::at(DBUS, DBUS_PATH);
         self.call(&dbus, DBUS, "GetConnectionUnixProcessID", &(bus,))
@@ -969,7 +966,12 @@ impl Atspi {
         B: serde::Serialize + DynamicType,
     {
         if self.skips(&obj.bus).await {
-            return Err(not_responding(&obj.bus));
+            let skipped = not_responding(&obj.bus);
+            return Err(if WRITES.contains(&method) {
+                format!("{skipped}, so the {method} was not sent")
+            } else {
+                skipped
+            });
         }
         let conn = self.connection().await?;
         let call = conn.call_method(
@@ -1046,7 +1048,6 @@ struct Seen {
     pid: Option<u32>,
 }
 
-/// Raw data of one object, from the cache or from live calls.
 #[derive(Clone, Debug, Default)]
 struct Raw {
     role: u32,
@@ -1104,7 +1105,6 @@ pub fn role_name(role: u32, named: bool) -> &'static str {
     aria_role(role, named).unwrap_or_else(|| native_role(role))
 }
 
-/// The AT-SPI name of role `role`.
 pub fn native_role(role: u32) -> &'static str {
     ROLE_NAMES.get(role as usize).copied().unwrap_or("unknown")
 }
@@ -1880,6 +1880,18 @@ mod tests {
             assert!(timed_out(":1.0", write).contains("may still take effect"));
         }
         assert_eq!(timed_out(":1.0", "GetText"), not_responding(":1.0"));
+    }
+
+    #[tokio::test]
+    async fn a_write_to_an_app_marked_hung_says_it_was_not_sent_and_a_read_says_nothing_of_it() {
+        mark_hung(":9.96");
+        let obj = Obj::at(":9.96", ROOT);
+        let atspi = Atspi::default();
+        assert_eq!(
+            atspi.do_action(&obj).await,
+            Err("AT-SPI peer :9.96 is not responding, so the DoAction was not sent".to_owned())
+        );
+        assert_eq!(atspi.name(&obj).await, Err(not_responding(":9.96")));
     }
 
     #[test]

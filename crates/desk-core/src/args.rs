@@ -193,7 +193,6 @@ pub struct ShotArgs {
     pub pid: Option<u32>,
 }
 
-/// Decodes the arguments of one call.
 pub fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     let args = if args.is_null() {
         Value::Object(Map::new())

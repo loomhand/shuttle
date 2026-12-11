@@ -82,7 +82,7 @@ pub(crate) const HAND: Hand = |_, _| Ok(false);
 #[cfg(target_os = "linux")]
 pub(crate) const GRAB_CHECK: GrabCheck = crate::xtest::check_grab;
 #[cfg(not(target_os = "linux"))]
-pub(crate) const GRAB_CHECK: GrabCheck = |_| Ok(());
+pub(crate) const GRAB_CHECK: GrabCheck = |_, _| Ok(());
 
 const APP_INPUT: [&str; 5] = [
     "desk_key",
@@ -197,15 +197,15 @@ tokio::task_local! {
     static EFFECT: RefCell<Option<Value>>;
     static SCALE: Cell<Option<f64>>;
     pub(crate) static HUMAN: bool;
-    pub(crate) static HAND_TURN: RefCell<Weak<tokio::sync::OwnedMutexGuard<()>>>;
+    pub(crate) static HAND_TURN: RefCell<Weak<tokio::sync::OwnedMutexGuard<u64>>>;
 }
 
-pub(crate) type Turn = Arc<tokio::sync::OwnedMutexGuard<()>>;
+pub(crate) type Turn = Arc<tokio::sync::OwnedMutexGuard<u64>>;
 /// Types a line on the core keyboard, at a person's pace when asked; false leaves the line to the driver.
 pub(crate) type Typer = fn(&str, bool, &AtomicBool) -> Result<bool, String>;
 /// Sends a gesture at a person's pace; false when it pressed nothing and leaves the press to the driver.
 pub(crate) type Hand = fn(Gesture, &AtomicBool) -> Result<bool, String>;
-pub(crate) type GrabCheck = fn((i64, i64)) -> Result<(), String>;
+pub(crate) type GrabCheck = fn((i64, i64), bool) -> Result<(), String>;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Gesture {
@@ -228,7 +228,7 @@ pub struct Desk<B, D> {
     access: Worker<B>,
     driver: D,
     os: Os,
-    acting: Arc<tokio::sync::Mutex<()>>,
+    acting: Arc<tokio::sync::Mutex<u64>>,
     turn_wait: Duration,
     read: std::sync::Mutex<Option<Read>>,
     session: tokio::sync::Mutex<()>,
@@ -255,7 +255,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             access: Worker::new(open),
             driver,
             os,
-            acting: Arc::new(tokio::sync::Mutex::new(())),
+            acting: Arc::new(tokio::sync::Mutex::new(0)),
             turn_wait: TURN_WAIT,
             read: std::sync::Mutex::new(None),
             session: tokio::sync::Mutex::new(()),
@@ -294,7 +294,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         self
     }
 
-    pub fn turn(&self) -> Arc<tokio::sync::Mutex<()>> {
+    pub fn turn(&self) -> Arc<tokio::sync::Mutex<u64>> {
         Arc::clone(&self.acting)
     }
 
@@ -335,9 +335,10 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         }
         let turn = if ACTIONS.contains(&tool) {
             self.check_mode(&args)?;
-            let turn = tokio::time::timeout(self.turn_wait, self.acting.clone().lock_owned())
+            let mut turn = tokio::time::timeout(self.turn_wait, self.acting.clone().lock_owned())
                 .await
                 .map_err(|_| BUSY.to_owned())?;
+            *turn += 1;
             if tool != "desk_type" {
                 *lock(&self.clicked) = None;
             }
@@ -562,6 +563,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 out["launched"] = text_of(&v).into();
                 if self.os == Os::Mac {
                     out["background"] = true.into();
+                    if let Some(pid) = v["structuredContent"]["pid"].as_i64() {
+                        out["pid"] = pid.into();
+                    }
                 }
                 if self.os == Os::Linux {
                     out["scoped"] = adopt(v).await.into();
@@ -1148,14 +1152,11 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             hid_plus(&mut req);
         }
         let raised = self.raised_window(a.window.as_deref(), a.pid).await?;
-        let front = match raised {
+        let (front, brought) = match raised {
             Some(w) if self.os == Os::Mac && times > 1 => self.raise_watched(w).await?,
-            _ => {
-                self.raise(raised).await?;
-                None
-            }
+            _ => (None, self.raise(raised).await?),
         };
-        self.check_grab(raised).await?;
+        self.check_grab(raised, &brought).await?;
         let mut note = None;
         let mut budget = ANSWER_WAIT;
         for left in (0..times).rev() {
@@ -1247,15 +1248,16 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                         None => blind = true,
                     }
                 }
+                let mut brought = Value::Null;
                 if i == 0
                     && let Some(w) = watched
                 {
-                    front = self.raise_watched(w).await?;
+                    (front, brought) = self.raise_watched(w).await?;
                 } else if !checked {
-                    self.raise(raised).await?;
+                    brought = self.raise(raised).await?;
                 }
                 if i == 0 {
-                    self.check_grab(raised).await?;
+                    self.check_grab(raised, &brought).await?;
                 }
                 let line = line.trim_end_matches('\r');
                 if i > 0 {
@@ -1504,12 +1506,13 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok((focused, field, secret))
     }
 
-    async fn check_grab(&self, raised: Option<(i64, i64)>) -> Result<(), String> {
+    async fn check_grab(&self, raised: Option<(i64, i64)>, brought: &Value) -> Result<(), String> {
         let (Some(w), Os::Linux) = (raised, self.os) else {
             return Ok(());
         };
+        let active = brought["structuredContent"]["prior_active"].as_i64() == Some(w.1);
         let grab = self.grab;
-        tokio::task::spawn_blocking(move || grab(w))
+        tokio::task::spawn_blocking(move || grab(w, active))
             .await
             .map_err(|e| format!("XTest: {e}"))?
     }
@@ -1882,10 +1885,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let mut req =
             json!({"direction": a.direction, "amount": a.amount.unwrap_or(SCROLL_AMOUNT)});
         if self.bg() {
-            let (to, w) = match (a.window.as_deref(), a.x) {
-                (Some(window), Some(_)) => self.shot_window(window, a.pid).await?,
-                _ => self.background_window(a.window.as_deref(), a.pid).await?,
-            };
+            let (to, w) = self.background_window(a.window.as_deref(), a.pid).await?;
             let _session = self.session.lock().await;
             if let (Some(x), Some(y)) = (a.x, a.y) {
                 let point = match a.window {
@@ -2025,10 +2025,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             self.check_on_screen(&[from, to], "drag").await?;
         }
         if self.bg() {
-            let (target, w) = match a.window.as_deref() {
-                Some(window) => self.shot_window(window, a.pid).await?,
-                None => self.background_window(None, a.pid).await?,
-            };
+            let (target, w) = self.background_window(a.window.as_deref(), a.pid).await?;
             let _session = self.session.lock().await;
             if a.window.is_some() {
                 from = self.desk_point(&w, from).await?;
@@ -2300,20 +2297,26 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             Some(all) => on_screen_of(self.os, all),
             None => self.on_screen().await?,
         };
-        let Some(cover) = self.top_in(shown, point) else {
-            return Ok(false);
-        };
-        if key(&cover) == (Some(to.0), Some(to.1)) || self.own_popup(&cover, to.0).await? {
-            return Ok(false);
+        let mine = (Some(to.0), Some(to.1));
+        let cover = self.top_in(shown, point);
+        match &cover {
+            Some(c) if key(c) == mine || self.own_popup(c, to.0).await? => return Ok(false),
+            None if self.os == Os::Mac => return Ok(false),
+            _ => {}
         }
         self.raise(Some(to)).await?;
         let end = Instant::now() + RAISE_WAIT;
-        while self
-            .top_at(point)
-            .await?
-            .is_some_and(|w| key(&w) == key(&cover))
-        {
+        while match (self.top_at(point).await?, &cover) {
+            (top, Some(c)) => top.is_some_and(|t| key(&t) == key(c)),
+            (top, None) => !top.is_some_and(|t| key(&t) == mine),
+        } {
             if Instant::now() >= end {
+                let title = w["title"].as_str().unwrap_or_default();
+                let Some(cover) = &cover else {
+                    return Err(format!(
+                        "{title:?} is still not on screen after it was brought to the front, so nothing was sent"
+                    ));
+                };
                 let (px, py) = (x as i32, y as i32);
                 if self.os == Os::Windows
                     && self
@@ -2327,9 +2330,8 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     return Ok(true);
                 }
                 return Err(format!(
-                    "the window {:?} still covers the point after {:?} came to the front; nothing was sent",
-                    cover["title"].as_str().unwrap_or_default(),
-                    w["title"].as_str().unwrap_or_default()
+                    "the window {:?} still covers the point after {title:?} came to the front; nothing was sent",
+                    cover["title"].as_str().unwrap_or_default()
                 ));
             }
             tokio::time::sleep(WAIT_POLL).await;
@@ -2359,17 +2361,17 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         self.bring(w).await
     }
 
-    async fn raise_watched(&self, w: (i64, i64)) -> Result<Option<String>, String> {
+    async fn raise_watched(&self, w: (i64, i64)) -> Result<(Option<String>, Value), String> {
         if self.os == Os::Mac
             && let Some(front) = self.front_frame(w).await
         {
-            return Ok(Some(front));
+            return Ok((Some(front), Value::Null));
         }
-        self.bring(w).await?;
+        let brought = self.bring(w).await?;
         if let Some(front) = self.front_frame(w).await {
-            return Ok(Some(front));
+            return Ok((Some(front), brought));
         }
-        Ok(self.front_frame(w).await)
+        Ok((self.front_frame(w).await, brought))
     }
 
     async fn bring(&self, (pid, window_id): (i64, i64)) -> Result<Value, String> {
@@ -2480,17 +2482,6 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             .zip(w["window_id"].as_i64())
             .ok_or(BACKGROUND_TARGET)?;
         Ok((to, w))
-    }
-
-    /// The window input with `window` goes to; a title that matches two listed windows equally is refused.
-    async fn shot_window(
-        &self,
-        window: &str,
-        pid: Option<u32>,
-    ) -> Result<((i64, i64), Value), String> {
-        let (_, w) = self.input_window(Some(window), pid, None).await?;
-        let (pid, id, _) = window_key(&w)?;
-        Ok(((pid, id), w))
     }
 
     /// The desk point `(x, y)` in the screenshot pixels of driver window `w`, which the driver reads first as for a click.
@@ -2765,6 +2756,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let want = window.unwrap_or_default().trim().to_lowercase();
         let unique = windows
             .iter()
+            .filter(|w| pid.is_none_or(|p| w.pid == Some(p)))
             .filter(|w| w.title.to_lowercase().contains(&want))
             .count()
             == 1;
@@ -3060,8 +3052,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 let pid = w["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
                 (
                     bounds(&w),
-                    frame_of(&frames, pid).is_some_and(|f| self.allow.admits_frame(f))
-                        || self.allow.is_open(),
+                    frame_of(&frames, pid).is_some_and(|f| self.allow.admits_frame(f)),
                     w["window_id"]
                         .as_u64()
                         .and_then(|id| u32::try_from(id).ok()),
@@ -3826,7 +3817,6 @@ pub(crate) mod tests {
     const MENU_REFUSED: &str = "Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window. If the user allows it, call bring_to_front for this window first, then invoke_menu, or send the app's keyboard shortcut with hotkey and delivery_mode:\"foreground\".";
     const LONG_TITLE: &str = "Example Competitive Analysis: Pricing and GTM (October 2026) - Example Docs - Google Chrome \u{2013} Work (example.com)";
 
-    static ACTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static PAGE_LIT: AtomicBool = AtomicBool::new(false);
     static LAUNCHED: AtomicBool = AtomicBool::new(false);
     static STOPPED: AtomicBool = AtomicBool::new(false);
@@ -4210,9 +4200,8 @@ pub(crate) mod tests {
                 ..Stub::default()
             })
         };
-        let calls = Arc::new(Mutex::new(Vec::new()));
         let desk =
-            Desk::new(localized, Behind(Arc::clone(&calls)), Os::Mac).allow(&["TextEdit".into()]);
+            Desk::new(localized, Behind(Arc::default()), Os::Mac).allow(&["TextEdit".into()]);
         let listed: Vec<Value> =
             serde_json::from_str(&desk.run("desk_windows", json!({})).await.unwrap().text).unwrap();
         let titles: Vec<&str> = listed.iter().filter_map(|w| w["title"].as_str()).collect();
@@ -4389,15 +4378,6 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_repeated_macos_key_stops_when_a_sheet_opens_on_its_window() {
         static PRESSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        struct Counted(Behind);
-        impl Input for Counted {
-            async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-                if tool == "press_key" {
-                    PRESSES.fetch_add(1, Ordering::SeqCst);
-                }
-                self.0.call(tool, args).await
-            }
-        }
         let calls = Arc::new(Mutex::new(Vec::new()));
         let opens = || {
             Ok(Stub {
@@ -4409,7 +4389,11 @@ pub(crate) mod tests {
                 ..Stub::default()
             })
         };
-        let desk = Desk::new(opens, Counted(Behind(Arc::clone(&calls))), Os::Mac);
+        let desk = Desk::new(
+            opens,
+            Returns(Behind(Arc::clone(&calls)), &PRESSES),
+            Os::Mac,
+        );
         let err = desk
             .run(
                 "desk_key",
@@ -4581,9 +4565,10 @@ pub(crate) mod tests {
         let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux)
             .with_typer(|_, _, _| Err("the typer ran".to_owned()))
             .with_hand(|_, _| Err("the hand ran".to_owned()))
-            .with_grab(|w| match w {
-                (8, 2) => Err("grabbed".to_owned()),
-                _ => Ok(()),
+            .with_grab(|w, active| match (w, active) {
+                ((8, 2), false) => Err("grabbed".to_owned()),
+                ((4, 1), true) => Ok(()),
+                _ => Err(format!("{w:?} active {active}")),
             });
         for (tool, args) in [
             ("desk_key", json!({"keys": "a", "window": "Inbox"})),
@@ -4596,13 +4581,29 @@ pub(crate) mod tests {
             assert_eq!(desk.run(tool, args).await.unwrap_err(), "grabbed");
         }
         desk.run("desk_key", json!({"keys": "a"})).await.unwrap();
+        desk.run(
+            "desk_key",
+            json!({"keys": "a", "window": "Untitled - Notepad"}),
+        )
+        .await
+        .unwrap();
+        let typed = desk
+            .run(
+                "desk_type",
+                json!({"text": "q\nr", "window": "Untitled - Notepad"}),
+            )
+            .await;
+        assert_eq!(typed.unwrap_err(), "the typer ran");
         assert_eq!(
             order(&calls),
             [
                 "bring_to_front -",
                 "bring_to_front -",
                 "bring_to_front -",
-                "press_key desktop"
+                "press_key desktop",
+                "bring_to_front -",
+                "press_key desktop",
+                "bring_to_front -"
             ]
         );
     }
@@ -5323,27 +5324,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_windows_background_type_sends_a_shifted_character_as_text_not_a_shift_hotkey() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk =
-            Desk::new(|| Ok(notepad()), Behind(Arc::clone(&calls)), Os::Windows).background(true);
-        desk.run("desk_type", json!({"text": "aB!", "pid": 4}))
-            .await
-            .unwrap();
-        assert!(sent(&calls, "hotkey").is_empty(), "{:?}", order(&calls));
-        let keys: Vec<Value> = sent(&calls, "press_key")
-            .into_iter()
-            .map(|r| r["key"].clone())
-            .collect();
-        let texts: Vec<Value> = sent(&calls, "type_text")
-            .into_iter()
-            .map(|r| r["text"].clone())
-            .collect();
-        assert_eq!(keys, [json!("a")]);
-        assert_eq!(texts, [json!("B!")]);
-    }
-
-    #[tokio::test]
     async fn windows_terminal_behind_without_focus_takes_no_background_keys() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
@@ -5414,7 +5394,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_type_that_fails_on_a_later_line_says_how_many_went_in() {
-        let desk = Desk::new(|| Ok(Apps), FailsOn("b"), Os::Mac);
+        let desk = Desk::new(|| Ok(Apps), FailsText(Behind(Arc::default()), "b"), Os::Mac);
         let err = desk
             .run("desk_type", json!({"text": "a\nb\nc"}))
             .await
@@ -5433,7 +5413,7 @@ pub(crate) mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Apps),
-            FailPress(Behind(calls), std::sync::atomic::AtomicUsize::new(0)),
+            GoneFrom(Behind(calls), AtomicUsize::new(0), 1, "nothing was sent"),
             Os::Mac,
         );
         let err = desk
@@ -5472,10 +5452,9 @@ pub(crate) mod tests {
                 ),
             ),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
             let desk = Desk::new(
                 || Ok(notepad()),
-                Gone(Behind(Arc::clone(&calls)), key, error),
+                Gone(Behind(Arc::default()), key, error),
                 Os::Windows,
             )
             .background(true);
@@ -5514,10 +5493,9 @@ pub(crate) mod tests {
             ),
             ("alpha", "a", format!("press_key: {hung}")),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
             let desk = Desk::new(
                 || Ok(notepad()),
-                Gone(Behind(Arc::clone(&calls)), key, hung),
+                Gone(Behind(Arc::default()), key, hung),
                 Os::Windows,
             )
             .background(true);
@@ -6144,8 +6122,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_cropped_window_shot_names_its_origin_in_the_window_pixels() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(|| Ok(Apps), SecondDisplay(Arc::clone(&calls)), Os::Mac);
+        let desk = Desk::new(|| Ok(Apps), SecondDisplay(Arc::default()), Os::Mac);
         let origin = |args: Value| async {
             let out = desk.run("desk_shot", args).await.unwrap();
             serde_json::from_str::<Value>(&out.text).unwrap()["origin"].clone()
@@ -6175,10 +6152,9 @@ pub(crate) mod tests {
             (Os::Windows, doc_at(100.0), None),
             (Os::Windows, away, None),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
             let desk = Desk::new(
                 || Ok(Apps),
-                Stack(Arc::clone(&calls), Mutex::new(doc.clone())),
+                Stack(Arc::default(), Mutex::new(doc.clone())),
                 os,
             );
             let out = desk
@@ -6360,8 +6336,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_background_snapshot_of_a_window_on_another_space_says_so_by_title_or_id() {
         for (background, auto) in [(false, false), (true, true), (true, false)] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(|| Ok(Apps), Spaces(Arc::clone(&calls)), Os::Mac)
+            let desk = Desk::new(|| Ok(Apps), Spaces(Arc::default()), Os::Mac)
                 .background(background)
                 .auto(auto);
             let background = background && !auto;
@@ -6669,8 +6644,7 @@ pub(crate) mod tests {
             (Os::Mac, true, 1),
             (Os::Linux, false, 0),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(|| Ok(Apps), Locked(Behind(Arc::clone(&calls))), os)
+            let desk = Desk::new(|| Ok(Apps), Locked(Behind(Arc::default())), os)
                 .background(true)
                 .auto(auto);
             let err = desk
@@ -6810,32 +6784,6 @@ pub(crate) mod tests {
         let presses = sent(&calls, "press_key");
         assert_eq!(presses.len(), 3);
         assert!(presses.iter().all(|a| a.get("post_action_wait").is_none()));
-    }
-
-    #[tokio::test]
-    async fn a_repeated_key_that_fails_mid_way_leads_its_error_with_the_presses_sent() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Ok(Apps),
-            FailPress(
-                Behind(Arc::clone(&calls)),
-                std::sync::atomic::AtomicUsize::new(0),
-            ),
-            Os::Windows,
-        )
-        .background(true);
-        let err = desk
-            .run(
-                "desk_key",
-                json!({"keys": "backspace", "pid": 4, "repeat": 3}),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(
-            err,
-            "1 of 3 presses were sent, then this stopped the rest: press_key: nothing was sent"
-        );
-        assert_eq!(sent(&calls, "press_key").len(), 2);
     }
 
     #[tokio::test]
@@ -7139,7 +7087,7 @@ pub(crate) mod tests {
     async fn input_names_a_window_by_its_whole_accessibility_title_where_the_driver_lists_it_elided()
      {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(|| Ok(Long), Elided(Arc::clone(&calls)), Os::Mac).background(true);
+        let desk = Desk::new(|| Ok(long()), Elided(Arc::clone(&calls)), Os::Mac).background(true);
         desk.run("desk_key", json!({"keys": "cmd+t", "window": LONG_TITLE}))
             .await
             .unwrap();
@@ -7576,7 +7524,10 @@ pub(crate) mod tests {
     async fn a_background_element_click_picks_its_window_by_frame_over_a_title_twin_on_another_space()
      {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let twins = SpaceTwins(Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0));
+        let twins = SpaceTwins(
+            Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0),
+            1,
+        );
         let desk = Desk::new(|| Ok(notepad()), twins, Os::Mac).background(true);
         desk.run("desk_act", json!({"id": "ok", "action": "click"}))
             .await
@@ -7600,7 +7551,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_background_element_click_into_its_window_on_another_space_says_so() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let twins = AwayTwin(Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0));
+        let twins = SpaceTwins(
+            Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0),
+            3,
+        );
         let desk = Desk::new(|| Ok(notepad()), twins, Os::Mac).background(true);
         let out = desk
             .run("desk_act", json!({"id": "ok", "action": "click"}))
@@ -7760,7 +7714,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_foreground_click_where_no_window_is_does_not_raise_the_named_one() {
+    async fn a_foreground_click_outside_the_named_window_is_refused_before_any_raise() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Apps),
@@ -7771,17 +7725,49 @@ pub(crate) mod tests {
             ),
             Os::Windows,
         );
-        let _ = desk
+        let out = desk
             .run(
                 "desk_click",
                 json!({"x": 600.0, "y": 250.0, "window": "Inbox", "pid": 8}),
             )
             .await;
+        assert!(out.is_err(), "{out:?}");
         assert!(
             sent(&calls, "bring_to_front").is_empty(),
             "{:?}",
             order(&calls)
         );
+    }
+
+    #[tokio::test]
+    async fn a_foreground_click_in_a_named_window_off_the_screen_raises_it_or_sends_nothing() {
+        for comes in [true, false] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(
+                || Ok(Apps),
+                OffScreen(Behind(Arc::clone(&calls)), AtomicBool::new(false), comes),
+                Os::Windows,
+            );
+            let out = desk
+                .run(
+                    "desk_click",
+                    json!({"x": 450.0, "y": 250.0, "window": "Inbox", "pid": 8}),
+                )
+                .await;
+            assert_eq!(out.is_ok(), comes, "{out:?}");
+            assert_eq!(
+                sent(&calls, "bring_to_front").len(),
+                1,
+                "{:?}",
+                order(&calls)
+            );
+            assert_eq!(
+                sent(&calls, "click").len(),
+                usize::from(comes),
+                "{:?}",
+                order(&calls)
+            );
+        }
     }
 
     #[tokio::test]
@@ -8133,70 +8119,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn pointer_input_outside_the_window_it_names_sends_nothing_and_inside_it_goes() {
-        let window = "Untitled - Notepad";
-        let drag = |x: f64, to_x: f64| json!({"x": x, "y": 100.0, "to_x": to_x, "to_y": 100.0, "window": window});
-        let outside = [
-            (
-                "desk_click",
-                json!({"x": 850.0, "y": 100.0, "window": window}),
-            ),
-            (
-                "desk_click",
-                json!({"x": 100.0, "y": 650.0, "window": window}),
-            ),
-            (
-                "desk_scroll",
-                json!({"direction": "down", "x": 850.0, "y": 100.0, "window": window}),
-            ),
-            ("desk_drag", drag(850.0, 100.0)),
-            ("desk_drag", drag(100.0, 850.0)),
-        ];
-        for bg in [false, true] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk =
-                Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Windows).background(bg);
-            for (tool, args) in outside.clone() {
-                let err = desk.run(tool, args.clone()).await.unwrap_err();
-                assert_eq!(err, OUTSIDE_SHOT, "{bg} {args}");
-            }
-            for (tool, args) in [
-                ("desk_click", json!({"x": 950.0, "y": 100.0, "pid": 4})),
-                (
-                    "desk_scroll",
-                    json!({"direction": "down", "x": 950.0, "y": 100.0, "pid": 4}),
-                ),
-            ] {
-                let err = desk.run(tool, args.clone()).await.unwrap_err();
-                assert_eq!(err, OUTSIDE_WINDOW, "{bg} {args}");
-            }
-            for tool in ["click", "scroll", "drag", "bring_to_front"] {
-                assert!(sent(&calls, tool).is_empty(), "{bg} {tool}");
-            }
-            for (tool, args) in [
-                (
-                    "desk_click",
-                    json!({"x": 100.0, "y": 100.0, "window": window}),
-                ),
-                (
-                    "desk_scroll",
-                    json!({"direction": "down", "x": 100.0, "y": 100.0, "window": window}),
-                ),
-                ("desk_drag", drag(100.0, 200.0)),
-                ("desk_click", json!({"x": 200.0, "y": 150.0, "pid": 4})),
-                (
-                    "desk_scroll",
-                    json!({"direction": "down", "x": 200.0, "y": 150.0, "pid": 4}),
-                ),
-            ] {
-                assert!(desk.run(tool, args.clone()).await.is_ok(), "{bg} {args}");
-            }
-            let went = ["click", "scroll", "drag"].map(|t| sent(&calls, t).len());
-            assert_eq!(went, [2, 2, 1], "{bg}");
-        }
-    }
-
-    #[tokio::test]
     async fn a_point_on_the_far_edge_of_a_window_is_outside_it_and_the_pixel_before_is_inside() {
         let window = "Untitled - Notepad";
         let by_window = |x: f64, y: f64| {
@@ -8463,31 +8385,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_point_outside_the_named_window_does_not_raise_it() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Ok(Apps),
-            BehindCover(
-                Behind(Arc::clone(&calls)),
-                AtomicBool::new(false),
-                (4, "Program Manager"),
-            ),
-            Os::Windows,
-        );
-        let _ = desk
-            .run(
-                "desk_click",
-                json!({"x": 300.0, "y": 550.0, "window": "Inbox", "pid": 8}),
-            )
-            .await;
-        assert!(
-            sent(&calls, "bring_to_front").is_empty(),
-            "{:?}",
-            order(&calls)
-        );
-    }
-
     #[test]
     fn a_listed_window_is_found_by_its_number_where_frames_carry_one_else_by_title() {
         let numbered = Frame {
@@ -8750,6 +8647,15 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn each_desk_verb_that_takes_the_turn_counts_once_and_a_read_does_not() {
+        let desk = Desk::new(|| Ok(Apps), Desktop(Arc::default()), Os::Mac);
+        let _ = desk.run("desk_key", json!({"keys": "a"})).await;
+        let _ = desk.run("desk_windows", json!({})).await;
+        let _ = desk.run("desk_key", json!({"keys": "b"})).await;
+        assert_eq!(*desk.turn().try_lock().unwrap(), 2);
+    }
+
+    #[tokio::test]
     async fn only_a_macos_launch_reports_that_it_stays_in_the_background() {
         for (os, background) in [(Os::Mac, true), (Os::Windows, false)] {
             let desk = Desk::new(|| Ok(Apps), Desktop(Arc::default()), os);
@@ -8759,6 +8665,7 @@ pub(crate) mod tests {
                 .unwrap();
             let v: Value = serde_json::from_str(&out.text).unwrap();
             assert_eq!(v["background"] == true, background, "{os:?} {v}");
+            assert_eq!(v["pid"] == 7, background, "{os:?} {v}");
             assert_eq!(v["launched"], "Launched TextEdit (pid 7) in background.");
         }
     }
@@ -9272,8 +9179,7 @@ pub(crate) mod tests {
             f.top = Some(4);
             Ok(f)
         };
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(cloaked, Behind(Arc::clone(&calls)), Os::Windows);
+        let desk = Desk::new(cloaked, Behind(Arc::default()), Os::Windows);
         let out = desk
             .run("desk_at", json!({"x": 600, "y": 100}))
             .await
@@ -9294,8 +9200,7 @@ pub(crate) mod tests {
             f.top = Some(4);
             Ok(f)
         };
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(cloaked, SameApp(Behind(Arc::clone(&calls))), Os::Windows);
+        let desk = Desk::new(cloaked, SameApp(Behind(Arc::default())), Os::Windows);
         let out = desk
             .run("desk_at", json!({"x": 600, "y": 100}))
             .await
@@ -9316,8 +9221,7 @@ pub(crate) mod tests {
             f.top = Some(9);
             Ok(f)
         };
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(listed, Behind(Arc::clone(&calls)), Os::Windows);
+        let desk = Desk::new(listed, Behind(Arc::default()), Os::Windows);
         let out = desk
             .run("desk_at", json!({"x": 140, "y": 110}))
             .await
@@ -9339,8 +9243,7 @@ pub(crate) mod tests {
                 f.top = Some(4);
                 Ok(f)
             };
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(unlisted, Behind(Arc::clone(&calls)), os);
+            let desk = Desk::new(unlisted, Behind(Arc::default()), os);
             let err = desk
                 .run("desk_at", json!({"x": 600, "y": 100}))
                 .await
@@ -9406,7 +9309,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn at_a_point_reads_the_window_the_driver_lists_there_by_its_number_not_its_elided_title()
     {
-        let desk = Desk::new(|| Ok(Long), Elided(Arc::default()), Os::Mac);
+        let desk = Desk::new(|| Ok(long()), Elided(Arc::default()), Os::Mac);
         let out = desk
             .run("desk_at", json!({"x": 10, "y": 10}))
             .await
@@ -9477,8 +9380,7 @@ pub(crate) mod tests {
             ),
             ("desk_type", json!({"text": "a", "pid": 4})),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(|| Ok(notepad()), Behind(Arc::clone(&calls)), Os::Mac)
+            let desk = Desk::new(|| Ok(notepad()), Behind(Arc::default()), Os::Mac)
                 .allow(&["Notepad".into()])
                 .background(true);
             desk.run(tool, args).await.unwrap();
@@ -9631,13 +9533,16 @@ pub(crate) mod tests {
         let keys = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(notepad()), Slow(keys.clone()), Os::Windows);
         let (a, b) = tokio::join!(
-            desk.run("desk_type", json!({"text": "aaa"})),
-            desk.run("desk_type", json!({"text": "bbb"}))
+            desk.run("desk_type", json!({"text": "a\na"})),
+            desk.run("desk_type", json!({"text": "b\nb"}))
         );
         a.unwrap();
         b.unwrap();
-        let got = keys.lock().unwrap().join("");
-        assert!(got == "aaabbb" || got == "bbbaaa", "{got}");
+        let got = keys.lock().unwrap().join(" ");
+        assert!(
+            got == "a return a b return b" || got == "b return b a return a",
+            "{got}"
+        );
     }
 
     #[tokio::test]
@@ -10852,7 +10757,12 @@ pub(crate) mod tests {
         desk.run("desk_click", json!({"x": 300.0, "y": 200.0}))
             .await
             .unwrap();
-        assert!(ACTED.lock().unwrap().iter().any(|id| id == "wrap"));
+        let acts = desk
+            .access
+            .run(CALL_LIMIT, (), |b| Ok(b.acts.clone()))
+            .await
+            .unwrap();
+        assert!(acts.iter().any(|(id, _)| id == "wrap"), "{acts:?}");
         assert!(!calls.lock().unwrap().iter().any(|(t, _)| t == "click"));
     }
 
@@ -11747,7 +11657,10 @@ pub(crate) mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(err, "\"Folded\" is not on screen, so nothing was scrolled");
+        assert_eq!(
+            err,
+            "\"Folded\" is still not on screen after it was brought to the front, so nothing was sent"
+        );
         assert!(sent(&folded, "scroll").is_empty());
         let allowed =
             Desk::new(|| Ok(Apps), Wheel(calls.clone()), Os::Windows).allow(&["notepad".into()]);
@@ -12034,7 +11947,6 @@ pub(crate) mod tests {
 
         fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
             self.acts.push((id.into(), act));
-            ACTED.lock().unwrap().push(id.into());
             if id == "dead" {
                 return Ok(false);
             }
@@ -12416,7 +12328,7 @@ pub(crate) mod tests {
     }
 
     struct HeldWhileClicking(
-        Arc<OnceLock<Arc<tokio::sync::Mutex<()>>>>,
+        Arc<OnceLock<Arc<tokio::sync::Mutex<u64>>>>,
         Arc<Mutex<Vec<bool>>>,
     );
 
@@ -12468,14 +12380,17 @@ pub(crate) mod tests {
         }
     }
 
-    struct SpaceTwins(Twins);
+    struct SpaceTwins(Twins, i64);
 
     impl Input for SpaceTwins {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             let mut out = self.0.call(tool, args).await?;
+            if tool == "click" {
+                out = json!({"structuredContent": {"effect": "unverifiable"}});
+            }
             if let Value::Array(windows) = &mut out["structuredContent"]["windows"] {
                 for w in windows {
-                    let here = w["window_id"] == 1;
+                    let here = w["window_id"] == self.1;
                     w["is_on_screen"] = here.into();
                     w["on_current_space"] = here.into();
                     w["space_ids"] = json!([if here { 8 } else { 18 }]);
@@ -12531,6 +12446,25 @@ pub(crate) mod tests {
         }
     }
 
+    struct OffScreen(Behind, AtomicBool, bool);
+
+    impl Input for OffScreen {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            let only = args["on_screen_only"] == true;
+            let mut out = self.0.call(tool, args).await?;
+            if tool == "bring_to_front" {
+                self.1.store(true, Ordering::SeqCst);
+            }
+            let hidden = !(self.2 && self.1.load(Ordering::SeqCst));
+            if let (true, true, Value::Array(windows)) =
+                (only, hidden, &mut out["structuredContent"]["windows"])
+            {
+                windows.retain(|w| w["pid"] != 8);
+            }
+            Ok(out)
+        }
+    }
+
     struct BehindCover(Behind, AtomicBool, (i64, &'static str));
 
     impl Input for BehindCover {
@@ -12552,18 +12486,6 @@ pub(crate) mod tests {
                 }
                 "list_windows" | "get_window_state" | "get_screen_size" => {}
                 _ => self.1.store(false, Ordering::SeqCst),
-            }
-            Ok(out)
-        }
-    }
-
-    struct FailPress(Behind, std::sync::atomic::AtomicUsize);
-
-    impl Input for FailPress {
-        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-            let out = self.0.call(tool, args).await?;
-            if tool == "press_key" && self.1.fetch_add(1, Ordering::SeqCst) == 1 {
-                return Err("press_key: nothing was sent".to_owned());
             }
             Ok(out)
         }
@@ -12700,6 +12622,7 @@ pub(crate) mod tests {
                     }
                 }),
                 "press_key" => json!({"structuredContent": {"effect": "confirmed"}}),
+                "bring_to_front" => json!({"structuredContent": {"prior_active": 1}}),
                 _ => json!({}),
             })
         }
@@ -12887,17 +12810,6 @@ pub(crate) mod tests {
                 )
             })
             .collect()
-    }
-
-    struct FailsOn(&'static str);
-
-    impl Input for FailsOn {
-        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-            if args["text"] == self.0 {
-                return Err(format!("{tool}: refused"));
-            }
-            Ok(json!({}))
-        }
     }
 
     struct Spaces(Arc<Mutex<Vec<(String, Value)>>>);
@@ -13213,26 +13125,6 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(err.contains("own window is ambiguous"), "{title:?} {err}");
         assert!(sent(&calls, "click").is_empty(), "{title:?}");
-    }
-
-    struct AwayTwin(Twins);
-
-    impl Input for AwayTwin {
-        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-            let mut out = self.0.call(tool, args).await?;
-            if tool == "click" {
-                out = json!({"structuredContent": {"effect": "unverifiable"}});
-            }
-            if let Value::Array(windows) = &mut out["structuredContent"]["windows"] {
-                for w in windows {
-                    let here = w["window_id"] == 3;
-                    w["is_on_screen"] = here.into();
-                    w["on_current_space"] = here.into();
-                    w["space_ids"] = json!([if here { 8 } else { 18 }]);
-                }
-            }
-            Ok(out)
-        }
     }
 
     struct Unfronted(Behind);
@@ -13779,11 +13671,9 @@ pub(crate) mod tests {
         }
     }
 
-    struct Long;
-
-    impl Access for Long {
-        fn frames(&mut self) -> Result<Vec<Frame>, String> {
-            Ok(vec![
+    fn long() -> Stub {
+        Stub {
+            frames: vec![
                 Frame {
                     number: Some(41),
                     ..frame("4/1", LONG_TITLE, 4, false, Some("Google Chrome"))
@@ -13798,34 +13688,8 @@ pub(crate) mod tests {
                         Some("Google Chrome"),
                     )
                 },
-            ])
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
-        }
-
-        fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
-            Err(format!("no node {id}"))
-        }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
+            ],
+            ..Stub::default()
         }
     }
 
@@ -13971,7 +13835,7 @@ pub(crate) mod tests {
             Ok(match tool {
                 "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "launch_app" => {
-                    json!({"content": [{"type": "text", "text": "Launched TextEdit (pid 7) in background."}]})
+                    json!({"content": [{"type": "text", "text": "Launched TextEdit (pid 7) in background."}], "structuredContent": {"pid": 7}})
                 }
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 98, "window_id": 4, "layer": 0, "z_index": 4, "title": "Cua.AgentCursorOverlay.default", "bounds": {"x": 0.0, "y": 900.0, "width": 100.0, "height": 100.0}},

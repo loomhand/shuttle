@@ -60,7 +60,7 @@ pub struct Volatile {
 
 impl Volatile {
     /// Starts the sampler thread where MIT-SHM exists, which samples only within [`IDLE`] of a [`Volatile::touch`].
-    pub fn start(turn: Arc<tokio::sync::Mutex<()>>) -> Self {
+    pub fn start(turn: Arc<tokio::sync::Mutex<u64>>) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
@@ -84,8 +84,11 @@ impl Volatile {
     }
 
     /// Marks an action begun until the returned [`Paused`] drops; returns what each block did in the last [`WINDOW`] of samples.
-    pub fn begin(&self, now: &[u64]) -> (Vec<Block>, Paused) {
+    pub fn begin(&self, now: &[u64], taken: u64) -> (Vec<Block>, Paused) {
         let mut s = self.shared.lock();
+        if taken != s.taken {
+            s.samples.clear();
+        }
         s.actions += 1;
         s.acting = true;
         let at = Instant::now();
@@ -140,6 +143,7 @@ struct State {
     actions: u64,
     acting: bool,
     held: bool,
+    taken: u64,
     /// Block hashes sampled since the last action ended, oldest first.
     samples: VecDeque<(Instant, Vec<u64>)>,
     /// The samples of the pauses before earlier actions, newest first, kept while the newer ones span less than [`WINDOW`] by more than [`SAMPLE_EVERY`].
@@ -149,7 +153,7 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
-    turn: Arc<tokio::sync::Mutex<()>>,
+    turn: Arc<tokio::sync::Mutex<u64>>,
 }
 
 impl Shared {
@@ -161,7 +165,7 @@ impl Shared {
         let mut grabber: Option<Grabber> = None;
         let mut failing = false;
         loop {
-            let actions = {
+            let (actions, taken) = {
                 let mut s = self.lock();
                 while s.acting || s.touched.is_none_or(|t| t.elapsed() > IDLE) {
                     s = self
@@ -170,7 +174,7 @@ impl Shared {
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
                 }
-                s.actions
+                (s.actions, self.turn.try_lock().map(|g| *g).ok())
             };
             grabber = grabber
                 .take()
@@ -179,7 +183,7 @@ impl Shared {
             match grabber.as_ref().map(Grabber::blocks) {
                 Some(Ok(hashes)) => {
                     failing = false;
-                    self.record(actions, hashes);
+                    self.record(actions, taken, hashes);
                 }
                 Some(Err(e)) if !failing => {
                     eprintln!("desk: settle sampler: {e}");
@@ -191,12 +195,14 @@ impl Shared {
         }
     }
 
-    fn record(&self, actions: u64, hashes: Vec<u64>) {
+    fn record(&self, actions: u64, taken: Option<u64>, hashes: Vec<u64>) {
         let mut s = self.lock();
-        if self.turn.try_lock().is_err() {
+        let Ok(now) = self.turn.try_lock().map(|g| *g) else {
             s.held = true;
-        } else if !s.acting && s.actions == actions {
-            if std::mem::take(&mut s.held) {
+            return;
+        };
+        if !s.acting && s.actions == actions && taken == Some(now) {
+            if std::mem::take(&mut s.held) || std::mem::replace(&mut s.taken, now) != now {
                 s.samples.clear();
             }
             let at = Instant::now();
@@ -235,7 +241,7 @@ mod tests {
             (at, vec![1, 2, 5, 1]),
             (at, vec![1, 1, 6, 3]),
         ]);
-        let (blocks, paused) = volatile.begin(&[1, 2, 7, 3]);
+        let (blocks, paused) = volatile.begin(&[1, 2, 7, 3], 0);
         assert_eq!(
             blocks,
             [
@@ -249,7 +255,7 @@ mod tests {
         assert!(!blocks[2].counts(9));
         drop(paused);
         assert!(volatile.shared.lock().samples.is_empty());
-        let (blocks, mut paused) = volatile.begin(&[1, 3, 7, 1]);
+        let (blocks, mut paused) = volatile.begin(&[1, 3, 7, 1], 0);
         assert_eq!(blocks[1], Block::Toggling(vec![1, 2]));
         for kept in [true, false] {
             drop(paused);
@@ -259,7 +265,7 @@ mod tests {
                 (t - WINDOW / 2, vec![1, 3, 7, 1]),
             ]);
             let blocks;
-            (blocks, paused) = volatile.begin(&[1, 3, 7, 1]);
+            (blocks, paused) = volatile.begin(&[1, 3, 7, 1], 0);
             assert_eq!(blocks[2] == Block::Churning, kept);
             assert_eq!(blocks.iter().all(|b| *b == Block::Quiet), !kept);
         }
@@ -267,27 +273,50 @@ mod tests {
 
     #[test]
     fn samples_taken_while_another_input_holds_the_turn_drop_with_the_ones_before() {
-        let turn = Arc::new(tokio::sync::Mutex::new(()));
+        let turn = Arc::new(tokio::sync::Mutex::new(0));
         let volatile = Volatile::start(Arc::clone(&turn));
         for h in [1, 2, 1] {
-            volatile.shared.record(0, vec![h]);
+            volatile.shared.record(0, Some(0), vec![h]);
         }
         let held = turn.try_lock().unwrap();
         for h in [3, 4] {
-            volatile.shared.record(0, vec![h]);
+            volatile.shared.record(0, Some(0), vec![h]);
         }
         drop(held);
         for h in [5, 5] {
-            volatile.shared.record(0, vec![h]);
+            volatile.shared.record(0, Some(0), vec![h]);
         }
-        let (blocks, _paused) = volatile.begin(&[5]);
+        let (blocks, _paused) = volatile.begin(&[5], 0);
         assert_eq!(blocks, [Block::Quiet]);
+    }
+
+    #[test]
+    fn a_desk_verb_between_two_samples_drops_the_samples_before_it() {
+        let turn = Arc::new(tokio::sync::Mutex::new(0));
+        let volatile = Volatile::start(Arc::clone(&turn));
+        for h in [1, 2, 1] {
+            volatile.shared.record(0, Some(0), vec![h]);
+        }
+        *turn.try_lock().unwrap() += 1;
+        let (blocks, paused) = volatile.begin(&[3], 1);
+        assert_eq!(blocks, [Block::Quiet]);
+        drop(paused);
+        for h in [1, 2, 1] {
+            volatile.shared.record(1, Some(1), vec![h]);
+        }
+        *turn.try_lock().unwrap() += 1;
+        volatile.shared.record(1, Some(1), vec![4]);
+        for h in [3, 5, 3] {
+            volatile.shared.record(1, Some(2), vec![h]);
+        }
+        let (blocks, _paused) = volatile.begin(&[3], 2);
+        assert_eq!(blocks, [Block::Toggling(vec![3, 5])]);
     }
 
     #[test]
     fn an_action_dropped_before_its_settle_lets_the_sampler_run_again() {
         let volatile = Volatile::start(Arc::default());
-        let (_, paused) = volatile.begin(&[1]);
+        let (_, paused) = volatile.begin(&[1], 0);
         assert!(volatile.shared.lock().acting);
         drop(paused);
         assert!(!volatile.shared.lock().acting);

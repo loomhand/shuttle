@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 
-import { BUILD, daemon, gray } from './daemon.mts'
+import { BUILD, daemon, gray, onDevice } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 import { cut, png, unpng } from '../lib/png.mts'
 
@@ -247,10 +247,7 @@ test('a pick among same-named elements of a window on a second display places th
 
 test('an expect on an Android device checks the device shot, which takes no window', async (t) => {
   const seen = await second(t, { truth: 0.2 })
-  const mode = 'android-expect'
-  process.env.SHUTTLE_DESK = 'android'
-  const device = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_DESK
+  const device = await onDevice('android-expect')
   const r = await device({ steps: [{ expect: 'the text is bold' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(seen.shots, [{}])

@@ -108,7 +108,6 @@ const COLOR_EMPTY: u32 = u32::MAX;
 const MAX_WAIT_SECS: f64 = 10.0;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_SESSION: &str = "computer";
-const SKIPPED: &str = "had no keycode";
 
 const WM_WAIT: Duration = Duration::from_secs(10);
 const WM_POLL: Duration = Duration::from_millis(100);
@@ -138,7 +137,7 @@ pub struct Computer {
     typer: Typer,
     hand: Hand,
     last: Mutex<HashMap<String, Snapshot>>,
-    input: Arc<Mutex<()>>,
+    input: Arc<Mutex<u64>>,
     /// The MIT-SHM grabber, opened on first use and again after a failure.
     grabber: std::sync::Mutex<Option<Grabber>>,
     /// Titles of the windows an action opened, to name them when they close.
@@ -165,7 +164,7 @@ impl Computer {
             typer: crate::desk::TYPER,
             hand: crate::desk::HAND,
             last: Mutex::new(HashMap::new()),
-            input: Arc::new(Mutex::new(())),
+            input: Arc::new(Mutex::new(0)),
             grabber: std::sync::Mutex::new(None),
             titles: std::sync::Mutex::new(HashMap::new()),
             scales: std::sync::Mutex::new(HashMap::new()),
@@ -179,7 +178,7 @@ impl Computer {
         }
     }
 
-    pub fn turn(mut self, turn: Arc<Mutex<()>>) -> Self {
+    pub fn turn(mut self, turn: Arc<Mutex<u64>>) -> Self {
         self.input = turn;
         self
     }
@@ -437,7 +436,7 @@ impl Computer {
         if enter && let Some(line) = line {
             req["text"] = line.into();
         }
-        let before = self.before_input(Some(&a)).await;
+        let before = self.before_input(Some(&a), **input).await;
         let once = self.once(&req);
         let target = once.as_ref().map_or(session, Owned::name);
         let typed = enter.then(|| req.clone());
@@ -499,7 +498,11 @@ impl Computer {
         if let Some(typed) = typed
             && result.is_ok()
         {
-            result = self.press_return(target, typed).await.and(result);
+            result = self
+                .press_return(target, typed)
+                .await
+                .map_err(|e| format!("the text was typed, then its Return failed: {e}"))
+                .and(result);
         }
         self.end_once(once).await;
         let k = self.mapped(session, a.scale);
@@ -591,7 +594,7 @@ impl Computer {
         let (ox, oy) = (f64::from(rect[0]) / k, f64::from(rect[1]) / k);
         Ok(Output {
             text: format!(
-                "region of the screen: {}; its pixel px,py is x = {ox:.0} + px*{f:.2}, y = {oy:.0} + py*{f:.2} for computer_act with scale {k:.4}",
+                "region of the screen: {}; its pixel px,py is x = {ox:.0} + px*{f:.4}, y = {oy:.0} + py*{f:.4} for computer_act with scale {k:.4}",
                 weigh(&image)
             ),
             image_b64: Some(image),
@@ -769,7 +772,7 @@ impl Computer {
                 });
             }
         }
-        let before = self.before_input(Some(a)).await;
+        let before = self.before_input(Some(a), **input).await;
         let mut failure = None;
         if a.element.is_some() || (a.x.is_some() && a.y.is_some()) {
             let focus = ActArgs {
@@ -821,7 +824,7 @@ impl Computer {
             req["text"] = (*run).into();
             req["literal"] = true.into();
             match self.call(target, "type_text", req).await {
-                Ok(v) if v["isError"] == true || text_of(&v).contains(SKIPPED) => {
+                Ok(v) if v["isError"] == true => {
                     typed += landed(run, &v);
                     failure = Some(named("type_text", &text_of(&v)));
                 }
@@ -859,7 +862,7 @@ impl Computer {
         let input = tokio::time::timeout(TURN_WAIT, self.input.lock())
             .await
             .map_err(|_| BUSY.to_owned())?;
-        let before = self.before_input(None).await;
+        let before = self.before_input(None, *input).await;
         let launched = match self.app_windows(session, app).await?.first() {
             Some(w) => {
                 let req = json!({"pid": w.pid, "window_id": w.window_id});
@@ -924,7 +927,7 @@ impl Computer {
     }
 
     /// The screen before an input action: MIT-SHM block hashes, else a thumbnail from a probe session that leaves the action session's capture context alone.
-    async fn before_input(&self, a: Option<&ActArgs>) -> Option<Before> {
+    async fn before_input(&self, a: Option<&ActArgs>, taken: u64) -> Option<Before> {
         let commit = a.is_some_and(commits);
         if let Some((pixels, blocks, windows, active, page, wait)) = self.shm(|g| {
             let active = g.active();
@@ -943,7 +946,7 @@ impl Computer {
             };
             Ok((pixels, blocks, g.mapped()?, active, page, wait))
         }) {
-            let (volatile, paused) = self.volatile().begin(&blocks);
+            let (volatile, paused) = self.volatile().begin(&blocks, taken);
             return Some(Before {
                 probe: None,
                 paused: Some(paused),
@@ -1923,7 +1926,6 @@ impl Computer {
         if let Some(g) = human_gesture(name, &args).filter(|_| self.os == Os::Linux)
             && let Some(pressed) = human_press(self.hand, g).await?
         {
-            self.driver.stamp();
             return Ok(pressed);
         }
         let mut v = self.reply(name, &args).await?;
@@ -3259,7 +3261,6 @@ mod tests {
             .find(|c| c["name"] == "press_key")
             .cloned()
             .unwrap();
-        assert_eq!(pressed["name"], "press_key");
         assert_eq!(
             pressed["args"]["target"],
             json!({"kind": "desktop", "display_id": "primary"})
@@ -3686,6 +3687,37 @@ mod tests {
             out.text.starts_with("typed 4 of 4 characters"),
             "{}",
             out.text
+        );
+        driver.abort();
+    }
+
+    #[tokio::test]
+    async fn on_linux_a_typed_line_whose_return_fails_says_the_line_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = endpoint(dir.path());
+        let listener = Fake::bind(&socket).unwrap();
+        let driver = tokio::spawn(listener.serve(|req| match req["name"].as_str().unwrap_or_default() {
+            "press_key" => json!({"ok": false, "error": "press_key: no focused window"}),
+            "type_text" => {
+                json!({"ok": true, "result": {"content": [{"type": "text", "text": "Typed report.txt"}]}})
+            }
+            "list_windows" => {
+                json!({"ok": true, "result": {"structuredContent": {"windows": [{"pid": 7, "window_id": 9, "app_name": "gedit", "title": "Save As", "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "z_index": 1}]}}})
+            }
+            _ => json!({"ok": true, "result": {"structuredContent": {}}}),
+        }));
+        let act = json!({"action": "type", "text": "report.txt\n", "foreground": true});
+        let out = cua_on(&socket, Os::Linux).act(act).await;
+        let text = match out {
+            Ok(out) => {
+                assert!(out.is_error, "{}", out.text);
+                out.text
+            }
+            Err(e) => e,
+        };
+        assert!(
+            text.contains("the text was typed, then its Return failed: "),
+            "{text}"
         );
         driver.abort();
     }
@@ -4168,7 +4200,7 @@ mod tests {
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.contains("4x2"), "{}", out.text);
         assert!(
-            out.text.contains("x = 1 + px*0.50, y = 0 + py*0.50"),
+            out.text.contains("x = 1 + px*0.5000, y = 0 + py*0.5000"),
             "{}",
             out.text
         );
@@ -4191,7 +4223,7 @@ mod tests {
             .await;
         assert!(out.text.contains("20x20"), "{}", out.text);
         assert!(
-            out.text.contains("x = 10 + px*0.50, y = 10 + py*0.50"),
+            out.text.contains("x = 10 + px*0.5000, y = 10 + py*0.5000"),
             "{}",
             out.text
         );
@@ -4749,7 +4781,7 @@ mod tests {
         cua.act(drag).await.unwrap();
         let zoom = json!({"region": {"x": 5, "y": 5, "w": 10, "h": 5}, "session": DEFAULT_SESSION});
         let zoomed = cua.look(&zoom).await.unwrap();
-        assert!(zoomed.text.contains("px*0.25"), "{}", zoomed.text);
+        assert!(zoomed.text.contains("px*0.2500"), "{}", zoomed.text);
         cua.act(click).await.unwrap();
         cua.state(json!({"max_edge": 0})).await.unwrap();
         cua.act(json!({"action": "click", "x": 40.0, "y": 20.0}))

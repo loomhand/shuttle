@@ -17,16 +17,16 @@ pub async fn adopt(launched: &Value) -> Result<bool, String> {
     let Some(&pid) = roots.last() else {
         return Ok(false);
     };
-    let pids = tokio::task::spawn_blocking(move || own_tree(&roots))
+    let conn = Connection::session()
+        .await
+        .map_err(|e| format!("connect the session bus: {e}"))?;
+    let pids = tokio::task::spawn_blocking(move || own_tree(roots))
         .await
         .map_err(|e| format!("walk the launch: {e}"))?;
     if pids.is_empty() {
         return Ok(true);
     }
-    let unit = unit_name(s["name"].as_str().unwrap_or("app"), pid);
-    let conn = Connection::session()
-        .await
-        .map_err(|e| format!("connect the session bus: {e}"))?;
+    let unit = unit_name(s["name"].as_str().unwrap_or("app"), pid, &pids);
     let properties = [
         ("PIDs", Variant::from(pids)),
         ("CollectMode", Variant::from("inactive-or-failed")),
@@ -53,12 +53,12 @@ fn roots(s: &Value) -> Vec<u32> {
     out
 }
 
-fn own_tree(roots: &[u32]) -> Vec<u32> {
+fn own_tree(roots: Vec<u32>) -> Vec<u32> {
     let Some(own) = cgroup(std::process::id()) else {
         return Vec::new();
     };
     let mut seen = BTreeSet::new();
-    let mut todo = roots.to_vec();
+    let mut todo = roots;
     while let Some(p) = todo.pop() {
         if seen.insert(p) {
             todo.extend(children(p));
@@ -88,7 +88,7 @@ fn cgroup(pid: u32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()
 }
 
-fn unit_name(app: &str, pid: u32) -> String {
+fn unit_name(app: &str, pid: u32, moved: &[u32]) -> String {
     let base = app.rsplit_once('/').map_or(app, |(_, b)| b);
     let app: String = base
         .chars()
@@ -101,6 +101,10 @@ fn unit_name(app: &str, pid: u32) -> String {
         })
         .take(64)
         .collect();
+    let pid = match moved {
+        [first, ..] if !moved.contains(&pid) => *first,
+        _ => pid,
+    };
     format!("app-desk-{app}-{pid}.scope")
 }
 
@@ -112,15 +116,19 @@ mod tests {
 
     #[test]
     fn unit_names_are_valid_systemd_scopes() {
-        assert_eq!(unit_name("mousepad", 42), "app-desk-mousepad-42.scope");
         assert_eq!(
-            unit_name("/usr/local/bin/my-chrome", 7),
+            unit_name("mousepad", 42, &[40, 42]),
+            "app-desk-mousepad-42.scope"
+        );
+        assert_eq!(
+            unit_name("/usr/local/bin/my-chrome", 7, &[7]),
             "app-desk-my-chrome-7.scope"
         );
         assert_eq!(
-            unit_name("Google Chrome", 1),
+            unit_name("Google Chrome", 1, &[1]),
             "app-desk-Google_Chrome-1.scope"
         );
+        assert_eq!(unit_name("code", 42, &[51, 53]), "app-desk-code-51.scope");
     }
 
     #[test]
@@ -139,10 +147,10 @@ mod tests {
             .expect("spawn sleep");
         let me = std::process::id();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut tree = own_tree(&[me]);
+        let mut tree = own_tree(vec![me]);
         while !tree.contains(&child.id()) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            tree = own_tree(&[me]);
+            tree = own_tree(vec![me]);
         }
         assert!(tree.contains(&me) && tree.contains(&child.id()), "{tree:?}");
         child.kill().expect("kill sleep");

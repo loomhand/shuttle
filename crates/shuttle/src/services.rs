@@ -76,7 +76,6 @@ impl Services {
     }
 }
 
-// only the used bytes are zeroized, so a short call does not wipe the whole buffer
 struct Buf {
     bytes: Vec<u8>,
     used: usize,
@@ -570,13 +569,11 @@ server.serve_forever()
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    #[ignore = "needs a writable cgroupfs"]
     async fn a_left_copy_ends_with_a_child_in_another_cgroup() {
         let other =
-            Path::new("/sys/fs/cgroup").join(format!("shuttle-test-{}", std::process::id()));
-        if std::fs::create_dir(&other).is_err() {
-            println!("skipped: /sys/fs/cgroup is not writable");
-            return;
-        }
+            Path::new("/sys/fs/cgroup").join(format!("shuttle-test-left-{}", std::process::id()));
+        std::fs::create_dir(&other).unwrap();
         let moved = r#"sleep 30 & echo $! > "$1/cgroup.procs" && echo $! > "$0"; wait"#;
         let (child, at, gone) = left_copy_and_child(moved, Some(&other)).await;
         let _ = std::fs::remove_dir(&other);

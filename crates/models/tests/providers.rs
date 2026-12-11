@@ -246,6 +246,7 @@ async fn a_failed_send_names_the_url_it_requested_not_where_a_redirect_led() {
         )),
         "{err}"
     );
+    assert!(!err.contains("for url"), "{err}");
 }
 
 #[tokio::test]

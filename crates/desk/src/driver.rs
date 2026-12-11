@@ -433,12 +433,10 @@ fn result(tool: &str, reply: &str) -> Result<Value, String> {
     }
     let mut out = v["result"].take();
     for c in out["content"].as_array_mut().into_iter().flatten() {
-        if let Some(cut) = c["text"]
-            .as_str()
-            .and_then(|t| t.split_once(DEFERRED_NOTE))
-            .map(|(t, _)| t.to_owned())
+        if let Value::String(t) = &mut c["text"]
+            && let Some(at) = t.find(DEFERRED_NOTE)
         {
-            c["text"] = cut.into();
+            t.truncate(at);
         }
     }
     if out["isError"] == true {

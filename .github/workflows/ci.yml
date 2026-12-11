@@ -62,9 +62,9 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Test the cgroup timeout as root
+      - name: Test the cgroup timeout and stop as root
         if: runner.os == 'Linux'
-        run: sudo -E env "PATH=$PATH" cargo test -p shuttle --locked -- --ignored a_timeout_spares
+        run: sudo -E env "PATH=$PATH" cargo test -p shuttle --locked -- --ignored a_timeout_spares a_left_copy_ends_with_a_child_in_another_cgroup
 
       - name: No Visual C++ runtime imports
         if: runner.os == 'Windows'

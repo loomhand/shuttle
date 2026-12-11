@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 import * as desk from './desk.mts'
 import type { Win } from './desk.mts'
-import { pool } from './draft.mts'
+import { outside, PLACEHOLDER, pool } from './draft.mts'
 import { cut, find as match, ring, unpng } from './png.mts'
 
 export type Result = {
@@ -122,7 +122,6 @@ const TEXT_CUT = '\n(the outline shows only the start of the window: desk snapsh
 const TREE_CUT = '\n(this accessibility read stopped before the end of the window: the elements past the cut are missing here; narrowing the view, e.g. by scrolling or opening a pane, brings them in)'
 const SHELL_TARGET = /\b(dock|panel|taskbar|desktop)\b/i
 const ANDROID_PACKAGE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
-const PLACEHOLDER = /(\{\{\w+(?::base)?\}\})/
 const CHOOSER_BY_OS: Partial<Record<NodeJS.Platform, RegExp>> = { linux: /File Chooser Widget/, win32: /^\s*- (combobox|textbox) "File name:?"/m, darwin: /^\s*- text "Save As:"/m }
 const CHOOSER = CHOOSER_BY_OS[OS] ?? /(?!)/
 const SELECT_ALL = OS === 'darwin' ? 'cmd+a' : 'ctrl+a'
@@ -225,7 +224,7 @@ async function perform(p: Params): Promise<Result> {
   if (held && !held.dirty) putPending({ ...held, dirty: true })
   const left = () => {
     const at = (p.start ?? 0) + trace.length
-    try { if (RUN) writeFileSync(`${RUN}/result.json`, JSON.stringify({ ok: false, done: at, trace, escalate: { step: at, plan_step: plan[at] && unrecorded(plan[at]), reason: `the run ended during step ${at}: the steps before it ran, and step ${at} may have acted in part` }, ...noted(recs) })) } catch {}
+    try { if (RUN) writeFileSync(`${RUN}/result.json`, JSON.stringify({ ok: false, done: at, trace, escalate: { step: at, plan_step: plan[at] && unrecorded(plan[at]), reason: plan[at] ? `the run ended during step ${at}: the steps before it ran, and step ${at} may have acted in part` : 'the run ended after its last step, before the plan was checked and saved' }, ...noted(recs) })) } catch {}
   }
   left()
   for (const [i, planned] of plan.entries()) {
@@ -276,7 +275,7 @@ async function perform(p: Params): Promise<Result> {
       if ((sp.late || sp.seen.window === undefined) && sp.seen.outline === undefined && sp.reason !== NO_FRONT) sp.seen = await seen()
       if (sp.reason === NO_FRONT || sp.seen.outline === `(${NO_FRONT})`) { const u = await desk.unanswered().catch(() => null); const why = u ? `front app "${u.app ?? u.title}" (pid ${u.pid}) is not answering accessibility` : NO_FRONT; if (sp.reason === NO_FRONT) sp.reason = why; if (sp.seen.outline === `(${NO_FRONT})`) sp.seen.outline = `(${why})` }
       const step = e instanceof Stolen ? e.step : i
-      const note = step === i ? recs[i - 1]?.unverified : undefined
+      const note = step === i && !recs[i - 1]?.confirmed ? recs[i - 1]?.unverified : undefined
       const theft = BG && !(e instanceof Stolen) ? taken(await desk.windows()) : null
       const reason = `${sp.reason}${note ? ` (the step before was sent but not confirmed: ${note})` : ''}${theft ? `; meanwhile ${theft}` : ''}`
       const { outline, ...shown } = sp.seen
@@ -484,7 +483,7 @@ async function front(w: Win | null) {
 }
 function follow(w: Win, ws: Win[]) { target = w; doubt = null; targetSince = new Set(ws.map((x) => x.id)) }
 function follows(c: Chain | null, title: string | null, pid: number | null): c is Chain { return !!c && Date.now() - c.at < CHAIN_AGE && ((!!title && c.window === title) || (c.pid !== null && c.pid === pid)) }
-function rejoin(c: Chain | null, ws: Win[]) { const was = c && Date.now() - c.at < CHAIN_AGE ? ws.find((w) => w.title === c.window && w.pid === c.pid) : undefined; if (was) follow(was, ws) }
+function rejoin(c: Chain | null, ws: Win[]) { const [was, twin] = c && Date.now() - c.at < CHAIN_AGE ? ws.filter((w) => w.title === c.window && w.pid === c.pid) : []; if (was && !twin) follow(was, ws) }
 // a macOS sheet has no window of its own, so its input goes to the window it hangs on
 function at(w: Win | null): desk.Target {
   if (!BG) return FG
@@ -604,7 +603,7 @@ function modalBlocks(m: Win) { return `modal dialog "${m.title}" is open but ${m
 function blocked(o: string) { return /AT-SPI peer \S+ is not responding|no accessibility answer within/.test(o) }
 async function unblocked(e: unknown, w: Win) { if (blocked(String(e))) throw new Surprise(unanswered(w.title), await seen()) }
 function isChooser(o: string) { return isDialog(o) && CHOOSER.test(o) }
-async function selectLine(w: Win | null) { if (OS === 'darwin') await desk.key(SELECT_ALL, at(w)); else { await desk.key('home', at(w)); await desk.key('shift+end', at(w)) } }
+async function selectLine(w: Win | null, rec: Rec) { if (OS === 'darwin') rec.menu_open ??= (await desk.key(SELECT_ALL, at(w))).menu_open; else { await desk.key('home', at(w)); await desk.key('shift+end', at(w)) } }
 function nameFields(nodes: Node[]) { return nodes.filter((n) => (n.role === 'combobox' || n.role === 'textbox') && /^File name:?$/.test(n.name)) }
 async function eraseName(w: Win, read: { nodes?: Node[]; snap?: desk.Snap }) {
   const fields = nameFields(read.nodes ?? []); const els = read.snap?.nodes ?? []; const f = focusOf(els) ?? els.find((n) => n.states.includes('keyboard'))
@@ -766,7 +765,7 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
     if (BG) {
       const t = target
       const hits = ws.filter((x) => awaited(x.title, want, saw)); const own = hits.filter((x) => x.pid === t?.pid)
-      const pool = own.length ? own : hits; const exact = pool.filter((x) => norm(x.title) === norm(want))
+      const pool = own.length || (t && Date.now() - t0 <= 150) ? own : hits; const exact = pool.filter((x) => norm(x.title) === norm(want))
       const [bg, other] = exact.length ? exact : pool; many = exact.length || pool.length
       if (bg && !other) { follow(bg, ws); return found(bg, t0) }
     } else if ((!w || known.has(w.title)) && Date.now() - t0 > 150) {
@@ -1071,7 +1070,7 @@ async function landed(want: string, ms: number, before: Win[]): Promise<boolean>
   return !before.some((y) => y.id === w.id && y.title === w.title)
 }
 
-async function placed(x: number, y: number, w: Win, roots = false): Promise<Grounding & { found?: desk.El }> {
+async function placed(x: number, y: number, w: Win, roots = false): Promise<Grounding & { found?: desk.El; path?: { id: string }[] }> {
   let under: Awaited<ReturnType<typeof desk.at>>
   try { under = await desk.at(x, y, w.title, w.pid) } catch (e: unknown) { return { what: '', ok: false, check: 'at-error', why: String(e).slice(0, 120) } }
   const what = under.found ? [under.found, ...(under.path ?? []).toReversed()].filter((n, i) => i === 0 || !!n.name).map((n) => n.name ? `${n.role} "${n.name}"` : n.role).join(' under ') : ''
@@ -1088,7 +1087,7 @@ async function placed(x: number, y: number, w: Win, roots = false): Promise<Grou
     if (under.pid !== w.pid) return { what, ok: false, check: 'foreign-hit' }
   }
   if (!roots && (ROOT_ROLES.has(under.found.role) || under.found.id === w.id)) return { what, ok: false, check: 'root-hit' }
-  return { what, ok: true, check: 'placed', found: under.found }
+  return { what, ok: true, check: 'placed', found: under.found, path }
 }
 
 async function grounded(x: number, y: number, target: string, w: Win, v: View, roots = false): Promise<Grounding> {
@@ -1418,7 +1417,8 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const named = (w: Win) => !s.title && [w.app, w.bundle].some((a) => !!a && worded(a, app))
     const own = (w: Win) => titled(w) || (word && (ownedBy(w.pid, name) || entries.some((e) => worded(w.title, e))))
     const rank = (w: Win) => { const of = [w.app, w.bundle].filter((a): a is string => !!a); return (of.some((a) => norm(a) === app) ? 0 : of.some((a) => worded(a, app)) ? 2 : 4) + (norm(w.title) === name ? 0 : 1) }
-    const mine = (ws: Win[]) => s.title ? ws.filter(titled).sort((a, b) => rank(a) - rank(b)) : [...ws.filter(named), ...ws.filter(own)]
+    const theirs = (w: Win) => OS === 'darwin' && (!!w.app || !!w.bundle) && rank(w) >= 4 && !(started?.pid != null && w.pid === started.pid)
+    const mine = (ws: Win[]) => s.title ? ws.filter((w) => titled(w) && !theirs(w)).sort((a, b) => rank(a) - rank(b)) : [...ws.filter(named), ...ws.filter(own)]
     let started: Awaited<ReturnType<typeof desk.launch>> | undefined; let read = ws
     const has = async () => { const ws = read = await desk.windows(); return mine(ws)[0] ?? (s.title ? undefined : started?.running ? ws.find((w) => w.title === started?.title && w.pid === started?.pid) : launched ? ws.find((w) => w.title && !before.has(w.id) && (!pids.has(w.pid) || (!!w.app && terms(w.app).some((x) => terms(app).includes(x))))) : undefined) }
     const owned = mine(ws); let w = (BG ? owned.find((x) => !!x.title.trim()) : undefined) ?? owned[0] ?? (s.url ? ws.find((x) => x.stale && [x.app, x.bundle].some((a) => !!a && ` ${words(app)}`.endsWith(` ${words(a)}`))) : undefined)
@@ -1461,7 +1461,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const named = chooser && /[/\\]|\.[a-z][a-z0-9]{0,7}\n?$/i.test(s.type); const erase = chooser && OS === 'win32' && BG
     if (erase && /[\r\n]/.test(s.type.replace(/\r?\n$/, ''))) throw new Surprise(`the file name for "${w?.title}" holds a line break, and a file name never does, so nothing was typed`, await seen())
     const text = erase ? s.type.replace(/\r?\n$/, '') : sub ? s.type.slice(0, -1) : s.type; const line = held ? text.slice(0, -1) : text; let quiet: boolean | undefined
-    if (erase && w) { if (!await eraseName(w, pre ?? {})) { await setName(w, text, rec, sub, t0); return } } else if (named) await selectLine(w)
+    if (erase && w) { if (!await eraseName(w, pre ?? {})) { await setName(w, text, rec, sub, t0); return } } else if (named) await selectLine(w, rec)
     let sent: desk.Sent | undefined
     if (BG && w && text.includes('\n')) quiet = await byLine(s, text, w, was, rec); else heard(sent = await desk.typeText(line, lined(w, ws, line)), rec, s, line)
     if (erase && w) await nameShown(w, text, rec, secure(s))
@@ -1649,12 +1649,13 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
         }
         return ns[at]
       }
-      const shut = async () => { for (const _ of chain) await desk.key('Escape', at(w)) }
+      let levels = 0
+      const shut = async () => { for (; levels > 0; levels--) await desk.key('Escape', at(w)) }
       let cur = nodes
       const open = async () => {
         for (let k = 0; k < chain.length; k++) {
           const q = locate(cur, k); if (!q) throw new Surprise(`menu "${path[k]}" not found`, await seen())
-          await act(q); await sleep(120)
+          await act(q); levels++; await sleep(120)
         }
       }
       const read = async () => {
@@ -1708,8 +1709,8 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const b = (await desk.read(hit.n.id)).bounds ?? hit.n.bounds
     if (!b) throw new Surprise(`${rec.ref} has no screen position for a ${s.button ?? ''} click`, await seen())
     const [x, y, into] = await inWindow(w, b[0] + b[2] / 2, b[1] + b[3] / 2, s)
-    const c = into === FG && !hit.n.role.startsWith('menu') ? await placed(x, y, w) : null
-    if (c?.check === 'covered-hit' || c?.check === 'foreign-hit') throw new Surprise(`the centre of ${rec.ref} is on ${told(c)}, so the click was not sent`, await seen())
+    const c = into === FG && (ANDROID || !hit.n.role.startsWith('menu')) ? await placed(x, y, w) : null
+    if (c && (c.check === 'covered-hit' || c.check === 'foreign-hit' || (ANDROID && ![c.found, ...(c.path ?? [])].some((n) => n?.id === hit.n.id)))) throw new Surprise(`the centre of ${rec.ref} is on ${told(c)}, so the click was not sent`, await seen())
     t0 = Date.now(); const sent = await desk.click(x, y, { ...pointer(s), ...into }); pressedId = hit.n.id; tick('act', t0)
     if (BG && sent.unverified) unheard ??= sent.unverified
     noop ||= nooped(sent)
@@ -1740,7 +1741,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   t0 = Date.now()
   if (!(await desk.act(f.id, 'focus')).ok) throw new Surprise(`"${target}" takes no focus, and set would type into another field`, await seen())
   pressedId = f.id
-  if (f.role === 'textbox' && !lines) await selectLine(w); else await desk.key(SELECT_ALL, at(w)); if (value) await desk.typeText(value, at(w)); else await desk.key('delete', at(w)); if (hit.n.role === 'spinbutton' || hit.n.role === 'slider') { await desk.key('tab', at(w)); await desk.key('shift+tab', at(w)) }
+  if (f.role === 'textbox' && !lines) await selectLine(w, rec); else rec.menu_open ??= (await desk.key(SELECT_ALL, at(w))).menu_open; if (value) await desk.typeText(value, at(w)); else await desk.key('delete', at(w)); if (hit.n.role === 'spinbutton' || hit.n.role === 'slider') { await desk.key('tab', at(w)); await desk.key('shift+tab', at(w)) }
   tick('act', t0)
   t0 = Date.now(); let got: string | undefined
   const back = (v: string | undefined) => same(v) || (!!rec.secret && !!v && /^[•●*]+$/u.test(v) && [...v].length === [...value].length)
@@ -1818,7 +1819,7 @@ function templated(steps: Step[], params: Record<string, string>) {
   const out = steps.map((s) => {
     const t = secure(s) ? unsaid(s) : { ...s }
     for (const k of ['value', 'type'] as const) {
-      const v = t[k]; if (v === undefined || /\{\{\w+\}\}/.test(v) || !v.replace(/\n$/, '')) continue
+      const v = t[k]; if (v === undefined || PLACEHOLDER.test(v) || !v.replace(/\n$/, '')) continue
       const body = v.replace(/\n$/, ''); const have = Object.entries(p).find(([, x]) => x === body)
       let name = have?.[0] ?? (slug(k === 'value' ? t.set ?? 'value' : 'text').replace(/-/g, '_') || 'value')
       for (let n = 2; !have && (name in p || used.has(name)); n++) name = `${name.replace(/_\d+$/, '')}_${n}`
@@ -1826,9 +1827,10 @@ function templated(steps: Step[], params: Record<string, string>) {
     }
     return t
   })
+  const byLength = Object.entries(p).sort((a, b) => b[1].length - a[1].length)
   for (const t of out) for (const k of ['wait', 'expect', 'verify', 'window', 'after', 'url'] as const) {
     let v = t[k]; if (!v) continue
-    for (const [n, x] of Object.entries(p)) {
+    for (const [n, x] of byLength) {
       const base = win32.basename(x)
       const whole: string = x.length > 2 ? outside(v, x, `{{${n}}}`) : v
       v = whole !== v ? whole : /[\\/]/.test(x) && base.length > 2 ? outside(v, base, `{{${n}:base}}`) : v
@@ -1836,10 +1838,6 @@ function templated(steps: Step[], params: Record<string, string>) {
     t[k] = v
   }
   return { steps: out, params: unsecret(out, p) }
-}
-
-function outside(v: string, x: string, to: string) {
-  return v.split(PLACEHOLDER).map((s, j) => j % 2 === 0 ? s.replaceAll(x, to) : s).join('')
 }
 
 function unsecret(steps: Step[], params: Record<string, string>) {

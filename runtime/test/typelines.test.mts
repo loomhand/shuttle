@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 
-import { daemon } from './daemon.mts'
+import { daemon, onDevice } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 type W = { id: string; title: string; role: string; pid: number; active: boolean; app: string; owner?: string }
@@ -49,10 +49,7 @@ test('a foreground multi-line type into an untitled focused window names none of
 })
 
 test('a foreground multi-line type on an Android device names no window, so a text that starts with a line break keeps the read of the focused field before its Return', async (t) => {
-  const desk = 'android'
-  process.env.SHUTTLE_DESK = desk
-  const android = ((await import(`../lib/gui_plan.mts?${desk}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_DESK
+  const android = await onDevice('android')
   const typed = await plan(t)
   const r = await android({ steps: [{ type: '\nbody' }] })
   assert.equal(r.ok, true, JSON.stringify(r))

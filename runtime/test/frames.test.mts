@@ -14,12 +14,13 @@ test('a reply split over several writes arrives whole, and a connection closed m
   head.writeUInt32BE(body.length)
   let whole = true
   const server = createServer((s) => {
-    s.once('data', async () => {
+    const reply = async () => {
       if (!whole) { s.end(Buffer.concat([head, body.subarray(0, 5)])); return }
       s.write(head.subarray(0, 2)); await sleep(10)
       s.write(Buffer.concat([head.subarray(2), body.subarray(0, 7)])); await sleep(10)
       s.end(body.subarray(7))
-    })
+    }
+    s.once('data', () => { void reply() })
   })
   const socket = endpoint(mkdtempSync(`${tmpdir()}/frames-`))
   await new Promise<void>((r) => server.listen(socket, r))

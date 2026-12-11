@@ -42,6 +42,7 @@ const ANDROID_LIST: &str =
     "Android computer_act takes one action, not an actions list; nothing was sent";
 const QUESTION_CHARS: usize = 200;
 const PREVIEW_CHARS: usize = 120;
+const TARGET_CHARS: usize = 60;
 const STEP_CHARS: usize = 40;
 const COMPUTER_ACT: &str = "desk_computer_act";
 const POINTER_ACTIONS: [&str; 10] = [
@@ -540,11 +541,10 @@ impl<F: FnMut()> Drop for Defer<F> {
 fn question(call: &Call, background: bool) -> String {
     let a = &call.args;
     let verb = call.tool.trim_start_matches("desk_");
-    let inside = match a["window"].as_str() {
-        Some(w) => format!(" in window {}", Value::from(w)),
-        None if background => named(a).map(|n| format!(" in {n}")).unwrap_or_default(),
-        None => String::new(),
-    };
+    let inside = named(a)
+        .filter(|_| background || a["window"].is_string())
+        .map(|n| format!(" in {n}"))
+        .unwrap_or_default();
     let what = match verb {
         "click" => format!("click at ({}, {}){inside}{}", a["x"], a["y"], held(a)),
         "drag" => format!(
@@ -553,20 +553,39 @@ fn question(call: &Call, background: bool) -> String {
         ),
         "press" => format!("press element {}", a["id"]),
         "act" => format!("{} element {}", word(&a["action"], "act on"), a["id"]),
-        "type" => format!(
-            "type into {}: {}",
-            named(a).unwrap_or_else(|| "the focused window".to_owned()),
-            quoted(&a["text"], PREVIEW_CHARS)
-        ),
+        "type" => {
+            let head = format!(
+                "type into {}: ",
+                named(a).unwrap_or_else(|| "the focused window".to_owned())
+            );
+            let room = QUESTION_CHARS.saturating_sub(head.chars().count());
+            format!("{head}{}", quoted(&a["text"], PREVIEW_CHARS, room))
+        }
         "computer_act" => a["actions"]
             .as_array()
             .map_or_else(|| step(a), |l| steps(l)),
-        _ => format!("{verb} {a}"),
+        _ => {
+            let mut a = a.clone();
+            for v in a.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
+                let cut = v
+                    .as_str()
+                    .filter(|s| s.chars().count() > TARGET_CHARS)
+                    .map(|s| format!("{}…", clip(s.to_owned(), TARGET_CHARS, false)));
+                if let Some(cut) = cut {
+                    *v = cut.into();
+                }
+            }
+            format!("{verb} {a}")
+        }
     };
-    format!(
-        "Allow {NAME} to {}?",
-        clip(visible(&what), QUESTION_CHARS, false)
-    )
+    let what = visible(&what);
+    match what.chars().count() > QUESTION_CHARS {
+        true => format!(
+            "Allow {NAME} to {}…?",
+            clip(what, QUESTION_CHARS - 1, false)
+        ),
+        false => format!("Allow {NAME} to {what}?"),
+    }
 }
 
 fn visible(s: &str) -> String {
@@ -585,12 +604,18 @@ fn visible(s: &str) -> String {
 }
 
 fn named(a: &Value) -> Option<String> {
-    match (a["window"].as_str(), a["pid"].as_u64(), a["app"].as_str()) {
-        (Some(window), ..) => Some(format!("window {}", Value::from(window))),
-        (None, Some(pid), _) => Some(format!("process {pid}")),
-        (None, None, Some(app)) => Some(format!("app {}", Value::from(app))),
-        (None, None, None) => None,
-    }
+    let name = visible(
+        &match (a["window"].as_str(), a["pid"].as_u64(), a["app"].as_str()) {
+            (Some(window), ..) => format!("window {}", Value::from(window)),
+            (None, Some(pid), _) => format!("process {pid}"),
+            (None, None, Some(app)) => format!("app {}", Value::from(app)),
+            (None, None, None) => return None,
+        },
+    );
+    Some(match name.chars().count() > TARGET_CHARS {
+        true => format!("{}…", clip(name, TARGET_CHARS, false)),
+        false => name,
+    })
 }
 
 fn held(a: &Value) -> String {
@@ -613,8 +638,22 @@ fn word(v: &Value, default: &str) -> String {
     }
 }
 
-fn quoted(v: &Value, max: usize) -> String {
-    Value::from(clip(v.as_str().unwrap_or_default().to_owned(), max, false)).to_string()
+fn quoted(v: &Value, max: usize, room: usize) -> String {
+    let s = v.as_str().unwrap_or_default();
+    let all = s.chars().count();
+    let mut keep = max.min(all);
+    loop {
+        let end = s.char_indices().nth(keep).map_or(s.len(), |(i, _)| i);
+        let shown = visible(&Value::from(&s[..end]).to_string());
+        let out = match all - keep {
+            0 => shown,
+            n => format!("{shown} (+{n} more characters)"),
+        };
+        if keep == 0 || out.chars().count() <= room {
+            return out;
+        }
+        keep -= 1;
+    }
 }
 
 fn steps(list: &[Value]) -> String {
@@ -647,18 +686,27 @@ fn points(a: &Value, android: bool) -> bool {
 
 fn step(a: &Value) -> String {
     let mut s = word(&a["action"], "act");
-    for field in ["key", "text"] {
+    for field in ["key", "text", "app"] {
         if a[field].is_string() {
-            s = format!("{s} {}", quoted(&a[field], STEP_CHARS));
+            s = format!("{s} {}", quoted(&a[field], STEP_CHARS, usize::MAX));
         }
     }
-    if let Some(element) = a.get("element") {
-        format!("{s} element [{element}]")
-    } else if a.get("x").is_some() {
-        format!("{s} at ({}, {})", a["x"], a["y"])
-    } else {
-        s
+    if let Some(keys) = a["keys"].as_array() {
+        let keys: Vec<String> = keys.iter().map(|k| word(k, "?")).collect();
+        s = format!("{s} {}", keys.join("+"));
     }
+    if a["direction"].is_string() {
+        s = format!("{s} {}", word(&a["direction"], "?"));
+    }
+    if let Some(element) = a.get("element") {
+        s = format!("{s} element [{element}]");
+    } else if a.get("x").is_some() {
+        s = format!("{s} at ({}, {})", a["x"], a["y"]);
+    }
+    if a.get("to_x").is_some() {
+        s = format!("{s} to ({}, {})", a["to_x"], a["to_y"]);
+    }
+    s
 }
 
 fn encode<T: Serialize>(v: &T) -> Result<String, String> {
@@ -718,8 +766,16 @@ mod tests {
         let d = daemon(Slow, Guard::default());
         assert!(d.owner_only("safety_stop") && d.owner_only("safety_resume"));
         assert!(d.owner_only("record_start") && d.owner_only("record_stop"));
+        assert!(d.owner_only("record_note"));
         assert!(!d.owner_only("usage"));
         assert!(!d.owner_only("desk_click") && !d.owner_only("script_run"));
+    }
+
+    #[test]
+    fn the_kill_hotkey_stops_every_call() {
+        let d = daemon(Slow, Guard::default());
+        d.hotkey(53);
+        assert!(d.halted());
     }
 
     #[tokio::test]
@@ -983,6 +1039,79 @@ mod tests {
         let clipped = q("desk_computer_act", json!({"actions": many}));
         assert!(clipped.ends_with(" more)?"), "{clipped}");
         assert!(clipped.chars().count() <= QUESTION_CHARS + 20, "{clipped}");
+        for target in ["window", "app"] {
+            let mut args = json!({});
+            args[target] = "w".repeat(400).into();
+            args["keys"] = "cmd+q".into();
+            let asked = q("desk_key", args);
+            assert!(asked.contains("cmd+q"), "{asked}");
+            assert!(
+                asked.chars().count() <= QUESTION_CHARS + "Allow shuttle to ?".len(),
+                "{asked}"
+            );
+        }
+        let escaped = q(
+            "desk_key",
+            json!({"app": "\u{202e}".repeat(60), "keys": "cmd+q"}),
+        );
+        assert!(escaped.ends_with("…?"), "{escaped}");
+        for (tool, mut args) in [
+            ("desk_click", json!({"x": 1, "y": 2, "modifiers": ["cmd"]})),
+            ("desk_drag", json!({"x": 1, "y": 2, "to_x": 3, "to_y": 4})),
+        ] {
+            args["window"] = "w".repeat(400).into();
+            let asked = q(tool, args);
+            assert!(
+                asked.chars().count() <= QUESTION_CHARS + "Allow shuttle to ?".len(),
+                "{asked}"
+            );
+            assert!(asked.contains("…"), "{asked}");
+            if tool == "desk_click" {
+                assert!(asked.ends_with(" with cmd?"), "{asked}");
+            }
+        }
+        let long = q(
+            "desk_type",
+            json!({"text": "x".repeat(PREVIEW_CHARS + 5), "window": "w".repeat(180)}),
+        );
+        assert!(long.ends_with(" more characters)?"), "{long}");
+        assert!(
+            long.contains(&format!("window \"{}…: ", "w".repeat(TARGET_CHARS - 8))),
+            "{long}"
+        );
+        for (text, window) in [
+            ("\"".repeat(300), None),
+            (
+                format!("{{\"a\": \"{}\"}}", "v\"".repeat(80)),
+                Some("Untitled Document 1 - gedit"),
+            ),
+        ] {
+            let asked = q("desk_type", json!({"text": text, "window": window}));
+            assert!(asked.ends_with(" more characters)?"), "{asked}");
+            assert!(
+                asked.chars().count() <= QUESTION_CHARS + "Allow shuttle to ?".len(),
+                "{asked}"
+            );
+        }
+        assert_eq!(
+            q("desk_type", json!({"text": "x".repeat(PREVIEW_CHARS + 5)})),
+            format!(
+                "Allow shuttle to type into the focused window: \"{}\" (+5 more characters)?",
+                "x".repeat(PREVIEW_CHARS)
+            )
+        );
+        assert_eq!(
+            q(
+                "desk_computer_act",
+                json!({"actions": [
+                    {"action": "hotkey", "keys": ["cmd", "q"]},
+                    {"action": "launch_app", "app": "Terminal"},
+                    {"action": "drag", "x": 1, "y": 2, "to_x": 3, "to_y": 4},
+                    {"action": "scroll", "direction": "down", "x": 5, "y": 6}
+                ]})
+            ),
+            "Allow shuttle to run 4 actions: hotkey cmd+q, launch_app \"Terminal\", drag at (1, 2) to (3, 4), scroll down at (5, 6)?"
+        );
     }
 
     #[tokio::test]
@@ -1092,7 +1221,7 @@ mod tests {
                 "Allow shuttle to click element \"4/5\"?",
                 "Allow shuttle to drag from (1, 2) to (30, 40)?",
                 "Allow shuttle to tap at (5, 6)?",
-                "Allow shuttle to swipe element [3]?",
+                "Allow shuttle to swipe element [3] to (1, 2)?",
                 "Allow shuttle to right_click at (7, 8)?",
                 "Allow shuttle to triple_click element [4]?",
                 "Allow shuttle to type \"a\" at (1, 2)?",

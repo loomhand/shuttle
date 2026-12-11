@@ -764,7 +764,6 @@ struct Shown {
     hung: bool,
 }
 
-/// One element's cached properties; a property it lacks stays empty.
 struct Raw {
     control_type: i32,
     name: String,

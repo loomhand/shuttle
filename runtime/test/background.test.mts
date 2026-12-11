@@ -206,6 +206,21 @@ test('a press the driver could not confirm and no later step reads back fails th
   assert.deepEqual(r.unverified, [{ step: 1, note: 'unverifiable: posted a click' }])
 })
 
+test('a step that fails after a typed line the window read back names no unconfirmed step before it', async (t) => {
+  let value = ''
+  const d = desktop([user(), notepad()], ({ tool, args }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad().title, states: ['showing'] }, { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'Text', states: [], value }] })
+    if (tool === 'desk_type') { value += String(args.text); return JSON.stringify({ ok: true, chars: String(args.text).length, unverified: 'unverifiable: posted' }) }
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { type: 'hello' }, { click: 'Nope' }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.escalate?.step, 2)
+  assert.doesNotMatch(String(r.escalate?.reason), /not confirmed/)
+  assert.equal(r.unverified, undefined)
+})
+
 test('a later step confirms an unconfirmed press only when it reads something the press could change', async (t) => {
   const nodes = [
     { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] },
@@ -237,6 +252,26 @@ test('a confirmed save that left a menu open passes and returns the menu note, w
     assert.equal(r.ok, true, JSON.stringify(r))
     assert.deepEqual(r.menu_open, [{ step: 1, note: open }])
     assert.equal(r.unverified, undefined)
+  }
+})
+
+test('a set whose select-all left a menu open passes and returns the menu note', async (t) => {
+  const open = 'The Edit menu this call opened may still be open: press escape on the window before other input.'
+  let role = ''; let value = ''
+  const field = () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role, name: 'Name', states: ['showing'], value })
+  const d = desktop([user(), notepad()], ({ tool, args }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), truncated: false, nodes: [root('window', 'Untitled - Notepad'), field()] })
+    if (tool === 'desk_read') return JSON.stringify(field())
+    if (tool === 'desk_key') return JSON.stringify({ ok: true, ...(/^(cmd|ctrl)\+a$/.test(String(args.keys)) ? { menu_open: open } : {}) })
+    if (tool === 'desk_type') { value = String(args.text); return JSON.stringify({ ok: true, chars: value.length }) }
+    return undefined
+  })
+  await daemon(t, d.reply)
+  for (const kind of process.platform === 'darwin' ? ['textbox', 'searchbox'] : ['searchbox']) {
+    role = kind; value = ''
+    const r = await main({ steps: [{ app: 'Notepad' }, { set: 'Name', value: 'Alice' }] })
+    assert.equal(r.ok, true, `${kind} ${JSON.stringify(r)}`)
+    assert.deepEqual(r.menu_open, [{ step: 1, note: open }], kind)
   }
 })
 
@@ -442,6 +477,21 @@ test('a macOS background plan with no app step after another app\'s plan left it
   const fresh = await main({ steps: [{ click: 'OK' }] })
   assert.match(String(fresh.escalate?.reason), /^background gui_plan has no target window/, JSON.stringify(fresh))
   assert.ok(!d.calls.some((c) => ['desk_press', 'desk_click', 'desk_key', 'desk_type'].includes(c.tool)), JSON.stringify(d.calls.map((c) => c.tool)))
+})
+
+test('a background call that continues a chain takes no window when two windows of its process have the title the chain left', async (t) => {
+  const twin: W = { ...notepad(), id: '7' }
+  const ws = [user(), notepad()]
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [root('window', 'Untitled - Notepad'), ...(args.id === twin.id ? [{ ref: 1, id: '7/1', parent: 0, depth: 1, role: 'button', name: 'Bold', states: ['showing'] }] : [])], truncated: false })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  assert.equal((await main({ steps: [{ app: 'Notepad' }] })).ok, true)
+  ws.splice(1, 0, twin)
+  const r = await main({ steps: [{ verify: 'Bold' }] })
+  assert.match(String(r.escalate?.reason), /^background gui_plan has no target window/, JSON.stringify(r))
+  assert.ok(!d.calls.some((c) => c.tool === 'desk_snapshot' && c.args.id === twin.id), JSON.stringify(d.calls))
 })
 
 test('a macOS background call that continues the chain of an app step that failed at its first step sends nothing to an untitled dialog of the app', { skip: process.platform !== 'darwin' }, async (t) => {
@@ -1001,6 +1051,21 @@ test('a background wait takes the one window whose title is exactly the text ove
   const r = await main({ steps: [{ wait: 'Viewer', timeout_ms: 400 }, { type: 'x' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(sent(d.calls, 'desk_type'), [{ text: 'x', window: 'Viewer', pid: 7 }])
+})
+
+test('a background wait with a plan window holds out for a window of its own app before it takes another app\'s window of that title', async (t) => {
+  const browser = { id: '9', title: 'How to Save As PDF - Browser', role: 'window', pid: 11, active: false }
+  const dialog = { id: '5', title: 'Save As', role: 'window', pid: 4, active: false }
+  let keyed = 0
+  const d = desktop([user(), notepad(), browser], ({ tool }) => {
+    if (tool === 'desk_key') keyed = Date.now()
+    if (tool === 'desk_windows') return JSON.stringify([user(), notepad(), browser, ...(keyed && Date.now() - keyed > 80 ? [dialog] : [])])
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { key: 'ctrl+shift+s' }, { wait: 'Save As' }, { type: 'a.txt' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(sent(d.calls, 'desk_type'), [{ text: 'a.txt', window: 'Save As', pid: 4 }])
 })
 
 test('a plan stopped for a step sent but not confirmed or for a theft counts as done every step that ran, and its chain record ends before the step to check', async (t) => {

@@ -140,10 +140,13 @@ fn call_desk(rest: &[String]) -> ExitCode {
     let Some((verb, rest)) = rest.split_first() else {
         return usage();
     };
+    let Some(tool) = desk_tool(verb) else {
+        return usage();
+    };
     let call = match cli_args(rest) {
         Ok(args) => Call {
             agent_id: "desk".to_owned(),
-            tool: format!("desk_{verb}"),
+            tool,
             args,
         },
         Err(e) => {
@@ -152,6 +155,11 @@ fn call_desk(rest: &[String]) -> ExitCode {
         }
     };
     send(&call, format_args!("desk {verb}"))
+}
+
+fn desk_tool(verb: &str) -> Option<String> {
+    let tool = format!("desk_{verb}");
+    (DESK_VERBS.contains(&verb) || COMPUTER_VERBS.contains(&tool.as_str())).then_some(tool)
 }
 
 /// One JSON object, or `key=value` pairs whose values parse as JSON when they can, except `id`, `window` and `session`, which stay strings.
@@ -340,6 +348,7 @@ async fn serve(
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| format!("locate this program: {e}"))?;
+    let stopping = shutdown();
     let listener = match &group {
         Some(group) => server::bind_for(endpoint, group).await?,
         None => server::bind(endpoint).await?,
@@ -411,7 +420,6 @@ async fn serve(
     );
     let recorder = Arc::clone(&daemon);
     tokio::spawn(async move { recorder.recordings().await });
-    let stopping = shutdown();
     #[cfg(any(target_os = "macos", windows))]
     ready(daemon.clone(), safety, hotkey.filter(|_| local), mode);
     let ending = Arc::clone(&daemon);
@@ -504,6 +512,18 @@ fn fail(e: impl Display) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desk_verb_names_a_desk_tool_and_anything_else_is_refused() {
+        assert_eq!(desk_tool("type").as_deref(), Some("desk_type"));
+        assert_eq!(
+            desk_tool("computer_act").as_deref(),
+            Some("desk_computer_act")
+        );
+        for verb in ["type text=hunter2", "computer", "status", ""] {
+            assert_eq!(desk_tool(verb), None, "{verb:?}");
+        }
+    }
 
     #[cfg(unix)]
     #[tokio::test]
