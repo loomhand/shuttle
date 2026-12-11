@@ -197,10 +197,10 @@ tokio::task_local! {
     static EFFECT: RefCell<Option<Value>>;
     static SCALE: Cell<Option<f64>>;
     pub(crate) static HUMAN: bool;
-    pub(crate) static HAND_TURN: RefCell<Weak<tokio::sync::OwnedMutexGuard<()>>>;
+    pub(crate) static HAND_TURN: RefCell<Weak<tokio::sync::OwnedMutexGuard<u64>>>;
 }
 
-pub(crate) type Turn = Arc<tokio::sync::OwnedMutexGuard<()>>;
+pub(crate) type Turn = Arc<tokio::sync::OwnedMutexGuard<u64>>;
 /// Types a line on the core keyboard, at a person's pace when asked; false leaves the line to the driver.
 pub(crate) type Typer = fn(&str, bool, &AtomicBool) -> Result<bool, String>;
 /// Sends a gesture at a person's pace; false when it pressed nothing and leaves the press to the driver.
@@ -228,8 +228,7 @@ pub struct Desk<B, D> {
     access: Worker<B>,
     driver: D,
     os: Os,
-    acting: Arc<tokio::sync::Mutex<()>>,
-    taken: Arc<std::sync::atomic::AtomicU64>,
+    acting: Arc<tokio::sync::Mutex<u64>>,
     turn_wait: Duration,
     read: std::sync::Mutex<Option<Read>>,
     session: tokio::sync::Mutex<()>,
@@ -256,8 +255,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             access: Worker::new(open),
             driver,
             os,
-            acting: Arc::new(tokio::sync::Mutex::new(())),
-            taken: Arc::default(),
+            acting: Arc::new(tokio::sync::Mutex::new(0)),
             turn_wait: TURN_WAIT,
             read: std::sync::Mutex::new(None),
             session: tokio::sync::Mutex::new(()),
@@ -296,12 +294,8 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         self
     }
 
-    pub fn turn(&self) -> Arc<tokio::sync::Mutex<()>> {
+    pub fn turn(&self) -> Arc<tokio::sync::Mutex<u64>> {
         Arc::clone(&self.acting)
-    }
-
-    pub fn taken(&self) -> Arc<std::sync::atomic::AtomicU64> {
-        Arc::clone(&self.taken)
     }
 
     /// Whether a background action refused before any input runs once more in the foreground.
@@ -341,11 +335,10 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         }
         let turn = if ACTIONS.contains(&tool) {
             self.check_mode(&args)?;
-            let turn = tokio::time::timeout(self.turn_wait, self.acting.clone().lock_owned())
+            let mut turn = tokio::time::timeout(self.turn_wait, self.acting.clone().lock_owned())
                 .await
                 .map_err(|_| BUSY.to_owned())?;
-            self.taken
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            *turn += 1;
             if tool != "desk_type" {
                 *lock(&self.clicked) = None;
             }
@@ -12322,7 +12315,7 @@ pub(crate) mod tests {
     }
 
     struct HeldWhileClicking(
-        Arc<OnceLock<Arc<tokio::sync::Mutex<()>>>>,
+        Arc<OnceLock<Arc<tokio::sync::Mutex<u64>>>>,
         Arc<Mutex<Vec<bool>>>,
     );
 

@@ -137,8 +137,7 @@ pub struct Computer {
     typer: Typer,
     hand: Hand,
     last: Mutex<HashMap<String, Snapshot>>,
-    input: Arc<Mutex<()>>,
-    taken: Arc<AtomicU64>,
+    input: Arc<Mutex<u64>>,
     /// The MIT-SHM grabber, opened on first use and again after a failure.
     grabber: std::sync::Mutex<Option<Grabber>>,
     /// Titles of the windows an action opened, to name them when they close.
@@ -165,8 +164,7 @@ impl Computer {
             typer: crate::desk::TYPER,
             hand: crate::desk::HAND,
             last: Mutex::new(HashMap::new()),
-            input: Arc::new(Mutex::new(())),
-            taken: Arc::default(),
+            input: Arc::new(Mutex::new(0)),
             grabber: std::sync::Mutex::new(None),
             titles: std::sync::Mutex::new(HashMap::new()),
             scales: std::sync::Mutex::new(HashMap::new()),
@@ -180,13 +178,8 @@ impl Computer {
         }
     }
 
-    pub fn turn(mut self, turn: Arc<Mutex<()>>) -> Self {
+    pub fn turn(mut self, turn: Arc<Mutex<u64>>) -> Self {
         self.input = turn;
-        self
-    }
-
-    pub fn taken(mut self, taken: Arc<AtomicU64>) -> Self {
-        self.taken = taken;
         self
     }
 
@@ -443,7 +436,7 @@ impl Computer {
         if enter && let Some(line) = line {
             req["text"] = line.into();
         }
-        let before = self.before_input(Some(&a)).await;
+        let before = self.before_input(Some(&a), **input).await;
         let once = self.once(&req);
         let target = once.as_ref().map_or(session, Owned::name);
         let typed = enter.then(|| req.clone());
@@ -779,7 +772,7 @@ impl Computer {
                 });
             }
         }
-        let before = self.before_input(Some(a)).await;
+        let before = self.before_input(Some(a), **input).await;
         let mut failure = None;
         if a.element.is_some() || (a.x.is_some() && a.y.is_some()) {
             let focus = ActArgs {
@@ -869,7 +862,7 @@ impl Computer {
         let input = tokio::time::timeout(TURN_WAIT, self.input.lock())
             .await
             .map_err(|_| BUSY.to_owned())?;
-        let before = self.before_input(None).await;
+        let before = self.before_input(None, *input).await;
         let launched = match self.app_windows(session, app).await?.first() {
             Some(w) => {
                 let req = json!({"pid": w.pid, "window_id": w.window_id});
@@ -934,7 +927,7 @@ impl Computer {
     }
 
     /// The screen before an input action: MIT-SHM block hashes, else a thumbnail from a probe session that leaves the action session's capture context alone.
-    async fn before_input(&self, a: Option<&ActArgs>) -> Option<Before> {
+    async fn before_input(&self, a: Option<&ActArgs>, taken: u64) -> Option<Before> {
         let commit = a.is_some_and(commits);
         if let Some((pixels, blocks, windows, active, page, wait)) = self.shm(|g| {
             let active = g.active();
@@ -953,7 +946,7 @@ impl Computer {
             };
             Ok((pixels, blocks, g.mapped()?, active, page, wait))
         }) {
-            let (volatile, paused) = self.volatile().begin(&blocks);
+            let (volatile, paused) = self.volatile().begin(&blocks, taken);
             return Some(Before {
                 probe: None,
                 paused: Some(paused),
@@ -1155,7 +1148,7 @@ impl Computer {
 
     fn volatile(&self) -> &Volatile {
         self.volatile
-            .get_or_init(|| Volatile::start(Arc::clone(&self.input), Arc::clone(&self.taken)))
+            .get_or_init(|| Volatile::start(Arc::clone(&self.input)))
     }
 
     /// The windows that opened, closed or moved between `before` and `after`, and a new front window.

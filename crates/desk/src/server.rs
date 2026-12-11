@@ -410,7 +410,6 @@ pub fn native(
         computer: Arc::new(
             Computer::new(Arc::clone(&driver), HOST)
                 .turn(desk.turn())
-                .taken(desk.taken())
                 .background(background),
         ),
         desk,
