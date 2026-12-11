@@ -36,6 +36,7 @@ const HUNG_SKIP: Duration = Duration::from_secs(10);
 const SELECT_SETTLE: Duration = Duration::from_millis(300);
 const SELECT_POLL: Duration = Duration::from_millis(25);
 const AX_SUCCESS: i32 = 0;
+const AX_INVALID_ELEMENT: i32 = -25202;
 const AX_CANNOT_COMPLETE: i32 = -25204;
 const AX_NO_VALUE: i32 = -25212;
 
@@ -1262,17 +1263,24 @@ fn checked_hit(el: &CFType, x: i32, y: i32, scale: f64) -> Result<Option<CFType>
 }
 
 fn attr(el: &CFType, name: &'static str) -> Option<CFType> {
+    copied(el, name).ok()
+}
+
+fn copied(el: &CFType, name: &'static str) -> Result<CFType, i32> {
     let name = CFString::from_static_string(name);
     let mut out: CFTypeRef = std::ptr::null();
     // SAFETY: `el` is a live AXUIElement, `name` a live CFString and `out` a valid out pointer.
     let err = unsafe {
         AXUIElementCopyAttributeValue(el.as_CFTypeRef(), name.as_concrete_TypeRef(), &mut out)
     };
-    if err != AX_SUCCESS || out.is_null() {
-        return None;
+    if err != AX_SUCCESS {
+        return Err(err);
+    }
+    if out.is_null() {
+        return Err(AX_NO_VALUE);
     }
     // SAFETY: a successful copy returns the value at +1, wrapped once under the create rule.
-    Some(unsafe { CFType::wrap_under_create_rule(out) })
+    Ok(unsafe { CFType::wrap_under_create_rule(out) })
 }
 
 fn perform(el: &CFType, action: &'static str) -> bool {
@@ -1284,7 +1292,7 @@ fn pressed(el: &CFType) -> bool {
     let top = attr(el, "AXTopLevelUIElement");
     let asked = Instant::now();
     taken(perform_code(el, "AXPress"), asked.elapsed(), || {
-        top.is_some_and(|w| closed(&w))
+        top.is_some_and(|w| closed(|| copied(&w, "AXRole").err()))
     })
 }
 
@@ -1296,10 +1304,10 @@ fn taken(code: i32, waited: Duration, closed: impl FnOnce() -> bool) -> bool {
     }
 }
 
-fn closed(window: &CFType) -> bool {
+fn closed(mut read: impl FnMut() -> Option<i32>) -> bool {
     let until = Instant::now() + SELECT_SETTLE;
     loop {
-        if attr(window, "AXRole").is_none() {
+        if read() == Some(AX_INVALID_ELEMENT) {
             return true;
         }
         if Instant::now() >= until {
@@ -1740,7 +1748,10 @@ mod tests {
         assert!(!taken(AX_CANNOT_COMPLETE, Duration::from_millis(5), || {
             false
         }));
-        assert!(!taken(-25202, MESSAGING_TIMEOUT, || true));
+        assert!(!taken(AX_INVALID_ELEMENT, MESSAGING_TIMEOUT, || true));
+        assert!(closed(|| Some(AX_INVALID_ELEMENT)));
+        assert!(!closed(|| Some(AX_CANNOT_COMPLETE)));
+        assert!(!closed(|| None));
     }
 
     #[test]
