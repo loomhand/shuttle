@@ -3049,8 +3049,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 let pid = w["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
                 (
                     bounds(&w),
-                    frame_of(&frames, pid).is_some_and(|f| self.allow.admits_frame(f))
-                        || self.allow.is_open(),
+                    frame_of(&frames, pid).is_some_and(|f| self.allow.admits_frame(f)),
                     w["window_id"]
                         .as_u64()
                         .and_then(|id| u32::try_from(id).ok()),
