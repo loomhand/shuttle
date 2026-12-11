@@ -1727,6 +1727,33 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn at_answers_for_the_point_a_floating_window_leaves_open_and_not_for_the_one_it_covers()
+    {
+        let fake = Fake::new();
+        fake.dump("dump.xml", "7");
+        let row = log(&fake, "dump.xml").replace("[100,200][300,300]", "[0,650][720,750]");
+        fake.put("dump.xml", &row);
+        let app = r#"{"id":7,"type":1,"layer":0,"title":"Settings","package":"com.android.settings","active":true,"focused":true,"bounds":[0,0,720,1280]}"#;
+        let at = |x: i32| desk(&fake, "desk_at", serde_json::json!({"x": x, "y": 700}));
+        for (cover, hidden, open) in [
+            ("[0,600,360,800]", 100, 600),
+            ("[200,600,600,800]", 300, 650),
+        ] {
+            fake.put(
+                "windows.json",
+                &format!(
+                    r#"[{{"id":8,"type":2,"layer":3,"title":"","package":"com.android.inputmethod.latin","active":false,"focused":false,"bounds":{cover}}},{BAR},{app}]"#
+                ),
+            );
+            let under = at(hidden).await.unwrap();
+            assert_eq!(under["found"], Value::Null, "{cover} {under}");
+            let shown = at(open).await.unwrap();
+            assert_eq!(shown["found"]["name"], "OK", "{cover} {shown}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn an_element_that_shows_itself_is_tapped_without_a_swipe() {
         let fake = Fake::new();
         fake.windows("");

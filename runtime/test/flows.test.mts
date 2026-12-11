@@ -36,6 +36,29 @@ test('a saved flow templates the text an expect step checks', async (t) => {
   assert.equal(flow('notepad').steps[2]?.expect, 'the title shows {{text}} and the page shows {{text}}')
 })
 
+test('a saved flow templates each whole path an expect step checks before any file name', async (t) => {
+  const base = answer(() => [notepad])
+  await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))
+  const saved = await main({ steps: [{ app: 'Notepad' }, { type: '/work/incoming/report.pdf' }, { type: '/tmp/report.pdf' }, { expect: 'the save panel shows /tmp/report.pdf' }] })
+  assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
+  assert.equal(flow('notepad').steps[3]?.expect, 'the save panel shows {{text_2}}')
+})
+
+test('a saved flow templates a typed path\'s file name over a shorter typed text inside it', async (t) => {
+  await daemon(t, answer(() => [{ ...notepad, title: 'memo.txt - Notepad' }]))
+  const named = await main({ steps: [{ app: 'Notepad' }, { type: 'memo' }, { type: '/x/memo.txt' }, { wait: 'memo.txt - Notepad', timeout_ms: 300 }] })
+  assert.equal(named.saved, 'notepad', JSON.stringify(named))
+  assert.equal(flow('notepad').steps[3]?.wait, '{{text_2:base}} - Notepad')
+})
+
+test('a saved flow keeps a bare file name in a field that holds its whole path', async (t) => {
+  const base = answer(() => [notepad])
+  await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))
+  const copied = await main({ steps: [{ app: 'Notepad' }, { type: '/a/report.pdf' }, { expect: 'copied /a/report.pdf to report.pdf' }] })
+  assert.equal(copied.saved, 'notepad', JSON.stringify(copied))
+  assert.equal(flow('notepad').steps[2]?.expect, 'copied {{text}} to report.pdf')
+})
+
 test('a saved flow templates the text a verify step reads', async (t) => {
   await daemon(t, ({ tool }: { tool: string }) => tool === 'desk_snapshot'
     ? JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'agent_usage test', states: ['showing'], bounds: [10, 10, 100, 20] }] })
