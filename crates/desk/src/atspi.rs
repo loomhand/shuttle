@@ -965,7 +965,12 @@ impl Atspi {
         B: serde::Serialize + DynamicType,
     {
         if self.skips(&obj.bus).await {
-            return Err(not_responding(&obj.bus));
+            let skipped = not_responding(&obj.bus);
+            return Err(if WRITES.contains(&method) {
+                format!("{skipped}, so the {method} was not sent")
+            } else {
+                skipped
+            });
         }
         let conn = self.connection().await?;
         let call = conn.call_method(
@@ -1874,6 +1879,18 @@ mod tests {
             assert!(timed_out(":1.0", write).contains("may still take effect"));
         }
         assert_eq!(timed_out(":1.0", "GetText"), not_responding(":1.0"));
+    }
+
+    #[tokio::test]
+    async fn a_write_to_an_app_marked_hung_says_it_was_not_sent_and_a_read_says_nothing_of_it() {
+        mark_hung(":9.96");
+        let obj = Obj::at(":9.96", ROOT);
+        let atspi = Atspi::default();
+        assert_eq!(
+            atspi.do_action(&obj).await,
+            Err("AT-SPI peer :9.96 is not responding, so the DoAction was not sent".to_owned())
+        );
+        assert_eq!(atspi.name(&obj).await, Err(not_responding(":9.96")));
     }
 
     #[test]
