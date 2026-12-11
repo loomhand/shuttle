@@ -206,6 +206,21 @@ test('a press the driver could not confirm and no later step reads back fails th
   assert.deepEqual(r.unverified, [{ step: 1, note: 'unverifiable: posted a click' }])
 })
 
+test('a step that fails after a typed line the window read back names no unconfirmed step before it', async (t) => {
+  let value = ''
+  const d = desktop([user(), notepad()], ({ tool, args }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad().title, states: ['showing'] }, { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'Text', states: [], value }] })
+    if (tool === 'desk_type') { value += String(args.text); return JSON.stringify({ ok: true, chars: String(args.text).length, unverified: 'unverifiable: posted' }) }
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { type: 'hello' }, { click: 'Nope' }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.escalate?.step, 2)
+  assert.doesNotMatch(String(r.escalate?.reason), /not confirmed/)
+  assert.equal(r.unverified, undefined)
+})
+
 test('a later step confirms an unconfirmed press only when it reads something the press could change', async (t) => {
   const nodes = [
     { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] },
