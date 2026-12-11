@@ -3691,17 +3691,10 @@ fn weakest(seen: &mut Option<Value>, out: &Value) {
     let v = seen.get_or_insert_with(|| json!({}));
     v["effect"] = effect.into();
     let escalation = &c["escalation"];
-    match v.as_object_mut() {
-        Some(v) if escalation.is_object() => {
-            v.insert(
-                "escalation".into(),
-                json!({"reason": escalation["reason"], "target": escalation["target"]}),
-            );
-        }
-        Some(v) => {
-            v.remove("escalation");
-        }
-        None => {}
+    if escalation.is_object() {
+        v["escalation"] = json!({"reason": escalation["reason"], "target": escalation["target"]});
+    } else if let Some(v) = v.as_object_mut() {
+        v.remove("escalation");
     }
 }
 
@@ -7269,7 +7262,11 @@ pub(crate) mod tests {
             "{out}"
         );
         assert!(out.get("unverified").is_none(), "{out}");
-        let front = Desk::new(|| Ok(Apps), MenuLeftOpen(Behind(Arc::clone(&calls))), Os::Mac);
+        let front = Desk::new(
+            || Ok(Apps),
+            MenuLeftOpen(Behind(Arc::clone(&calls))),
+            Os::Mac,
+        );
         let out: Value = serde_json::from_str(
             &front
                 .run("desk_key", json!({"keys": "cmd+s"}))
@@ -7279,6 +7276,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(out["menu_open"].is_string(), "{out}");
+        assert!(out.get("unverified").is_none(), "{out}");
     }
 
     #[tokio::test]

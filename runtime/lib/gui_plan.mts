@@ -1155,11 +1155,11 @@ async function act(n: Node) {
 }
 
 // a menu entry with a shortcut takes the shortcut, since an AT-SPI action can open a modal dialog that deadlocks the app on the first key
-async function choose(nodes: Node[], n: Node, rec: { via?: string; menu_open?: string }, open = false, w: Win | null = null) {
+async function choose(nodes: Node[], n: Node, rec: { via?: string }, open = false, w: Win | null = null) {
   const mods = n.shortcut.split('+').slice(0, -1)
   if (OS !== 'darwin' && n.shortcut && (mods.some((x) => x !== 'shift') || /^f\d+$/.test(n.shortcut)) && await timed('act', async () => {
     if (open) for (const _ of menus(nodes, n.parent)) await desk.key('Escape', at(w))
-    try { const k = await desk.key(n.shortcut, at(w)); rec.menu_open ??= k.menu_open; if (BG && k.unverified) unheard ??= k.unverified; noop ||= nooped(k); rec.via = 'shortcut'; return true } catch (e: unknown) { if (e instanceof Error && (MAY_HAVE_RUN.some((x) => e.message.includes(x)) || e.message.startsWith('declined by the user'))) throw e; return false }
+    try { const k = await desk.key(n.shortcut, at(w)); if (BG && k.unverified) unheard ??= k.unverified; noop ||= nooped(k); rec.via = 'shortcut'; return true } catch (e: unknown) { if (e instanceof Error && (MAY_HAVE_RUN.some((x) => e.message.includes(x)) || e.message.startsWith('declined by the user'))) throw e; return false }
   })) return
   rec.via = await act(n)
 }
