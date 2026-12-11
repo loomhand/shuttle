@@ -344,6 +344,43 @@ test('an app step with a title takes the titled window of its own app, the exact
   assert.deepEqual(focused, [['Untitled 2', 8]])
 })
 
+test('on macOS an app step with a title never takes a window of another app it names, and launches its own app', { skip: process.platform !== 'darwin' }, async (t) => {
+  const pages = { id: '1', title: 'Untitled', role: 'window', pid: 7, active: true, app: 'Pages' }
+  const ws = [pages]
+  const focused: unknown[] = []; const launched: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(ws)
+    if (tool === 'desk_launch') {
+      launched.push(args.app)
+      ws.push({ id: '2', title: 'Untitled', role: 'window', pid: 8, active: false, app: 'TextEdit' })
+      return JSON.stringify({ ok: true, launched: 'TextEdit' })
+    }
+    if (tool === 'desk_focus') { focused.push([args.window, args.pid]); for (const w of ws) w.active = w.title === args.window && w.pid === args.pid; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [], truncated: false })
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ app: 'TextEdit', title: 'Untitled' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(launched, ['TextEdit'])
+  assert.deepEqual(focused, [['Untitled', 8]])
+})
+
+test('off macOS an app step with a title takes the titled window whose app is named by its executable, with no launch', { skip: process.platform === 'darwin' }, async (t) => {
+  const ws = [{ id: '1', title: 'sales.ods - LibreOffice Calc', role: 'window', pid: 7, active: false, app: 'soffice.bin' }]
+  const focused: unknown[] = []; const launched: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(ws)
+    if (tool === 'desk_launch') { launched.push(args.app); return JSON.stringify({ ok: true, launched: String(args.app) }) }
+    if (tool === 'desk_focus') { focused.push([args.window, args.pid]); for (const w of ws) w.active = w.title === args.window && w.pid === args.pid; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [], truncated: false })
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ app: 'LibreOffice Calc', title: 'sales.ods' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(launched, [])
+  assert.deepEqual(focused, [['sales.ods - LibreOffice Calc', 7]])
+})
+
 test('an app step whose launch shows no window says that the launch went out, so a retry waits instead of launching again', async (t) => {
   const other = { id: '1', title: 'Calculator', role: 'window', pid: 7, active: true, app: 'Calculator' }
   const calls: string[] = []
