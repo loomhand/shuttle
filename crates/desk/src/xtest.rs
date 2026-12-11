@@ -72,59 +72,14 @@ pub fn type_mapped(text: &str, human: bool, stop: &AtomicBool) -> Result<bool, S
     let Some(keys) = keys else {
         return Ok(false);
     };
-    let mut pace = human.then(Rng::seeded);
-    let mut sent: Vec<VoidCookie<'_, RustConnection>> = Vec::new();
-    let mut held: Vec<u8> = Vec::new();
-    let typed = (|| {
-        for (code, shifted) in keys {
-            let events: &[(u8, u8)] = if shifted {
-                &[
-                    (KEY_PRESS_EVENT, shift),
-                    (KEY_PRESS_EVENT, code),
-                    (KEY_RELEASE_EVENT, code),
-                    (KEY_RELEASE_EVENT, shift),
-                ]
-            } else {
-                &[(KEY_PRESS_EVENT, code), (KEY_RELEASE_EVENT, code)]
-            };
-            for (i, &(kind, key)) in events.iter().enumerate() {
-                if stop.load(Ordering::Relaxed) {
-                    return Err(STOPPED.to_owned());
-                }
-                sent.push(
-                    conn.xtest_fake_input(kind, key, x11rb::CURRENT_TIME, root, 0, 0, 0)
-                        .map_err(|e| format!("XTest: {e}"))?,
-                );
-                if kind == KEY_PRESS_EVENT {
-                    held.push(key);
-                } else {
-                    held.retain(|k| *k != key);
-                }
-                let wait = if i + 1 == events.len() {
-                    Some(GAP_MS)
-                } else if kind != KEY_PRESS_EVENT {
-                    None
-                } else if key == code {
-                    Some(HOLD_MS)
-                } else {
-                    Some(MODIFIER_MS)
-                };
-                if let (Some(rng), Some(wait)) = (pace.as_mut(), wait) {
-                    conn.flush().map_err(|e| format!("XTest: {e}"))?;
-                    thread::sleep(rng.ms(wait));
-                }
-            }
-        }
-        Ok(())
-    })();
-    for &key in held.iter().rev() {
-        let _ = conn.xtest_fake_input(KEY_RELEASE_EVENT, key, x11rb::CURRENT_TIME, root, 0, 0, 0);
-    }
-    conn.sync().map_err(|e| format!("XTest: {e}"))?;
-    typed?;
-    for cookie in sent {
-        cookie.check().map_err(|e| format!("XTest: {e}"))?;
-    }
+    send_plan(
+        &conn,
+        root,
+        &type_plan(&keys, shift, human),
+        None,
+        &mut Rng::seeded(),
+        stop,
+    )?;
     Ok(true)
 }
 
@@ -195,6 +150,24 @@ fn key_plan(codes: &[u8]) -> Vec<Step> {
             (i + 1 < codes.len()).then_some(RELEASE_MS),
         )
     }));
+    plan
+}
+
+fn type_plan(keys: &[(u8, bool)], shift: u8, human: bool) -> Vec<Step> {
+    let mut plan = Vec::new();
+    for &(code, shifted) in keys {
+        if shifted {
+            plan.push((KEY_PRESS_EVENT, shift, Some(MODIFIER_MS)));
+        }
+        plan.push((KEY_PRESS_EVENT, code, Some(HOLD_MS)));
+        plan.push((KEY_RELEASE_EVENT, code, (!shifted).then_some(GAP_MS)));
+        if shifted {
+            plan.push((KEY_RELEASE_EVENT, shift, Some(GAP_MS)));
+        }
+    }
+    if !human {
+        plan.iter_mut().for_each(|step| step.2 = None);
+    }
     plan
 }
 
@@ -311,8 +284,8 @@ fn send_plan(
                 BUTTON_PRESS_EVENT => held.push((BUTTON_RELEASE_EVENT, detail)),
                 _ => held.retain(|h| *h != (kind, detail)),
             }
-            conn.flush().map_err(|e| format!("XTest: {e}"))?;
             if let Some(pause) = pause {
+                conn.flush().map_err(|e| format!("XTest: {e}"))?;
                 thread::sleep(rng.ms(pause));
             }
         }
@@ -657,6 +630,22 @@ mod tests {
                 (KEY_RELEASE_EVENT, 37, None)
             ]
         );
+    }
+
+    #[test]
+    fn a_shifted_character_is_typed_inside_shift_and_only_human_typing_pauses() {
+        let human = [
+            (KEY_PRESS_EVENT, 38, Some(HOLD_MS)),
+            (KEY_RELEASE_EVENT, 38, Some(GAP_MS)),
+            (KEY_PRESS_EVENT, 50, Some(MODIFIER_MS)),
+            (KEY_PRESS_EVENT, 38, Some(HOLD_MS)),
+            (KEY_RELEASE_EVENT, 38, None),
+            (KEY_RELEASE_EVENT, 50, Some(GAP_MS)),
+        ];
+        assert_eq!(type_plan(&[(38, false), (38, true)], 50, true), human);
+        let fast: Vec<Step> = human.iter().map(|&(k, c, _)| (k, c, None)).collect();
+        assert_eq!(type_plan(&[(38, false), (38, true)], 50, false), fast);
+        assert_eq!(type_plan(&[], 50, true), []);
     }
 
     #[test]
