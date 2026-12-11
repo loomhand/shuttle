@@ -57,6 +57,13 @@ test('a saved flow keeps a typed :base placeholder as it is and makes no param o
   assert.deepEqual(flow('notepad').params, { file: 'C:\\x\\a.txt' })
 })
 
+test('a saved flow templates a title with the longest typed value it holds before a shorter one inside it', async (t) => {
+  await daemon(t, answer(() => [{ ...notepad, title: 'memo.txt - Notepad' }]))
+  const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'memo' }, { type: 'memo.txt' }, { wait: 'memo.txt - Notepad', timeout_ms: 300 }] })
+  assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
+  assert.equal(flow('notepad').steps[3]?.wait, '{{text_2}} - Notepad')
+})
+
 test('save renames the last flow without git and keeps the params it is given', async (t) => {
   const path = process.env.PATH
   process.env.PATH = ''
