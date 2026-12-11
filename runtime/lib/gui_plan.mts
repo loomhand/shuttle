@@ -766,7 +766,7 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
     if (BG) {
       const t = target
       const hits = ws.filter((x) => awaited(x.title, want, saw)); const own = hits.filter((x) => x.pid === t?.pid)
-      const pool = own.length ? own : hits; const exact = pool.filter((x) => norm(x.title) === norm(want))
+      const pool = own.length || (t && Date.now() - t0 <= 150) ? own : hits; const exact = pool.filter((x) => norm(x.title) === norm(want))
       const [bg, other] = exact.length ? exact : pool; many = exact.length || pool.length
       if (bg && !other) { follow(bg, ws); return found(bg, t0) }
     } else if ((!w || known.has(w.title)) && Date.now() - t0 > 150) {

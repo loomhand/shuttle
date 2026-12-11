@@ -1003,6 +1003,21 @@ test('a background wait takes the one window whose title is exactly the text ove
   assert.deepEqual(sent(d.calls, 'desk_type'), [{ text: 'x', window: 'Viewer', pid: 7 }])
 })
 
+test('a background wait with a plan window holds out for a window of its own app before it takes another app\'s window of that title', async (t) => {
+  const browser = { id: '9', title: 'How to Save As PDF - Browser', role: 'window', pid: 11, active: false }
+  const dialog = { id: '5', title: 'Save As', role: 'window', pid: 4, active: false }
+  let keyed = 0
+  const d = desktop([user(), notepad(), browser], ({ tool }) => {
+    if (tool === 'desk_key') keyed = Date.now()
+    if (tool === 'desk_windows') return JSON.stringify([user(), notepad(), browser, ...(keyed && Date.now() - keyed > 80 ? [dialog] : [])])
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { key: 'ctrl+shift+s' }, { wait: 'Save As' }, { type: 'a.txt' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(sent(d.calls, 'desk_type'), [{ text: 'a.txt', window: 'Save As', pid: 4 }])
+})
+
 test('a plan stopped for a step sent but not confirmed or for a theft counts as done every step that ran, and its chain record ends before the step to check', async (t) => {
   for (const [steps, done] of [
     [[{ app: 'Notepad' }, { key: 'ctrl+a' }, { type: 'hello' }], 3],
