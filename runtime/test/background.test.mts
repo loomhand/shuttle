@@ -255,6 +255,26 @@ test('a confirmed save that left a menu open passes and returns the menu note, w
   }
 })
 
+test('a set whose select-all left a menu open passes and returns the menu note', async (t) => {
+  const open = 'The Edit menu this call opened may still be open: press escape on the window before other input.'
+  let role = ''; let value = ''
+  const field = () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role, name: 'Name', states: ['showing'], value })
+  const d = desktop([user(), notepad()], ({ tool, args }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), truncated: false, nodes: [root('window', 'Untitled - Notepad'), field()] })
+    if (tool === 'desk_read') return JSON.stringify(field())
+    if (tool === 'desk_key') return JSON.stringify({ ok: true, ...(/^(cmd|ctrl)\+a$/.test(String(args.keys)) ? { menu_open: open } : {}) })
+    if (tool === 'desk_type') { value = String(args.text); return JSON.stringify({ ok: true, chars: value.length }) }
+    return undefined
+  })
+  await daemon(t, d.reply)
+  for (const kind of process.platform === 'darwin' ? ['textbox', 'searchbox'] : ['searchbox']) {
+    role = kind; value = ''
+    const r = await main({ steps: [{ app: 'Notepad' }, { set: 'Name', value: 'Alice' }] })
+    assert.equal(r.ok, true, `${kind} ${JSON.stringify(r)}`)
+    assert.deepEqual(r.menu_open, [{ step: 1, note: open }], kind)
+  }
+})
+
 test('typing the driver could not confirm passes only when a field holds the text more often than before it', async (t) => {
   for (const [after, ok] of [['hi there', false], ['hihi there', true]] as const) {
     let typed = false

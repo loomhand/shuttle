@@ -604,7 +604,7 @@ function modalBlocks(m: Win) { return `modal dialog "${m.title}" is open but ${m
 function blocked(o: string) { return /AT-SPI peer \S+ is not responding|no accessibility answer within/.test(o) }
 async function unblocked(e: unknown, w: Win) { if (blocked(String(e))) throw new Surprise(unanswered(w.title), await seen()) }
 function isChooser(o: string) { return isDialog(o) && CHOOSER.test(o) }
-async function selectLine(w: Win | null) { if (OS === 'darwin') await desk.key(SELECT_ALL, at(w)); else { await desk.key('home', at(w)); await desk.key('shift+end', at(w)) } }
+async function selectLine(w: Win | null, rec: Rec) { if (OS === 'darwin') rec.menu_open ??= (await desk.key(SELECT_ALL, at(w))).menu_open; else { await desk.key('home', at(w)); await desk.key('shift+end', at(w)) } }
 function nameFields(nodes: Node[]) { return nodes.filter((n) => (n.role === 'combobox' || n.role === 'textbox') && /^File name:?$/.test(n.name)) }
 async function eraseName(w: Win, read: { nodes?: Node[]; snap?: desk.Snap }) {
   const fields = nameFields(read.nodes ?? []); const els = read.snap?.nodes ?? []; const f = focusOf(els) ?? els.find((n) => n.states.includes('keyboard'))
@@ -1462,7 +1462,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const named = chooser && /[/\\]|\.[a-z][a-z0-9]{0,7}\n?$/i.test(s.type); const erase = chooser && OS === 'win32' && BG
     if (erase && /[\r\n]/.test(s.type.replace(/\r?\n$/, ''))) throw new Surprise(`the file name for "${w?.title}" holds a line break, and a file name never does, so nothing was typed`, await seen())
     const text = erase ? s.type.replace(/\r?\n$/, '') : sub ? s.type.slice(0, -1) : s.type; const line = held ? text.slice(0, -1) : text; let quiet: boolean | undefined
-    if (erase && w) { if (!await eraseName(w, pre ?? {})) { await setName(w, text, rec, sub, t0); return } } else if (named) await selectLine(w)
+    if (erase && w) { if (!await eraseName(w, pre ?? {})) { await setName(w, text, rec, sub, t0); return } } else if (named) await selectLine(w, rec)
     let sent: desk.Sent | undefined
     if (BG && w && text.includes('\n')) quiet = await byLine(s, text, w, was, rec); else heard(sent = await desk.typeText(line, lined(w, ws, line)), rec, s, line)
     if (erase && w) await nameShown(w, text, rec, secure(s))
@@ -1742,7 +1742,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   t0 = Date.now()
   if (!(await desk.act(f.id, 'focus')).ok) throw new Surprise(`"${target}" takes no focus, and set would type into another field`, await seen())
   pressedId = f.id
-  if (f.role === 'textbox' && !lines) await selectLine(w); else await desk.key(SELECT_ALL, at(w)); if (value) await desk.typeText(value, at(w)); else await desk.key('delete', at(w)); if (hit.n.role === 'spinbutton' || hit.n.role === 'slider') { await desk.key('tab', at(w)); await desk.key('shift+tab', at(w)) }
+  if (f.role === 'textbox' && !lines) await selectLine(w, rec); else rec.menu_open ??= (await desk.key(SELECT_ALL, at(w))).menu_open; if (value) await desk.typeText(value, at(w)); else await desk.key('delete', at(w)); if (hit.n.role === 'spinbutton' || hit.n.role === 'slider') { await desk.key('tab', at(w)); await desk.key('shift+tab', at(w)) }
   tick('act', t0)
   t0 = Date.now(); let got: string | undefined
   const back = (v: string | undefined) => same(v) || (!!rec.secret && !!v && /^[•●*]+$/u.test(v) && [...v].length === [...value].length)
