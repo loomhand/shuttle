@@ -7074,7 +7074,7 @@ pub(crate) mod tests {
     async fn input_names_a_window_by_its_whole_accessibility_title_where_the_driver_lists_it_elided()
      {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(|| Ok(Long), Elided(Arc::clone(&calls)), Os::Mac).background(true);
+        let desk = Desk::new(|| Ok(long()), Elided(Arc::clone(&calls)), Os::Mac).background(true);
         desk.run("desk_key", json!({"keys": "cmd+t", "window": LONG_TITLE}))
             .await
             .unwrap();
@@ -9290,7 +9290,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn at_a_point_reads_the_window_the_driver_lists_there_by_its_number_not_its_elided_title()
     {
-        let desk = Desk::new(|| Ok(Long), Elided(Arc::default()), Os::Mac);
+        let desk = Desk::new(|| Ok(long()), Elided(Arc::default()), Os::Mac);
         let out = desk
             .run("desk_at", json!({"x": 10, "y": 10}))
             .await
@@ -13652,11 +13652,9 @@ pub(crate) mod tests {
         }
     }
 
-    struct Long;
-
-    impl Access for Long {
-        fn frames(&mut self) -> Result<Vec<Frame>, String> {
-            Ok(vec![
+    fn long() -> Stub {
+        Stub {
+            frames: vec![
                 Frame {
                     number: Some(41),
                     ..frame("4/1", LONG_TITLE, 4, false, Some("Google Chrome"))
@@ -13671,34 +13669,8 @@ pub(crate) mod tests {
                         Some("Google Chrome"),
                     )
                 },
-            ])
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
-        }
-
-        fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
-            Err(format!("no node {id}"))
-        }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
+            ],
+            ..Stub::default()
         }
     }
 
