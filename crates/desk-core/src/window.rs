@@ -63,11 +63,11 @@ pub fn pick_id<W: Window>(
     pid: Option<u32>,
     id_of: impl Fn(&W) -> &str,
 ) -> Result<W, String> {
-    let of = pid.map(|p| format!(" of pid {p}")).unwrap_or_default();
     let w = windows
         .into_iter()
         .find(|w| w.listed() && id_of(w) == id)
         .ok_or_else(|| {
+            let of = pid.map(|p| format!(" of pid {p}")).unwrap_or_default();
             format!("no window id {id:?}{of} in the window list, so nothing was sent")
         })?;
     if let Some(p) = pid.filter(|&p| w.pid() != Some(p)) {
