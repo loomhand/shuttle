@@ -42,6 +42,7 @@ const ANDROID_LIST: &str =
     "Android computer_act takes one action, not an actions list; nothing was sent";
 const QUESTION_CHARS: usize = 200;
 const PREVIEW_CHARS: usize = 120;
+const TARGET_CHARS: usize = 60;
 const STEP_CHARS: usize = 40;
 const COMPUTER_ACT: &str = "desk_computer_act";
 const POINTER_ACTIONS: [&str; 10] = [
@@ -554,11 +555,12 @@ fn question(call: &Call, background: bool) -> String {
         "press" => format!("press element {}", a["id"]),
         "act" => format!("{} element {}", word(&a["action"], "act on"), a["id"]),
         "type" => {
-            let head = format!(
-                "type into {}: ",
-                named(a).unwrap_or_else(|| "the focused window".to_owned())
-            );
-            let room = QUESTION_CHARS.saturating_sub(visible(&head).chars().count());
+            let target = visible(&named(a).unwrap_or_else(|| "the focused window".to_owned()));
+            let head = match target.chars().count() > TARGET_CHARS {
+                true => format!("type into {}…: ", clip(target, TARGET_CHARS, false)),
+                false => format!("type into {target}: "),
+            };
+            let room = QUESTION_CHARS.saturating_sub(head.chars().count());
             format!("{head}{}", quoted(&a["text"], PREVIEW_CHARS, room))
         }
         "computer_act" => a["actions"]
@@ -1016,6 +1018,15 @@ mod tests {
         let clipped = q("desk_computer_act", json!({"actions": many}));
         assert!(clipped.ends_with(" more)?"), "{clipped}");
         assert!(clipped.chars().count() <= QUESTION_CHARS + 20, "{clipped}");
+        let long = q(
+            "desk_type",
+            json!({"text": "x".repeat(PREVIEW_CHARS + 5), "window": "w".repeat(180)}),
+        );
+        assert!(long.ends_with(" more characters)?"), "{long}");
+        assert!(
+            long.contains(&format!("window \"{}…: ", "w".repeat(TARGET_CHARS - 8))),
+            "{long}"
+        );
         for (text, window) in [
             ("\"".repeat(300), None),
             (
