@@ -996,7 +996,7 @@ async fn press(android: &Android, id: &str) -> Result<String, String> {
         None => e,
     };
     let mut ask = true;
-    for _ in 0..SCROLL_TRIES {
+    for tries in 0..=SCROLL_TRIES {
         if let Some((x, y)) = frame.tap_at(&node) {
             android.tap((x, y)).await.map_err(|e| match sent {
                 Some(what) => format!("{e}; the list of element {id} was {what} before it"),
@@ -1004,7 +1004,7 @@ async fn press(android: &Android, id: &str) -> Result<String, String> {
             })?;
             return Ok(json!({"ok": true, "how": "click", "x": x, "y": y}).to_string());
         }
-        let Some([sx, sy, sw, sh]) = node.scroller else {
+        let Some([sx, sy, sw, sh]) = node.scroller.filter(|_| tries < SCROLL_TRIES) else {
             break;
         };
         if ask {
