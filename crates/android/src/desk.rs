@@ -1065,9 +1065,11 @@ async fn press(android: &Android, id: &str) -> Result<String, String> {
 async fn at(android: &Android, a: AtArgs) -> Result<String, String> {
     let frame = picked(android, None, a.window.as_deref(), a.pid).await?;
     let nodes = dumped(android, &frame).await?;
+    let open = !frame.covered((a.x, a.y));
     let inside = |n: &Node| {
-        frame
-            .reach(n)
+        open && n
+            .shown(frame.screen)
+            .filter(|_| n.visible)
             .is_some_and(|[x, y, w, h]| a.x >= x && a.x < x + w && a.y >= y && a.y < y + h)
     };
     let Some((i, hit)) = nodes
