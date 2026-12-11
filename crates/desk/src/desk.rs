@@ -82,7 +82,7 @@ pub(crate) const HAND: Hand = |_, _| Ok(false);
 #[cfg(target_os = "linux")]
 pub(crate) const GRAB_CHECK: GrabCheck = crate::xtest::check_grab;
 #[cfg(not(target_os = "linux"))]
-pub(crate) const GRAB_CHECK: GrabCheck = |_, _| Ok(());
+pub(crate) const GRAB_CHECK: GrabCheck = |_| Ok(());
 
 const APP_INPUT: [&str; 5] = [
     "desk_key",
@@ -205,7 +205,7 @@ pub(crate) type Turn = Arc<tokio::sync::OwnedMutexGuard<u64>>;
 pub(crate) type Typer = fn(&str, bool, &AtomicBool) -> Result<bool, String>;
 /// Sends a gesture at a person's pace; false when it pressed nothing and leaves the press to the driver.
 pub(crate) type Hand = fn(Gesture, &AtomicBool) -> Result<bool, String>;
-pub(crate) type GrabCheck = fn((i64, i64), bool) -> Result<(), String>;
+pub(crate) type GrabCheck = fn((i64, i64)) -> Result<(), String>;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Gesture {
@@ -1152,11 +1152,14 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             hid_plus(&mut req);
         }
         let raised = self.raised_window(a.window.as_deref(), a.pid).await?;
-        let (front, brought) = match raised {
+        self.check_grab(raised).await?;
+        let front = match raised {
             Some(w) if self.os == Os::Mac && times > 1 => self.raise_watched(w).await?,
-            _ => (None, self.raise(raised).await?),
+            _ => {
+                self.raise(raised).await?;
+                None
+            }
         };
-        self.check_grab(raised, &brought).await?;
         let mut note = None;
         let mut budget = ANSWER_WAIT;
         for left in (0..times).rev() {
@@ -1223,6 +1226,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             .next()
             .is_some_and(|l| l.trim_end_matches('\r').is_empty());
         let watched = raised.filter(|_| lines > 2 || (lines == 2 && !ended));
+        self.check_grab(raised).await?;
         let mut front: Option<String> = None;
         let mut moved = None;
         let mut budget = ANSWER_WAIT;
@@ -1248,16 +1252,12 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                         None => blind = true,
                     }
                 }
-                let mut brought = Value::Null;
                 if i == 0
                     && let Some(w) = watched
                 {
-                    (front, brought) = self.raise_watched(w).await?;
+                    front = self.raise_watched(w).await?;
                 } else if !checked {
-                    brought = self.raise(raised).await?;
-                }
-                if i == 0 {
-                    self.check_grab(raised, &brought).await?;
+                    self.raise(raised).await?;
                 }
                 let line = line.trim_end_matches('\r');
                 if i > 0 {
@@ -1506,13 +1506,12 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok((focused, field, secret))
     }
 
-    async fn check_grab(&self, raised: Option<(i64, i64)>, brought: &Value) -> Result<(), String> {
+    async fn check_grab(&self, raised: Option<(i64, i64)>) -> Result<(), String> {
         let (Some(w), Os::Linux) = (raised, self.os) else {
             return Ok(());
         };
-        let active = brought["structuredContent"]["prior_active"].as_i64() == Some(w.1);
         let grab = self.grab;
-        tokio::task::spawn_blocking(move || grab(w, active))
+        tokio::task::spawn_blocking(move || grab(w))
             .await
             .map_err(|e| format!("XTest: {e}"))?
     }
@@ -2361,17 +2360,17 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         self.bring(w).await
     }
 
-    async fn raise_watched(&self, w: (i64, i64)) -> Result<(Option<String>, Value), String> {
+    async fn raise_watched(&self, w: (i64, i64)) -> Result<Option<String>, String> {
         if self.os == Os::Mac
             && let Some(front) = self.front_frame(w).await
         {
-            return Ok((Some(front), Value::Null));
+            return Ok(Some(front));
         }
-        let brought = self.bring(w).await?;
+        self.bring(w).await?;
         if let Some(front) = self.front_frame(w).await {
-            return Ok((Some(front), brought));
+            return Ok(Some(front));
         }
-        Ok((self.front_frame(w).await, brought))
+        Ok(self.front_frame(w).await)
     }
 
     async fn bring(&self, (pid, window_id): (i64, i64)) -> Result<Value, String> {
@@ -4560,15 +4559,16 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn on_linux_foreground_keys_and_text_another_app_s_grab_would_take_send_nothing() {
+    async fn on_linux_foreground_keys_and_text_another_app_s_grab_would_take_send_nothing_and_raise_nothing()
+     {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux)
             .with_typer(|_, _, _| Err("the typer ran".to_owned()))
             .with_hand(|_, _| Err("the hand ran".to_owned()))
-            .with_grab(|w, active| match (w, active) {
-                ((8, 2), false) => Err("grabbed".to_owned()),
-                ((4, 1), true) => Ok(()),
-                _ => Err(format!("{w:?} active {active}")),
+            .with_grab(|w| match w {
+                (8, 2) => Err("grabbed".to_owned()),
+                (4, 1) => Ok(()),
+                _ => Err(format!("{w:?}")),
             });
         for (tool, args) in [
             ("desk_key", json!({"keys": "a", "window": "Inbox"})),
@@ -4597,9 +4597,6 @@ pub(crate) mod tests {
         assert_eq!(
             order(&calls),
             [
-                "bring_to_front -",
-                "bring_to_front -",
-                "bring_to_front -",
                 "press_key desktop",
                 "bring_to_front -",
                 "press_key desktop",
@@ -12622,7 +12619,6 @@ pub(crate) mod tests {
                     }
                 }),
                 "press_key" => json!({"structuredContent": {"effect": "confirmed"}}),
-                "bring_to_front" => json!({"structuredContent": {"prior_active": 1}}),
                 _ => json!({}),
             })
         }
