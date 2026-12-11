@@ -258,3 +258,36 @@ test('a foreground right click whose hit lands in a window of the same app that 
   assert.equal(r.escalate?.reason, 'the centre of button "report.txt" is on button "Apply" under window "Inspector", which lies outside the plan window, so the click was not sent')
   assert.equal(clicks, 0)
 })
+
+test('a counted tap on a device is sent only when the hit test finds the target or an element inside it', async (t) => {
+  const mode = 'android-counted'
+  process.env.SHUTTLE_DESK = 'android'
+  let device: typeof main
+  try { device = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main } finally { delete process.env.SHUTTLE_DESK }
+  const win = { id: '1', title: 'Settings', role: 'window', pid: process.pid, active: true }
+  const row = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'button', name: 'Wi-Fi', states: ['showing'], bounds: [0, 1190, 720, 90] }
+  let under: () => unknown = () => ({})
+  const clicks: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: [{ ref: 0, id: '1', parent: -1, depth: 0, role: 'window', name: 'Settings', states: ['showing'] }, row] })
+    if (tool === 'desk_read') return JSON.stringify(row)
+    if (tool === 'desk_at') return JSON.stringify(under())
+    if (tool === 'desk_click') clicks.push(args)
+    return '{"ok":true}'
+  })
+  const top = [{ id: '1', role: 'window', name: 'Settings' }]
+  const toolbar = () => ({ found: { ref: 3, id: '1/4', parent: 2, depth: 2, role: 'button', name: 'Back', states: [] }, path: [{ id: '1/3', role: 'toolbar', name: '' }, ...top], pid: process.pid })
+  const label = () => ({ found: { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'text', name: 'Wi-Fi', states: [] }, path: [{ id: '1/2', role: 'button', name: 'Wi-Fi' }, ...top], pid: process.pid })
+  const itself = () => ({ found: row, path: top, pid: process.pid })
+  under = toolbar
+  const r = await device({ steps: [{ click: 'Wi-Fi', count: 2 }] })
+  assert.equal(r.escalate?.reason, 'the centre of button "Wi-Fi" is on button "Back" under window "Settings", so the click was not sent', JSON.stringify(r))
+  assert.deepEqual(clicks, [])
+  for (const hit of [label, itself]) {
+    under = hit
+    const sent = await device({ steps: [{ click: 'Wi-Fi', count: 2 }] })
+    assert.equal(sent.ok, true, JSON.stringify(sent))
+  }
+  assert.equal(clicks.length, 2)
+})

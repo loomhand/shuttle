@@ -1071,7 +1071,7 @@ async function landed(want: string, ms: number, before: Win[]): Promise<boolean>
   return !before.some((y) => y.id === w.id && y.title === w.title)
 }
 
-async function placed(x: number, y: number, w: Win, roots = false): Promise<Grounding & { found?: desk.El }> {
+async function placed(x: number, y: number, w: Win, roots = false): Promise<Grounding & { found?: desk.El; path?: { id: string }[] }> {
   let under: Awaited<ReturnType<typeof desk.at>>
   try { under = await desk.at(x, y, w.title, w.pid) } catch (e: unknown) { return { what: '', ok: false, check: 'at-error', why: String(e).slice(0, 120) } }
   const what = under.found ? [under.found, ...(under.path ?? []).toReversed()].filter((n, i) => i === 0 || !!n.name).map((n) => n.name ? `${n.role} "${n.name}"` : n.role).join(' under ') : ''
@@ -1088,7 +1088,7 @@ async function placed(x: number, y: number, w: Win, roots = false): Promise<Grou
     if (under.pid !== w.pid) return { what, ok: false, check: 'foreign-hit' }
   }
   if (!roots && (ROOT_ROLES.has(under.found.role) || under.found.id === w.id)) return { what, ok: false, check: 'root-hit' }
-  return { what, ok: true, check: 'placed', found: under.found }
+  return { what, ok: true, check: 'placed', found: under.found, path }
 }
 
 async function grounded(x: number, y: number, target: string, w: Win, v: View, roots = false): Promise<Grounding> {
@@ -1710,8 +1710,8 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const b = (await desk.read(hit.n.id)).bounds ?? hit.n.bounds
     if (!b) throw new Surprise(`${rec.ref} has no screen position for a ${s.button ?? ''} click`, await seen())
     const [x, y, into] = await inWindow(w, b[0] + b[2] / 2, b[1] + b[3] / 2, s)
-    const c = into === FG && !hit.n.role.startsWith('menu') ? await placed(x, y, w) : null
-    if (c?.check === 'covered-hit' || c?.check === 'foreign-hit') throw new Surprise(`the centre of ${rec.ref} is on ${told(c)}, so the click was not sent`, await seen())
+    const c = into === FG && (ANDROID || !hit.n.role.startsWith('menu')) ? await placed(x, y, w) : null
+    if (c && (c.check === 'covered-hit' || c.check === 'foreign-hit' || (ANDROID && ![c.found, ...(c.path ?? [])].some((n) => n?.id === hit.n.id)))) throw new Surprise(`the centre of ${rec.ref} is on ${told(c)}, so the click was not sent`, await seen())
     t0 = Date.now(); const sent = await desk.click(x, y, { ...pointer(s), ...into }); pressedId = hit.n.id; tick('act', t0)
     if (BG && sent.unverified) unheard ??= sent.unverified
     noop ||= nooped(sent)
