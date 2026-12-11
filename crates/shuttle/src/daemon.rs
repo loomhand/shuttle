@@ -623,7 +623,8 @@ fn quoted(v: &Value, max: usize, room: usize) -> String {
     let all = s.chars().count();
     let mut keep = max.min(all);
     loop {
-        let shown = visible(&Value::from(clip(s.to_owned(), keep, false)).to_string());
+        let end = s.char_indices().nth(keep).map_or(s.len(), |(i, _)| i);
+        let shown = visible(&Value::from(&s[..end]).to_string());
         let out = match all - keep {
             0 => shown,
             n => format!("{shown} (+{n} more characters)"),
