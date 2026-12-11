@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Recording: a click no element answers for is judged by the window under it.** When neither the tap nor the desk found an element at a click, the recording kept the click with its point even when the desk named the window there, so a click in a blocked app such as 1Password, or outside the recording's app list, was recorded with its point. It now takes the app from that window, and such a click is `skipped`. Cost: none.
 - **`shuttle desk` refuses a verb that is not a desk verb.** It sent any word as the tool `desk_<word>`, and the usage ledger kept that tool name, so `shuttle desk 'type text=hunter2'` left the text in every later `usage` reply, although the ledger keeps no call argument. A verb outside the help line's list now prints the usage and sends nothing. Cost: none.
 - **`look` with `region`: the pixel mapping keeps four decimals.** The factor that maps a zoomed image's pixels to `computer_act` x,y was printed with two decimals, so on a large screen a point far into the region was off by several screen pixels (`px*0.27` for 0.2667 put a pixel 900 in 11 screen pixels away). It now has four. Cost: none.
 - **Linux `computer_act`: a typed line whose Return fails says the line was typed.** A `type` whose text ends in a line break into a dialog types the line and then presses Return; when the Return failed, the result was the bare key error, so a caller that retried typed the line twice. The error now starts with `the text was typed, then its Return failed`. Cost: none.
