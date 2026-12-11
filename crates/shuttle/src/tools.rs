@@ -145,7 +145,7 @@ fn builtins() -> Value {
         },
         {
             "name": "desk",
-            "description": "One desk call on this desktop: list windows, name the front window of an app that stopped answering accessibility, or wait for windows to change, snapshot or search a window's accessibility tree, read, press or act on an element, send keys, type, click, scroll or drag, wait for the screen to hold still, focus, close or launch, or crop the screen. Focus and close by a title several windows share are refused: pass the window's id from desk windows. Key, type, click, scroll and drag by title act only in the one window whose own title matches, and a stale title is refused, naming the window of the same app; a read by a stale title reads that window and names it. In a macOS Qt app with no accessibility focus, such as WeChat, background typing into a search field can land in another field: reach a chat by scrolling its list, or use foreground input. A key, type, click, scroll or drag result with unverified, a type error that counts the lines typed before it, and a key error that counts the presses sent before it, may have taken effect.",
+            "description": "One desk call on this desktop: list windows, name the front window of an app that stopped answering accessibility, or wait for windows to change, snapshot or search a window's accessibility tree, read, press or act on an element, name the element at a screen point, send keys, type, click, scroll or drag, wait for the screen to hold still, focus, close or launch, crop the screen or read its size, or on macOS hold a Chromium app's web tree on. Focus and close by a title several windows share are refused: pass the window's id from desk windows. Key, type, click, scroll and drag by title act only in the one window whose own title matches, and a stale title is refused, naming the window of the same app; a read by a stale title reads that window and names it. In a macOS Qt app with no accessibility focus, such as WeChat, background typing into a search field can land in another field: reach a chat by scrolling its list, or use foreground input. A key, type, click, scroll or drag result with unverified, a type error that counts the lines typed before it, and a key error that counts the presses sent before it, may have taken effect.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -165,7 +165,8 @@ fn builtins() -> Value {
                     "y": {"type": "integer"},
                     "w": {"type": "integer"},
                     "h": {"type": "integer"},
-                    "window": {"type": "string", "description": "Title of the window to capture by itself"}
+                    "window": {"type": "string", "description": "Title of the window to capture by itself"},
+                    "pid": {"type": "integer", "description": "With window, the process whose window to capture"}
                 }
             }
         },
@@ -176,7 +177,7 @@ fn builtins() -> Value {
         },
         {
             "name": "usage",
-            "description": "A summary of this machine's AI use, read from local files on request and sent nowhere: the tokens Claude Code and Codex used per day and model, and per project as an opaque id, with Codex's latest rate limits; and the calls to these tools per tool and client, with their errors, time, reply bytes and images, and for gui_plan its steps, flow replays and model tokens.",
+            "description": "A summary of this machine's AI use, read from local files on request and sent nowhere: the tokens Claude Code and Codex used per day and model, and per project as an opaque id, with Codex's latest rate limits; and the calls to these tools per tool and client, with their errors, time, reply bytes and images, and for gui_plan its steps, escalations, flow replays and model tokens.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
