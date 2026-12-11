@@ -250,7 +250,12 @@ impl Android {
                     self.tap(p).await?;
                 }
                 let chars = text.chars().count();
-                match self.type_text(text, point, || async { Ok(None) }).await?.0 {
+                let typed = self.type_text(text, point, || async { Ok(None) }).await;
+                let sent = |e| match point {
+                    Some((x, y)) => format!("{e}; the tap at {x},{y} was sent before it"),
+                    None => e,
+                };
+                match typed.map_err(sent)?.0 {
                     Some(true) => format!("typed {chars} characters"),
                     Some(false) => {
                         format!("pasted {chars} characters; the field does not show them")
@@ -3210,12 +3215,32 @@ mod tests {
             .unwrap_err();
         assert!(err.starts_with(NO_FIELD), "{err}");
         assert!(
-            err.ends_with("; 1 of 2 lines and the Return after line 1 were typed before it"),
+            err.ends_with("; 1 of 2 lines and the Return after line 1 were typed before it; the tap at 10,20 was sent before it"),
             "{err}"
         );
         let requests = log(&fake, "requests");
         assert_eq!(requests.matches("key ").count(), 1, "{requests}");
         assert_eq!(requests.matches("focus").count(), 0, "{requests}");
+        assert_eq!(requests.matches("paste").count(), 0, "{requests}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_type_at_a_point_whose_field_takes_no_focus_says_the_tap_was_sent() {
+        let fake = Fake::new();
+        fake.put("inject.answer", "true");
+        fake.put("focus.json", &focused(7, ""));
+        let err = fake
+            .android
+            .act(serde_json::json!({"action": "type", "text": "hi", "x": 360, "y": 500}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "the field at (360,500) has no input focus; another field does; the tap at 360,500 was sent before it"
+        );
+        let requests = log(&fake, "requests");
+        assert_eq!(requests.matches("tap 360 500").count(), 1, "{requests}");
         assert_eq!(requests.matches("paste").count(), 0, "{requests}");
     }
 
