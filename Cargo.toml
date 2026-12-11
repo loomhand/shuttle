@@ -5,7 +5,7 @@ members = ["crates/desk-core", "crates/desk", "crates/android", "crates/models",
 [workspace.package]
 version = "0.1.67"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.99"
 license = "AGPL-3.0-only"
 repository = "https://github.com/loomhand/shuttle"
 publish = false
