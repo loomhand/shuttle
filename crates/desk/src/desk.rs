@@ -9515,13 +9515,16 @@ pub(crate) mod tests {
         let keys = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(notepad()), Slow(keys.clone()), Os::Windows);
         let (a, b) = tokio::join!(
-            desk.run("desk_type", json!({"text": "aaa"})),
-            desk.run("desk_type", json!({"text": "bbb"}))
+            desk.run("desk_type", json!({"text": "a\na"})),
+            desk.run("desk_type", json!({"text": "b\nb"}))
         );
         a.unwrap();
         b.unwrap();
-        let got = keys.lock().unwrap().join("");
-        assert!(got == "aaabbb" || got == "bbbaaa", "{got}");
+        let got = keys.lock().unwrap().join(" ");
+        assert!(
+            got == "a return a b return b" || got == "b return b a return a",
+            "{got}"
+        );
     }
 
     #[tokio::test]
