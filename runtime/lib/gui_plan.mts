@@ -1819,7 +1819,7 @@ function templated(steps: Step[], params: Record<string, string>) {
   const out = steps.map((s) => {
     const t = secure(s) ? unsaid(s) : { ...s }
     for (const k of ['value', 'type'] as const) {
-      const v = t[k]; if (v === undefined || /\{\{\w+\}\}/.test(v) || !v.replace(/\n$/, '')) continue
+      const v = t[k]; if (v === undefined || PLACEHOLDER.test(v) || !v.replace(/\n$/, '')) continue
       const body = v.replace(/\n$/, ''); const have = Object.entries(p).find(([, x]) => x === body)
       let name = have?.[0] ?? (slug(k === 'value' ? t.set ?? 'value' : 'text').replace(/-/g, '_') || 'value')
       for (let n = 2; !have && (name in p || used.has(name)); n++) name = `${name.replace(/_\d+$/, '')}_${n}`

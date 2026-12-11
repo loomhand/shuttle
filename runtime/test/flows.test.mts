@@ -49,6 +49,14 @@ test('a saved flow leaves a placeholder alone when a param value is part of its 
   assert.equal(flow('notepad').steps[3]?.wait, '{{filename}} - Notepad')
 })
 
+test('a saved flow keeps a typed :base placeholder as it is and makes no param of it', async (t) => {
+  await daemon(t, answer(() => [notepad]))
+  const saved = await main({ steps: [{ app: 'Notepad' }, { type: '{{file:base}}' }], params: { file: 'C:\\x\\a.txt' } })
+  assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
+  assert.equal(flow('notepad').steps[1]?.type, '{{file:base}}')
+  assert.deepEqual(flow('notepad').params, { file: 'C:\\x\\a.txt' })
+})
+
 test('save renames the last flow without git and keeps the params it is given', async (t) => {
   const path = process.env.PATH
   process.env.PATH = ''
