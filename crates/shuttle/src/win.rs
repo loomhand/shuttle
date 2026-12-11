@@ -295,6 +295,7 @@ extern "system" fn procedure(
     if let Some(shown) = SHOWN.get() {
         match message {
             WM_HOTKEY => shown.controls.halt(true),
+            WM_CLOSE => return LRESULT(0),
             WM_TIMER => shown.tray(window, NIM_MODIFY),
             TRAY_MESSAGE if matches!(lparam.0 as u32 & 0xFFFF, WM_LBUTTONUP | WM_RBUTTONUP) => {
                 shown.menu(window);
@@ -309,11 +310,72 @@ extern "system" fn procedure(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, IsWindow,
     };
 
     use super::*;
+
+    struct Halts(AtomicBool);
+
+    impl Controls for Halts {
+        fn halt(&self, stopped: bool) {
+            self.0.store(stopped, Ordering::Relaxed);
+        }
+
+        fn halted(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+
+        fn acting(&self) -> bool {
+            false
+        }
+
+        fn recording(&self) -> bool {
+            false
+        }
+
+        fn record(&self, _: bool) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
+        fn hotkey(&self, _: u32) {}
+    }
+
+    #[test]
+    fn the_controls_window_stops_on_its_hotkey_and_outlives_a_close() {
+        let halts = Arc::new(Halts(AtomicBool::new(false)));
+        SHOWN.get_or_init(|| Shown {
+            controls: halts.clone(),
+            stop_label: Mutex::new(String::new()),
+            title: Mutex::new(""),
+        });
+        // SAFETY: the class is a system class and the window has no owner.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("Static"),
+                None,
+                WINDOW_STYLE::default(),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("a window");
+        procedure(window, WM_HOTKEY, WPARAM(1), LPARAM(0));
+        assert!(halts.halted());
+        procedure(window, WM_CLOSE, WPARAM(0), LPARAM(0));
+        // SAFETY: IsWindow takes any handle.
+        assert!(unsafe { IsWindow(Some(window)) }.as_bool());
+    }
 
     #[test]
     fn the_confirm_box_is_topmost_under_a_topmost_owner_and_closes_when_its_call_ends() {
