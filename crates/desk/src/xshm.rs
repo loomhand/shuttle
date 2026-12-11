@@ -507,11 +507,7 @@ impl Grabber {
             .collect();
         asked
             .into_iter()
-            .map(|c| {
-                c.and_then(|c| c.reply().ok())
-                    .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
-                    .unwrap_or_default()
-            })
+            .map(|c| c.map(sides).unwrap_or_default())
             .collect()
     }
 
@@ -608,12 +604,7 @@ impl Grabber {
             .map(|(c, up, owner, extents)| {
                 let up = up.reply().map_or(x11rb::NONE, |t| t.parent);
                 let owner = owner.reply().ok().and_then(|r| r.value32()?.next());
-                let extents = extents
-                    .reply()
-                    .ok()
-                    .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
-                    .unwrap_or_default();
-                (c, up, owner, extents)
+                (c, up, owner, sides(extents))
             })
             .collect();
         let looks = looks
@@ -897,14 +888,8 @@ impl Grabber {
         };
         let (frame, shadow) = (property(self.net_extents)?, property(self.gtk_extents)?);
         let (at, g) = (at.reply().ok()?, geometry.reply().ok()?);
-        let sides = |c: Cookie<'_, RustConnection, GetPropertyReply>| {
-            c.reply()
-                .ok()
-                .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
-                .unwrap_or_default()
-                .map(|v| i32::try_from(v).unwrap_or(0))
-        };
-        let (frame, shadow) = (sides(frame), sides(shadow));
+        let [frame, shadow] =
+            [frame, shadow].map(|c| sides(c).map(|v| i32::try_from(v).unwrap_or(0)));
         Some(with_extents(
             [
                 at.dst_x.into(),
@@ -1226,6 +1211,13 @@ fn around(frame: [i32; 4], bounds: [i32; 4]) -> bool {
         frame[1] + frame[3] - bounds[1] - bounds[3],
     ];
     spare.iter().all(|s| (0..=FRAME_MARGIN).contains(s))
+}
+
+fn sides(c: Cookie<'_, RustConnection, GetPropertyReply>) -> [u32; 4] {
+    c.reply()
+        .ok()
+        .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
+        .unwrap_or_default()
 }
 
 fn with_extents([x, y, w, h]: [i32; 4], [left, right, top, bottom]: [i32; 4]) -> [i32; 4] {
