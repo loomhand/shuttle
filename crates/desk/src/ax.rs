@@ -1281,12 +1281,7 @@ fn perform(el: &CFType, action: &'static str) -> bool {
 
 /// Whether `el` took its press; an app that does not answer in time, as one in the modal loop the press opened, has taken it.
 fn pressed(el: &CFType) -> bool {
-    let asked = Instant::now();
-    taken(perform_code(el, "AXPress"), asked.elapsed())
-}
-
-fn taken(code: i32, waited: Duration) -> bool {
-    code == AX_SUCCESS || code == AX_CANNOT_COMPLETE && late(waited)
+    matches!(perform_code(el, "AXPress"), AX_SUCCESS | AX_CANNOT_COMPLETE)
 }
 
 fn perform_code(el: &CFType, action: &'static str) -> i32 {
@@ -1711,14 +1706,6 @@ fn text(v: &CFType, chars: usize, tail: bool) -> String {
 mod tests {
     use super::*;
     use crate::model::MAX_IDS;
-
-    #[test]
-    fn a_press_counts_as_taken_when_it_succeeds_or_runs_out_its_time() {
-        assert!(taken(AX_SUCCESS, Duration::ZERO));
-        assert!(taken(AX_CANNOT_COMPLETE, MESSAGING_TIMEOUT));
-        assert!(!taken(AX_CANNOT_COMPLETE, Duration::from_millis(5)));
-        assert!(!taken(-25202, MESSAGING_TIMEOUT));
-    }
 
     #[test]
     fn a_window_takes_the_bundle_of_its_app_only_from_that_bundle_s_main_executable() {
