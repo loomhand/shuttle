@@ -1568,9 +1568,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     /// The driver's note on background input whose effect it could not confirm, with its escalation; for a window nobody sees, ours instead.
     fn unverified(&self, out: &Value, to: Option<(i64, i64)>, typed: bool) -> Option<String> {
         let c = &out["structuredContent"];
-        let effect = c["effect"].as_str().filter(|e| {
-            self.bg() && (*e != "confirmed" || text_of(out).contains(auto::MAC_MENU_OPEN))
-        })?;
+        let effect = c["effect"]
+            .as_str()
+            .filter(|e| self.bg() && *e != "confirmed")?;
         if let Some(u) = to.and_then(|t| lock(&self.unseen).get(&t).copied()) {
             let then = if typed { UNSEEN_TYPED } else { UNSEEN_SENT };
             return Some(format!("{effect}; {}: {then}", u.why()));
@@ -3667,6 +3667,15 @@ fn holds(n: &Node, (x, y): (f64, f64)) -> Option<bool> {
 }
 
 fn weakest(seen: &mut Option<Value>, out: &Value) {
+    if let Some(note) = out["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["text"].as_str())
+        .find(|t| t.contains(auto::MAC_MENU_OPEN))
+    {
+        seen.get_or_insert_with(|| json!({}))["menu_open"] = note.into();
+    }
     let c = &out["structuredContent"];
     let Some(effect) = c["effect"].as_str() else {
         return;
@@ -3679,12 +3688,21 @@ fn weakest(seen: &mut Option<Value>, out: &Value) {
     {
         return;
     }
-    let mut v = json!({ "effect": effect });
+    let v = seen.get_or_insert_with(|| json!({}));
+    v["effect"] = effect.into();
     let escalation = &c["escalation"];
-    if escalation.is_object() {
-        v["escalation"] = json!({"reason": escalation["reason"], "target": escalation["target"]});
+    match v.as_object_mut() {
+        Some(v) if escalation.is_object() => {
+            v.insert(
+                "escalation".into(),
+                json!({"reason": escalation["reason"], "target": escalation["target"]}),
+            );
+        }
+        Some(v) => {
+            v.remove("escalation");
+        }
+        None => {}
     }
-    *seen = Some(v);
 }
 
 fn with_effect(mut out: Output, effect: Option<Value>) -> Output {
@@ -7228,7 +7246,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_confirmed_background_key_that_left_a_menu_open_says_so() {
+    async fn a_confirmed_key_that_left_a_menu_open_says_so_in_menu_open() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Apps),
@@ -7245,12 +7263,22 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(out["effect"], "confirmed", "{out}");
-        assert!(
-            out["unverified"]
-                .as_str()
-                .is_some_and(|u| u.contains("may still be open: press escape")),
+        assert_eq!(
+            out["menu_open"],
+            "The File menu this call opened may still be open: press escape on the window before other input. Saved.",
             "{out}"
         );
+        assert!(out.get("unverified").is_none(), "{out}");
+        let front = Desk::new(|| Ok(Apps), MenuLeftOpen(Behind(Arc::clone(&calls))), Os::Mac);
+        let out: Value = serde_json::from_str(
+            &front
+                .run("desk_key", json!({"keys": "cmd+s"}))
+                .await
+                .unwrap()
+                .text,
+        )
+        .unwrap();
+        assert!(out["menu_open"].is_string(), "{out}");
     }
 
     #[tokio::test]

@@ -37,7 +37,7 @@ type Rec = {
   i: number; op?: string; ms?: number; served?: unknown[]; how?: string; via?: string; window?: string; seen?: string; submit?: boolean; waited?: boolean
   blank?: Fp; fp?: Fp; was?: boolean | 'mixed' | null; now?: boolean; noop?: boolean; state?: string; opened?: number; path?: string[]; pick?: number[]
   focused?: string; p?: number; p_zoom?: number | null; p_full?: number | null; verdict?: Vision; ground_hit?: string; checked?: string; value?: string; ref?: string; unsaved?: boolean
-  unverified?: string; caveat?: string; confirmed?: boolean; fg?: boolean; secret?: boolean
+  unverified?: string; menu_open?: string; caveat?: string; confirmed?: boolean; fg?: boolean; secret?: boolean
 }
 type Vision = { on?: boolean; ok?: boolean; why?: string }
 type Seen = { window?: string | null; windows?: string[]; outline?: string }
@@ -123,7 +123,6 @@ const TREE_CUT = '\n(this accessibility read stopped before the end of the windo
 const SHELL_TARGET = /\b(dock|panel|taskbar|desktop)\b/i
 const ANDROID_PACKAGE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
 const PLACEHOLDER = /(\{\{\w+(?::base)?\}\})/
-const MENU_OPEN = 'may still be open: press escape'
 const CHOOSER_BY_OS: Partial<Record<NodeJS.Platform, RegExp>> = { linux: /File Chooser Widget/, win32: /^\s*- (combobox|textbox) "File name:?"/m, darwin: /^\s*- text "Save As:"/m }
 const CHOOSER = CHOOSER_BY_OS[OS] ?? /(?!)/
 const SELECT_ALL = OS === 'darwin' ? 'cmd+a' : 'ctrl+a'
@@ -360,9 +359,10 @@ async function perform(p: Params): Promise<Result> {
 }
 
 function noted(recs: Rec[]) {
-  const notes = recs.filter((r) => r?.unverified && (!r.confirmed || r.unverified.includes(MENU_OPEN))).map((r) => ({ step: r.i, note: r.unverified }))
+  const notes = recs.filter((r) => r?.unverified && !r.confirmed).map((r) => ({ step: r.i, note: r.unverified }))
+  const menus = recs.filter((r) => r?.menu_open).map((r) => ({ step: r.i, note: r.menu_open }))
   const caveats = recs.filter((r) => r?.caveat && !r.confirmed).map((r) => ({ step: r.i, note: r.caveat }))
-  return { ...(notes.length ? { unverified: notes } : {}), ...(caveats.length ? { caveats } : {}) }
+  return { ...(notes.length ? { unverified: notes } : {}), ...(caveats.length ? { caveats } : {}), ...(menus.length ? { menu_open: menus } : {}) }
 }
 
 function unrecorded({ recorded: _, fp: __, blank: ___, ...s }: Step): Bare { return literal(s, s.type) ? { ...unsaid(s), type: 'the password' } : literal(s, s.value) ? { ...unsaid(s), value: 'the password' } : s }
@@ -528,7 +528,7 @@ function traced(i: number, rec: Rec, s: Step, escalated: boolean): Trace {
   }
 }
 
-function heard(r: desk.Sent, rec: Rec, s: Step, sent?: string) { const declared = secure(s); if (r.protected) sealStep(); if (r.typed === false) throw new Surprise(`${typedText(s)} did not show in the focused field${sent?.includes('\n') ? ', after all its lines and the Returns between them were sent' : ''}`, {}); if (r.typed === null && !declared) rec.caveat ??= UNCHECKED; if (nooped(r)) rec.caveat ??= NOOP; if (BG && r.unverified && (!rec.unverified || (r.unverified.includes(TERMINAL) && !rec.unverified.includes(TERMINAL)))) rec.unverified = secure(s) ? hush(r.unverified) : r.unverified }
+function heard(r: desk.Sent, rec: Rec, s: Step, sent?: string) { const declared = secure(s); if (r.protected) sealStep(); if (r.typed === false) throw new Surprise(`${typedText(s)} did not show in the focused field${sent?.includes('\n') ? ', after all its lines and the Returns between them were sent' : ''}`, {}); if (r.typed === null && !declared) rec.caveat ??= UNCHECKED; if (nooped(r)) rec.caveat ??= NOOP; rec.menu_open ??= r.menu_open; if (BG && r.unverified && (!rec.unverified || (r.unverified.includes(TERMINAL) && !rec.unverified.includes(TERMINAL)))) rec.unverified = secure(s) ? hush(r.unverified) : r.unverified }
 function nooped(r: { input?: string; effect?: string }) { return (!BG || r.input === 'foreground') && r.effect === 'suspected_noop' }
 function hush(note: string) { return `unverifiable: the password was sent and the target did not confirm it${note.includes(TERMINAL) ? ` (${TERMINAL})` : ''}; do not type it again` }
 async function until(ok: (ws: Win[]) => boolean, ms: number, seed?: Win[]) {
@@ -1155,11 +1155,11 @@ async function act(n: Node) {
 }
 
 // a menu entry with a shortcut takes the shortcut, since an AT-SPI action can open a modal dialog that deadlocks the app on the first key
-async function choose(nodes: Node[], n: Node, rec: { via?: string }, open = false, w: Win | null = null) {
+async function choose(nodes: Node[], n: Node, rec: { via?: string; menu_open?: string }, open = false, w: Win | null = null) {
   const mods = n.shortcut.split('+').slice(0, -1)
   if (OS !== 'darwin' && n.shortcut && (mods.some((x) => x !== 'shift') || /^f\d+$/.test(n.shortcut)) && await timed('act', async () => {
     if (open) for (const _ of menus(nodes, n.parent)) await desk.key('Escape', at(w))
-    try { const k = await desk.key(n.shortcut, at(w)); if (BG && k.unverified) unheard ??= k.unverified; noop ||= nooped(k); rec.via = 'shortcut'; return true } catch (e: unknown) { if (e instanceof Error && (MAY_HAVE_RUN.some((x) => e.message.includes(x)) || e.message.startsWith('declined by the user'))) throw e; return false }
+    try { const k = await desk.key(n.shortcut, at(w)); rec.menu_open ??= k.menu_open; if (BG && k.unverified) unheard ??= k.unverified; noop ||= nooped(k); rec.via = 'shortcut'; return true } catch (e: unknown) { if (e instanceof Error && (MAY_HAVE_RUN.some((x) => e.message.includes(x)) || e.message.startsWith('declined by the user'))) throw e; return false }
   })) return
   rec.via = await act(n)
 }
