@@ -563,6 +563,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 out["launched"] = text_of(&v).into();
                 if self.os == Os::Mac {
                     out["background"] = true.into();
+                    if let Some(pid) = v["structuredContent"]["pid"].as_i64() {
+                        out["pid"] = pid.into();
+                    }
                 }
                 if self.os == Os::Linux {
                     out["scoped"] = adopt(v).await.into();
@@ -8653,6 +8656,7 @@ pub(crate) mod tests {
                 .unwrap();
             let v: Value = serde_json::from_str(&out.text).unwrap();
             assert_eq!(v["background"] == true, background, "{os:?} {v}");
+            assert_eq!(v["pid"] == 7, background, "{os:?} {v}");
             assert_eq!(v["launched"], "Launched TextEdit (pid 7) in background.");
         }
     }
@@ -13822,7 +13826,7 @@ pub(crate) mod tests {
             Ok(match tool {
                 "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "launch_app" => {
-                    json!({"content": [{"type": "text", "text": "Launched TextEdit (pid 7) in background."}]})
+                    json!({"content": [{"type": "text", "text": "Launched TextEdit (pid 7) in background."}], "structuredContent": {"pid": 7}})
                 }
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 98, "window_id": 4, "layer": 0, "z_index": 4, "title": "Cua.AgentCursorOverlay.default", "bounds": {"x": 0.0, "y": 900.0, "width": 100.0, "height": 100.0}},

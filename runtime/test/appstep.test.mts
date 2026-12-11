@@ -365,6 +365,22 @@ test('on macOS an app step with a title never takes a window of another app it n
   assert.deepEqual(focused, [['Untitled', 8]])
 })
 
+test('on macOS an app step with a title whose app name neither the window\'s app nor its bundle holds takes the window of the pid its launch answers', { skip: process.platform !== 'darwin' }, async (t) => {
+  const ws = [{ id: '1', title: 'main.ts - shuttle', role: 'window', pid: 7, active: false, app: 'Code', bundle: 'Visual Studio Code' }]
+  const focused: unknown[] = []; const launched: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(ws)
+    if (tool === 'desk_launch') { launched.push(args.app); return JSON.stringify({ ok: true, launched: 'Launched', background: true, pid: 7 }) }
+    if (tool === 'desk_focus') { focused.push([args.window, args.pid]); for (const w of ws) w.active = w.title === args.window && w.pid === args.pid; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [], truncated: false })
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ app: 'VS Code', title: 'main.ts' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(launched, ['VS Code'])
+  assert.deepEqual(focused, [['main.ts - shuttle', 7]])
+})
+
 test('off macOS an app step with a title takes the titled window whose app is named by its executable, with no launch', { skip: process.platform === 'darwin' }, async (t) => {
   const ws = [{ id: '1', title: 'sales.ods - LibreOffice Calc', role: 'window', pid: 7, active: false, app: 'soffice.bin' }]
   const focused: unknown[] = []; const launched: unknown[] = []
