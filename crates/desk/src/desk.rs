@@ -3667,6 +3667,15 @@ fn holds(n: &Node, (x, y): (f64, f64)) -> Option<bool> {
 }
 
 fn weakest(seen: &mut Option<Value>, out: &Value) {
+    if let Some(note) = out["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["text"].as_str())
+        .find(|t| t.contains(auto::MAC_MENU_OPEN))
+    {
+        seen.get_or_insert_with(|| json!({}))["menu_open"] = note.into();
+    }
     let c = &out["structuredContent"];
     let Some(effect) = c["effect"].as_str() else {
         return;
@@ -3679,12 +3688,14 @@ fn weakest(seen: &mut Option<Value>, out: &Value) {
     {
         return;
     }
-    let mut v = json!({ "effect": effect });
+    let v = seen.get_or_insert_with(|| json!({}));
+    v["effect"] = effect.into();
     let escalation = &c["escalation"];
     if escalation.is_object() {
         v["escalation"] = json!({"reason": escalation["reason"], "target": escalation["target"]});
+    } else if let Some(v) = v.as_object_mut() {
+        v.remove("escalation");
     }
-    *seen = Some(v);
 }
 
 fn with_effect(mut out: Output, effect: Option<Value>) -> Output {
@@ -7228,6 +7239,47 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_confirmed_key_that_left_a_menu_open_says_so_in_menu_open() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(
+            || Ok(Apps),
+            MenuLeftOpen(Behind(Arc::clone(&calls))),
+            Os::Mac,
+        )
+        .background(true);
+        let out: Value = serde_json::from_str(
+            &desk
+                .run("desk_key", json!({"keys": "cmd+s", "pid": 4}))
+                .await
+                .unwrap()
+                .text,
+        )
+        .unwrap();
+        assert_eq!(out["effect"], "confirmed", "{out}");
+        assert_eq!(
+            out["menu_open"],
+            "The File menu this call opened may still be open: press escape on the window before other input. Saved.",
+            "{out}"
+        );
+        assert!(out.get("unverified").is_none(), "{out}");
+        let front = Desk::new(
+            || Ok(Apps),
+            MenuLeftOpen(Behind(Arc::clone(&calls))),
+            Os::Mac,
+        );
+        let out: Value = serde_json::from_str(
+            &front
+                .run("desk_key", json!({"keys": "cmd+s"}))
+                .await
+                .unwrap()
+                .text,
+        )
+        .unwrap();
+        assert!(out["menu_open"].is_string(), "{out}");
+        assert!(out.get("unverified").is_none(), "{out}");
+    }
+
+    #[tokio::test]
     async fn every_input_result_carries_the_driver_effect_and_only_background_input_an_unverified_note()
      {
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -7814,8 +7866,8 @@ pub(crate) mod tests {
         let owned = || {
             let mut f = notepad();
             f.untitled = true;
-            f.top = Some(9);
-            f.listed = Some(9);
+            f.top = Some(8);
+            f.listed = Some(8);
             Ok(f)
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -7831,10 +7883,7 @@ pub(crate) mod tests {
             ),
         ] {
             let err = desk.run(tool, args).await.unwrap_err();
-            assert!(
-                err.ends_with("covers the point; nothing was sent"),
-                "{tool}: {err}"
-            );
+            assert_eq!(err, "Mail covers the point; nothing was sent", "{tool}");
         }
         for tool in ["scroll", "drag", "bring_to_front"] {
             assert!(sent(&calls, tool).is_empty(), "{tool}: {:?}", order(&calls));
@@ -12570,6 +12619,21 @@ pub(crate) mod tests {
         }
     }
 
+    struct MenuLeftOpen(Behind);
+
+    impl Input for MenuLeftOpen {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            let out = self.0.call(tool, args).await?;
+            Ok(match tool {
+                "hotkey" | "press_key" => json!({
+                    "content": [{"type": "text", "text": "The File menu this call opened may still be open: press escape on the window before other input. Saved."}],
+                    "structuredContent": {"effect": "confirmed"}
+                }),
+                _ => out,
+            })
+        }
+    }
+
     struct Topmost(BehindCover);
 
     impl Input for Topmost {
@@ -12608,10 +12672,17 @@ pub(crate) mod tests {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
                 "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
-                "list_windows" => json!({"structuredContent": {"windows": [
-                    {"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled - Notepad", "app_name": "Notepad", "bounds": {"x": 100.0, "y": 50.0, "width": 800.0, "height": 600.0}},
-                    {"pid": 8, "window_id": 2, "layer": 0, "z_index": 2, "title": "Inbox", "app_name": "Mail", "bounds": {"x": 500.0, "y": 0.0, "width": 500.0, "height": 500.0}}
-                ]}}),
+                "list_windows" => {
+                    let windows = [
+                        json!({"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled - Notepad", "app_name": "Notepad", "bounds": {"x": 100.0, "y": 50.0, "width": 800.0, "height": 600.0}}),
+                        json!({"pid": 8, "window_id": 2, "layer": 0, "z_index": 2, "title": "Inbox", "app_name": "Mail", "bounds": {"x": 500.0, "y": 0.0, "width": 500.0, "height": 500.0}}),
+                    ];
+                    let windows: Vec<Value> = windows
+                        .into_iter()
+                        .filter(|w| pid.is_none_or(|p| w["pid"] == p))
+                        .collect();
+                    json!({"structuredContent": {"windows": windows}})
+                }
                 "get_window_state" if pid == Some(8) => json!({"structuredContent": {
                     "screenshot_width": 500, "screenshot_height": 500,
                     "window_bounds": {"width": 500.0, "height": 500.0},

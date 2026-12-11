@@ -23,12 +23,30 @@ test('Windows paths: :base takes the file name, and a saved flow templates a tit
   assert.equal(flow('notepad').steps[2]?.wait, '{{text:base}} - Notepad')
 })
 
-test('a saved flow templates the text an expect step waits for', async (t) => {
+test('a saved flow templates the text an expect step checks', async (t) => {
   const base = answer(() => [notepad])
   await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))
-  const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'a.txt' }, { expect: 'a.txt - Notepad' }] })
+  const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'a.txt' }, { expect: 'the title shows a.txt and the page shows a.txt' }] })
   assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
-  assert.equal(flow('notepad').steps[2]?.expect, '{{text}} - Notepad')
+  assert.equal(flow('notepad').steps[2]?.expect, 'the title shows {{text}} and the page shows {{text}}')
+})
+
+test('a saved flow templates the text a verify step reads', async (t) => {
+  await daemon(t, ({ tool }: { tool: string }) => tool === 'desk_snapshot'
+    ? JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'agent_usage test', states: ['showing'], bounds: [10, 10, 100, 20] }] })
+    : answer(() => [notepad])({ tool }))
+  const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'agent_usage test' }, { verify: 'agent_usage test', timeout_ms: 300 }] })
+  assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
+  assert.equal(flow('notepad').steps[2]?.verify, '{{text}}')
+})
+
+test('a saved flow leaves a placeholder alone when a param value is part of its name', async (t) => {
+  const base = answer(() => [notepad])
+  await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))
+  const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'file' }, { expect: '{{filename}} is visible' }, { wait: '{{filename}} - Notepad', timeout_ms: 300 }], params: { filename: 'a.txt' } })
+  assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
+  assert.equal(flow('notepad').steps[2]?.expect, '{{filename}} is visible')
+  assert.equal(flow('notepad').steps[3]?.wait, '{{filename}} - Notepad')
 })
 
 test('save renames the last flow without git and keeps the params it is given', async (t) => {

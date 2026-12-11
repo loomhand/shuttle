@@ -224,6 +224,22 @@ test('a later step confirms an unconfirmed press only when it reads something th
   }
 })
 
+test('a confirmed save that left a menu open passes and returns the menu note, whether or not a later step checks it', async (t) => {
+  const open = 'The File menu this call opened may still be open: press escape on the window before other input. Saved.'
+  const d = desktop([user(), notepad()], ({ tool }) => {
+    if (tool === 'desk_key') return JSON.stringify({ ok: true, effect: 'confirmed', menu_open: open })
+    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  for (const tail of [[], [{ expect: 'the file is saved' }]]) {
+    const r = await main({ steps: [{ app: 'Notepad' }, { key: 'cmd+s' }, ...tail] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual(r.menu_open, [{ step: 1, note: open }])
+    assert.equal(r.unverified, undefined)
+  }
+})
+
 test('typing the driver could not confirm passes only when a field holds the text more often than before it', async (t) => {
   for (const [after, ok] of [['hi there', false], ['hihi there', true]] as const) {
     let typed = false
