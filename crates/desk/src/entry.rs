@@ -1,6 +1,6 @@
 //! Desktop entries a launch name can repeat, so "libreoffice calc" does not run `libreoffice` on a file named calc.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
@@ -93,9 +93,10 @@ fn dirs() -> Vec<PathBuf> {
     });
     let system =
         crate::env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
-    home.into_iter()
-        .chain(system.split(':').map(str::to_owned))
-        .map(|d| PathBuf::from(d).join("applications"))
+    home.as_deref()
+        .into_iter()
+        .chain(system.split(':'))
+        .map(|d| Path::new(d).join("applications"))
         .collect()
 }
 

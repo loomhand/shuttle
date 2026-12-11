@@ -586,7 +586,8 @@ impl Atspi {
 
     /// The node's live role, name and states, with the reads `extras` asks for; a value has at most `chars` characters.
     pub async fn node(&self, obj: Obj, extras: Extras, chars: usize) -> Result<Node, String> {
-        let r = self.raw(&obj).await?;
+        let mut r = self.raw(&obj).await?;
+        r.name.truncate(r.name.trim_end().len());
         let value = extras
             .values
             .then(|| self.value(&obj, r.role, r.ifaces, chars, extras.tail));
@@ -602,7 +603,7 @@ impl Atspi {
         Ok(Node {
             obj: Rc::new(obj),
             role: r.role,
-            name: r.name.trim_end().to_owned(),
+            name: r.name,
             description: r.description,
             states: r.states,
             ifaces: r.ifaces,

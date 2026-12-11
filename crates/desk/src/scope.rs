@@ -20,7 +20,7 @@ pub async fn adopt(launched: &Value) -> Result<bool, String> {
     let conn = Connection::session()
         .await
         .map_err(|e| format!("connect the session bus: {e}"))?;
-    let pids = tokio::task::spawn_blocking(move || own_tree(&roots))
+    let pids = tokio::task::spawn_blocking(move || own_tree(roots))
         .await
         .map_err(|e| format!("walk the launch: {e}"))?;
     if pids.is_empty() {
@@ -53,12 +53,12 @@ fn roots(s: &Value) -> Vec<u32> {
     out
 }
 
-fn own_tree(roots: &[u32]) -> Vec<u32> {
+fn own_tree(roots: Vec<u32>) -> Vec<u32> {
     let Some(own) = cgroup(std::process::id()) else {
         return Vec::new();
     };
     let mut seen = BTreeSet::new();
-    let mut todo = roots.to_vec();
+    let mut todo = roots;
     while let Some(p) = todo.pop() {
         if seen.insert(p) {
             todo.extend(children(p));
@@ -147,10 +147,10 @@ mod tests {
             .expect("spawn sleep");
         let me = std::process::id();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut tree = own_tree(&[me]);
+        let mut tree = own_tree(vec![me]);
         while !tree.contains(&child.id()) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            tree = own_tree(&[me]);
+            tree = own_tree(vec![me]);
         }
         assert!(tree.contains(&me) && tree.contains(&child.id()), "{tree:?}");
         child.kill().expect("kill sleep");
