@@ -196,6 +196,23 @@ pub fn ask() {
     unsafe { CGRequestListenEventAccess() };
 }
 
+pub(crate) fn watch() {
+    WATCHED.call_once(|| {
+        // SAFETY: the observer is a function that lives as long as the process.
+        unsafe {
+            CFNotificationCenterAddObserver(
+                CFNotificationCenterGetDistributedCenter(),
+                std::ptr::null(),
+                switched,
+                kTISNotifySelectedKeyboardInputSourceChanged,
+                std::ptr::null(),
+                DELIVER_IMMEDIATELY,
+            );
+        }
+    });
+    *lock(&LAYOUT) = layout();
+}
+
 extern "C" fn heard(
     _proxy: *mut c_void,
     kind: u32,
@@ -216,23 +233,6 @@ extern "C" fn heard(
         let _ = seen.tx.send(input);
     }
     event
-}
-
-pub(crate) fn watch() {
-    WATCHED.call_once(|| {
-        // SAFETY: the observer is a function that lives as long as the process.
-        unsafe {
-            CFNotificationCenterAddObserver(
-                CFNotificationCenterGetDistributedCenter(),
-                std::ptr::null(),
-                switched,
-                kTISNotifySelectedKeyboardInputSourceChanged,
-                std::ptr::null(),
-                DELIVER_IMMEDIATELY,
-            );
-        }
-    });
-    *lock(&LAYOUT) = layout();
 }
 
 fn layout() -> Vec<u32> {
