@@ -120,7 +120,7 @@ pub(crate) fn hand(gesture: Gesture, stop: &AtomicBool) -> Result<bool, String> 
     }
 }
 
-pub(crate) fn check_grab((pid, window): (i64, i64), active: bool) -> Result<(), String> {
+pub(crate) fn check_grab((pid, window): (i64, i64)) -> Result<(), String> {
     let Ok((conn, n)) = x11rb::connect(None) else {
         return Ok(());
     };
@@ -129,10 +129,10 @@ pub(crate) fn check_grab((pid, window): (i64, i64), active: bool) -> Result<(), 
     let (root, mask) = (screen.root, setup.resource_id_mask);
     let size = (screen.width_in_pixels, screen.height_in_pixels);
     let held = keyboard_held(&conn, root);
-    let popups = if held {
-        popups(&conn, root, size)
+    let (popups, active) = if held {
+        (popups(&conn, root, size), active_window(&conn, root))
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
     grab_verdict(
         held,
@@ -508,6 +508,22 @@ fn popups(conn: &RustConnection, root: Window, size: (u16, u16)) -> Vec<(Window,
         .collect()
 }
 
+fn active_window(conn: &RustConnection, root: Window) -> Option<Window> {
+    let atom = conn
+        .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    conn.get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?
+        .value32()?
+        .next()
+        .filter(|w| *w != 0)
+}
+
 fn on_screen(x: i16, y: i16, width: u16, height: u16, (sw, sh): (u16, u16)) -> bool {
     let (x, y, w, h) = (
         i32::from(x),
@@ -524,11 +540,12 @@ fn grab_verdict(
     window: Option<Window>,
     pid: Option<u32>,
     mask: u32,
-    active: bool,
+    active: Option<Window>,
 ) -> Result<(), String> {
     if !held {
         return Ok(());
     }
+    let active = window.is_some() && active == window;
     let owned = |&(w, p): &(Window, Option<u32>)| {
         window.is_some_and(|t| w & !mask == t & !mask) || (p.is_some() && p == pid)
     };
@@ -648,8 +665,15 @@ mod tests {
     #[test]
     fn a_held_grab_refuses_another_app_s_popup_and_with_no_popup_a_window_that_was_raised() {
         let (mask, target, pid) = (0x1f_ffff, 0x0360_0005, Some(42));
-        let verdict = |held, popups: &[(Window, Option<u32>)], active| {
-            grab_verdict(held, popups, Some(target), pid, mask, active)
+        let verdict = |held, popups: &[(Window, Option<u32>)], active: bool| {
+            grab_verdict(
+                held,
+                popups,
+                Some(target),
+                pid,
+                mask,
+                active.then_some(target),
+            )
         };
         let foreign = [(0x0360_0009, Some(42)), (0x0440_0003, Some(77))];
         for active in [true, false] {
@@ -664,12 +688,26 @@ mod tests {
             );
             let err = verdict(true, &[(0x0440_0003, None)], active).unwrap_err();
             assert!(err.contains("(window 0x4400003)"), "{err}");
-            assert!(grab_verdict(true, &[(0x0360_0009, None)], None, pid, mask, active).is_err());
+            assert!(
+                grab_verdict(
+                    true,
+                    &[(0x0360_0009, None)],
+                    None,
+                    pid,
+                    mask,
+                    active.then_some(target)
+                )
+                .is_err()
+            );
         }
         assert_eq!(verdict(true, &[], true), Ok(()));
         assert_eq!(
             verdict(true, &[], false),
             Err("nothing was sent: another application holds the keyboard, as a password prompt does, so keys would go to it; close that prompt or menu and retry".to_owned())
+        );
+        assert_eq!(
+            grab_verdict(true, &[], None, pid, mask, None),
+            verdict(true, &[], false)
         );
     }
 
