@@ -603,3 +603,16 @@ test('a flow file without saved_at or params stays out of the index, and the flo
   assert.match(index, /^good\(\) once: key ctrl\+s$/m)
   assert.doesNotMatch(index, /broken/)
 })
+
+test('the partial result after the last step says every step ran', async (t) => {
+  const run = mkdtempSync(`${tmpdir()}/run-`)
+  process.env.SHUTTLE_RUN = run
+  const partial = ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main
+  delete process.env.SHUTTLE_RUN
+  await daemon(t, answer(() => [notepad]))
+  const r = await partial({ steps: [{ wait: 'Notepad', timeout_ms: 300 }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  const left = JSON.parse(readFileSync(`${run}/result.json`, 'utf8')) as { done: number; escalate: { reason: string } }
+  assert.equal(left.done, 1)
+  assert.equal(left.escalate.reason, 'the run ended after its last step, before the plan was checked and saved')
+})

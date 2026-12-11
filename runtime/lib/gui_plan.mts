@@ -225,7 +225,7 @@ async function perform(p: Params): Promise<Result> {
   if (held && !held.dirty) putPending({ ...held, dirty: true })
   const left = () => {
     const at = (p.start ?? 0) + trace.length
-    try { if (RUN) writeFileSync(`${RUN}/result.json`, JSON.stringify({ ok: false, done: at, trace, escalate: { step: at, plan_step: plan[at] && unrecorded(plan[at]), reason: `the run ended during step ${at}: the steps before it ran, and step ${at} may have acted in part` }, ...noted(recs) })) } catch {}
+    try { if (RUN) writeFileSync(`${RUN}/result.json`, JSON.stringify({ ok: false, done: at, trace, escalate: { step: at, plan_step: plan[at] && unrecorded(plan[at]), reason: plan[at] ? `the run ended during step ${at}: the steps before it ran, and step ${at} may have acted in part` : 'the run ended after its last step, before the plan was checked and saved' }, ...noted(recs) })) } catch {}
   }
   left()
   for (const [i, planned] of plan.entries()) {
