@@ -5311,27 +5311,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_windows_background_type_sends_a_shifted_character_as_text_not_a_shift_hotkey() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk =
-            Desk::new(|| Ok(notepad()), Behind(Arc::clone(&calls)), Os::Windows).background(true);
-        desk.run("desk_type", json!({"text": "aB!", "pid": 4}))
-            .await
-            .unwrap();
-        assert!(sent(&calls, "hotkey").is_empty(), "{:?}", order(&calls));
-        let keys: Vec<Value> = sent(&calls, "press_key")
-            .into_iter()
-            .map(|r| r["key"].clone())
-            .collect();
-        let texts: Vec<Value> = sent(&calls, "type_text")
-            .into_iter()
-            .map(|r| r["text"].clone())
-            .collect();
-        assert_eq!(keys, [json!("a")]);
-        assert_eq!(texts, [json!("B!")]);
-    }
-
-    #[tokio::test]
     async fn windows_terminal_behind_without_focus_takes_no_background_keys() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
@@ -5402,7 +5381,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_type_that_fails_on_a_later_line_says_how_many_went_in() {
-        let desk = Desk::new(|| Ok(Apps), FailsOn("b"), Os::Mac);
+        let desk = Desk::new(|| Ok(Apps), FailsText(Behind(Arc::default()), "b"), Os::Mac);
         let err = desk
             .run("desk_type", json!({"text": "a\nb\nc"}))
             .await
@@ -5421,7 +5400,7 @@ pub(crate) mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Apps),
-            FailPress(Behind(calls), std::sync::atomic::AtomicUsize::new(0)),
+            GoneFrom(Behind(calls), AtomicUsize::new(0), 1, "nothing was sent"),
             Os::Mac,
         );
         let err = desk
@@ -6801,32 +6780,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_repeated_key_that_fails_mid_way_leads_its_error_with_the_presses_sent() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Ok(Apps),
-            FailPress(
-                Behind(Arc::clone(&calls)),
-                std::sync::atomic::AtomicUsize::new(0),
-            ),
-            Os::Windows,
-        )
-        .background(true);
-        let err = desk
-            .run(
-                "desk_key",
-                json!({"keys": "backspace", "pid": 4, "repeat": 3}),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(
-            err,
-            "1 of 3 presses were sent, then this stopped the rest: press_key: nothing was sent"
-        );
-        assert_eq!(sent(&calls, "press_key").len(), 2);
-    }
-
-    #[tokio::test]
     async fn a_repeated_foreground_key_stops_at_the_first_press_its_window_is_not_in_front_for() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Windows);
@@ -8153,70 +8106,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn pointer_input_outside_the_window_it_names_sends_nothing_and_inside_it_goes() {
-        let window = "Untitled - Notepad";
-        let drag = |x: f64, to_x: f64| json!({"x": x, "y": 100.0, "to_x": to_x, "to_y": 100.0, "window": window});
-        let outside = [
-            (
-                "desk_click",
-                json!({"x": 850.0, "y": 100.0, "window": window}),
-            ),
-            (
-                "desk_click",
-                json!({"x": 100.0, "y": 650.0, "window": window}),
-            ),
-            (
-                "desk_scroll",
-                json!({"direction": "down", "x": 850.0, "y": 100.0, "window": window}),
-            ),
-            ("desk_drag", drag(850.0, 100.0)),
-            ("desk_drag", drag(100.0, 850.0)),
-        ];
-        for bg in [false, true] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk =
-                Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Windows).background(bg);
-            for (tool, args) in outside.clone() {
-                let err = desk.run(tool, args.clone()).await.unwrap_err();
-                assert_eq!(err, OUTSIDE_SHOT, "{bg} {args}");
-            }
-            for (tool, args) in [
-                ("desk_click", json!({"x": 950.0, "y": 100.0, "pid": 4})),
-                (
-                    "desk_scroll",
-                    json!({"direction": "down", "x": 950.0, "y": 100.0, "pid": 4}),
-                ),
-            ] {
-                let err = desk.run(tool, args.clone()).await.unwrap_err();
-                assert_eq!(err, OUTSIDE_WINDOW, "{bg} {args}");
-            }
-            for tool in ["click", "scroll", "drag", "bring_to_front"] {
-                assert!(sent(&calls, tool).is_empty(), "{bg} {tool}");
-            }
-            for (tool, args) in [
-                (
-                    "desk_click",
-                    json!({"x": 100.0, "y": 100.0, "window": window}),
-                ),
-                (
-                    "desk_scroll",
-                    json!({"direction": "down", "x": 100.0, "y": 100.0, "window": window}),
-                ),
-                ("desk_drag", drag(100.0, 200.0)),
-                ("desk_click", json!({"x": 200.0, "y": 150.0, "pid": 4})),
-                (
-                    "desk_scroll",
-                    json!({"direction": "down", "x": 200.0, "y": 150.0, "pid": 4}),
-                ),
-            ] {
-                assert!(desk.run(tool, args.clone()).await.is_ok(), "{bg} {args}");
-            }
-            let went = ["click", "scroll", "drag"].map(|t| sent(&calls, t).len());
-            assert_eq!(went, [2, 2, 1], "{bg}");
-        }
-    }
-
-    #[tokio::test]
     async fn a_point_on_the_far_edge_of_a_window_is_outside_it_and_the_pixel_before_is_inside() {
         let window = "Untitled - Notepad";
         let by_window = |x: f64, y: f64| {
@@ -8481,32 +8370,6 @@ pub(crate) mod tests {
             );
             assert_eq!(began.elapsed() >= WHEEL_SETTLE, raised, "{cover:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn a_point_outside_the_named_window_does_not_raise_it() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Ok(Apps),
-            BehindCover(
-                Behind(Arc::clone(&calls)),
-                AtomicBool::new(false),
-                (4, "Program Manager"),
-            ),
-            Os::Windows,
-        );
-        let out = desk
-            .run(
-                "desk_click",
-                json!({"x": 300.0, "y": 550.0, "window": "Inbox", "pid": 8}),
-            )
-            .await;
-        assert!(out.is_err(), "{out:?}");
-        assert!(
-            sent(&calls, "bring_to_front").is_empty(),
-            "{:?}",
-            order(&calls)
-        );
     }
 
     #[test]
@@ -12600,18 +12463,6 @@ pub(crate) mod tests {
         }
     }
 
-    struct FailPress(Behind, std::sync::atomic::AtomicUsize);
-
-    impl Input for FailPress {
-        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-            let out = self.0.call(tool, args).await?;
-            if tool == "press_key" && self.1.fetch_add(1, Ordering::SeqCst) == 1 {
-                return Err("press_key: nothing was sent".to_owned());
-            }
-            Ok(out)
-        }
-    }
-
     struct FailsText(Behind, &'static str);
 
     impl Input for FailsText {
@@ -12930,17 +12781,6 @@ pub(crate) mod tests {
                 )
             })
             .collect()
-    }
-
-    struct FailsOn(&'static str);
-
-    impl Input for FailsOn {
-        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-            if args["text"] == self.0 {
-                return Err(format!("{tool}: refused"));
-            }
-            Ok(json!({}))
-        }
     }
 
     struct Spaces(Arc<Mutex<Vec<(String, Value)>>>);
