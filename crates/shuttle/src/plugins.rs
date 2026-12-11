@@ -401,6 +401,14 @@ mod tests {
                 service("other", json!([tool("desk_files")])),
             ),
             (
+                "24-reserved-safety.json",
+                service("other", json!([tool("safety_stop")])),
+            ),
+            (
+                "24-reserved-model.json",
+                service("other", json!([tool("model_ask")])),
+            ),
+            (
                 "25-run-suffix.json",
                 service("other", json!([tool("other_run")])),
             ),
