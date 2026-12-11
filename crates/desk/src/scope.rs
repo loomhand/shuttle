@@ -17,6 +17,9 @@ pub async fn adopt(launched: &Value) -> Result<bool, String> {
     let Some(&pid) = roots.last() else {
         return Ok(false);
     };
+    let conn = Connection::session()
+        .await
+        .map_err(|e| format!("connect the session bus: {e}"))?;
     let pids = tokio::task::spawn_blocking(move || own_tree(&roots))
         .await
         .map_err(|e| format!("walk the launch: {e}"))?;
@@ -24,9 +27,6 @@ pub async fn adopt(launched: &Value) -> Result<bool, String> {
         return Ok(true);
     }
     let unit = unit_name(s["name"].as_str().unwrap_or("app"), pid);
-    let conn = Connection::session()
-        .await
-        .map_err(|e| format!("connect the session bus: {e}"))?;
     let properties = [
         ("PIDs", Variant::from(pids)),
         ("CollectMode", Variant::from("inactive-or-failed")),
