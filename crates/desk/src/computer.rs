@@ -138,6 +138,7 @@ pub struct Computer {
     hand: Hand,
     last: Mutex<HashMap<String, Snapshot>>,
     input: Arc<Mutex<()>>,
+    taken: Arc<AtomicU64>,
     /// The MIT-SHM grabber, opened on first use and again after a failure.
     grabber: std::sync::Mutex<Option<Grabber>>,
     /// Titles of the windows an action opened, to name them when they close.
@@ -165,6 +166,7 @@ impl Computer {
             hand: crate::desk::HAND,
             last: Mutex::new(HashMap::new()),
             input: Arc::new(Mutex::new(())),
+            taken: Arc::default(),
             grabber: std::sync::Mutex::new(None),
             titles: std::sync::Mutex::new(HashMap::new()),
             scales: std::sync::Mutex::new(HashMap::new()),
@@ -180,6 +182,11 @@ impl Computer {
 
     pub fn turn(mut self, turn: Arc<Mutex<()>>) -> Self {
         self.input = turn;
+        self
+    }
+
+    pub fn taken(mut self, taken: Arc<AtomicU64>) -> Self {
+        self.taken = taken;
         self
     }
 
@@ -1148,7 +1155,7 @@ impl Computer {
 
     fn volatile(&self) -> &Volatile {
         self.volatile
-            .get_or_init(|| Volatile::start(Arc::clone(&self.input)))
+            .get_or_init(|| Volatile::start(Arc::clone(&self.input), Arc::clone(&self.taken)))
     }
 
     /// The windows that opened, closed or moved between `before` and `after`, and a new front window.

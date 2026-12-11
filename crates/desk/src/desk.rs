@@ -229,6 +229,7 @@ pub struct Desk<B, D> {
     driver: D,
     os: Os,
     acting: Arc<tokio::sync::Mutex<()>>,
+    taken: Arc<std::sync::atomic::AtomicU64>,
     turn_wait: Duration,
     read: std::sync::Mutex<Option<Read>>,
     session: tokio::sync::Mutex<()>,
@@ -256,6 +257,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             driver,
             os,
             acting: Arc::new(tokio::sync::Mutex::new(())),
+            taken: Arc::default(),
             turn_wait: TURN_WAIT,
             read: std::sync::Mutex::new(None),
             session: tokio::sync::Mutex::new(()),
@@ -298,6 +300,10 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Arc::clone(&self.acting)
     }
 
+    pub fn taken(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.taken)
+    }
+
     /// Whether a background action refused before any input runs once more in the foreground.
     pub fn auto(mut self, on: bool) -> Self {
         self.auto = on;
@@ -338,6 +344,8 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             let turn = tokio::time::timeout(self.turn_wait, self.acting.clone().lock_owned())
                 .await
                 .map_err(|_| BUSY.to_owned())?;
+            self.taken
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if tool != "desk_type" {
                 *lock(&self.clicked) = None;
             }
