@@ -1926,7 +1926,6 @@ impl Computer {
         if let Some(g) = human_gesture(name, &args).filter(|_| self.os == Os::Linux)
             && let Some(pressed) = human_press(self.hand, g).await?
         {
-            self.driver.stamp();
             return Ok(pressed);
         }
         let mut v = self.reply(name, &args).await?;
