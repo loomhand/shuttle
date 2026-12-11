@@ -2770,6 +2770,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let want = window.unwrap_or_default().trim().to_lowercase();
         let unique = windows
             .iter()
+            .filter(|w| pid.is_none_or(|p| w.pid == Some(p)))
             .filter(|w| w.title.to_lowercase().contains(&want))
             .count()
             == 1;
