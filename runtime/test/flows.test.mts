@@ -12,6 +12,11 @@ const answer = (wins: () => object[]) => ({ tool }: { tool: string }) => {
   if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }] })
   return '{"ok":true}'
 }
+const recorder = async () => {
+  const run = mkdtempSync(`${tmpdir()}/run-`)
+  process.env.SHUTTLE_RUN = run
+  try { return { run, partial: ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main } } finally { delete process.env.SHUTTLE_RUN }
+}
 const flow = (name: string) => JSON.parse(readFileSync(`${process.env.SHUTTLE_FLOWS}/${name}.json`, 'utf8')) as { params: Record<string, string>; steps: Record<string, unknown>[] }
 
 test('Windows paths: :base takes the file name, and a saved flow templates a title that holds a typed path\'s file name', async (t) => {
@@ -155,10 +160,7 @@ test('each caller extends and saves only its own chain, a run that names no call
 })
 
 test('a plain type whose desk reply says it went into a password field is kept out of the chain record, a saved flow, the run log and the partial result, and saving the plan again types nothing', async (t) => {
-  const run = mkdtempSync(`${tmpdir()}/run-`)
-  process.env.SHUTTLE_RUN = run
-  const partial = ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_RUN
+  const { run, partial } = await recorder()
   const typed: unknown[] = []; let guarded = true
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_type') { typed.push(args.text); return JSON.stringify({ ok: true, ...(guarded ? { protected: true } : {}) }) }
@@ -192,10 +194,7 @@ test('a plain type the device found in a password field and could not check keep
 })
 
 test('a plain line typed with its Return into a field the step\'s own read shows as a focused password field is sealed before it goes out and sent as a secret line is', async (t) => {
-  const run = mkdtempSync(`${tmpdir()}/run-`)
-  process.env.SHUTTLE_RUN = run
-  const partial = ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_RUN
+  const { run, partial } = await recorder()
   const field = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: '', states: ['showing', 'focused', 'protected'] }
   const sent: unknown[][] = []
   for (const step of [{ type: 'hunter14\n', secret: true }, { type: 'hunter14\n' }]) {
@@ -218,10 +217,7 @@ test('a plain line typed with its Return into a field the step\'s own read shows
 })
 
 test('a plain type whose desk call fails after finding a password field is kept out of the escalation, the partial result and the records', async (t) => {
-  const run = mkdtempSync(`${tmpdir()}/run-`)
-  process.env.SHUTTLE_RUN = run
-  const partial = ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_RUN
+  const { run, partial } = await recorder()
   const failed = 'type_text: the device did not acknowledge the clipboard set, so the line was not pasted (into a password field)'
   await daemon(t, ({ tool }) => tool === 'desk_type' ? { text: failed, error: true } : answer(() => [notepad])({ tool }))
   const r = await partial({ steps: [{ app: 'Notepad' }, { type: 'hunter15' }] })
@@ -405,10 +401,7 @@ test('a literal value set into a password field that reads back otherwise stops 
 })
 
 test('a set marked secret into a field that is not protected keeps its value and read-back out of the run log, the partial result, the chain record, a saved flow and the escalation', async (t) => {
-  const run = mkdtempSync(`${tmpdir()}/run-`)
-  process.env.SHUTTLE_RUN = run
-  const partial = ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_RUN
+  const { run, partial } = await recorder()
   let value = ''; let lands = true
   const field = () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'Token', states: ['showing'], value })
   const shown: string[] = []
@@ -473,10 +466,7 @@ test('a flow saved with the password of a set into a password field drops it whe
 })
 
 test('a literal value set as a secret or into a password field is in no partial result, stop report or reason of the next step', async (t) => {
-  const run = mkdtempSync(`${tmpdir()}/run-`)
-  process.env.SHUTTLE_RUN = run
-  const partial = ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_RUN
+  const { run, partial } = await recorder()
   let value: string | undefined; let stale = false; let typed = false
   const field = () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'Password', states: ['showing', 'protected'], ...(value === undefined ? {} : { value }) })
   const shown: string[] = []
@@ -605,10 +595,7 @@ test('a flow file without saved_at or params stays out of the index, and the flo
 })
 
 test('the partial result after the last step says every step ran', async (t) => {
-  const run = mkdtempSync(`${tmpdir()}/run-`)
-  process.env.SHUTTLE_RUN = run
-  const partial = ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_RUN
+  const { run, partial } = await recorder()
   await daemon(t, answer(() => [notepad]))
   const r = await partial({ steps: [{ wait: 'Notepad', timeout_ms: 300 }] })
   assert.equal(r.ok, true, JSON.stringify(r))
