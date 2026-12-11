@@ -3889,8 +3889,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let adb = dir.path().join("adb");
         script(&adb, "#!/bin/sh\nsleep 30\n");
-        std::fs::set_permissions(&adb, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
         let (android, _peer) = session(adb.to_str().unwrap()).await;
         android.owed.store(true, Ordering::Relaxed);
         let started = std::time::Instant::now();
