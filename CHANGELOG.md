@@ -14,6 +14,10 @@
 - **`gui_plan`: saving a flow templates `verify` too.** A `verify` step that read the text an earlier step typed or set kept that text as written, so a replay with other params looked for the old text and failed there. It now gets the same `{{param}}` as the other fields. Cost: none at run time.
 - **macOS: a save that left a menu open says so.** When a key such as `cmd+s` went through the app's menu and saved, but the driver could not confirm that the menu closed, its reply said the menu may still be open and Escape should be pressed on the window before other input; `desk` dropped that note whenever the save was confirmed. `desk` `key` results now carry it as `menu_open`, and a `gui_plan` result lists such steps in `menu_open: [{step, note}]`. A plan's outcome does not change. Cost: one substring search per text block of an input reply.
 
+- **macOS: stopping a recording no longer waits for the event tap thread.** The stop, from the hotkey, the menu or a call, joined the tap's thread, which can be in its run-loop turn or an accessibility read for about a second, and from the menu that held the main thread. The thread now ends on its own and frees its state when it sees the stop. Cost: none.
+- **A stop signal while the daemon starts ends it through the normal stop.** `serve` registered SIGTERM, SIGINT and SIGHUP only after it bound its socket and started the driver and services, up to about 16 s; a signal in that window ended the daemon at once and left the driver and services running until the next daemon stopped them. The handlers are now in place before the bind, so the start runs out and the stop path ends them. Cost: none.
+- **MCP tool descriptions name what the tools take.** The `desk` description now names the hit test at a point, the screen size and the macOS web tree hold, the `screenshot` schema takes `pid` with `window`, and the `usage` description names `escalations`. Cost: none.
+
 ## 0.1.67 - 2026-12-11
 
 - **macOS: `act` with `select` answers ok only when the element then reads as selected.** It set the element's selected state and answered ok whenever the accessibility call succeeded, so a web menu item, such as a React menu's `Edit`, answered ok and nothing happened. It now reads the state back for up to 300 ms, since a web page applies the selection after the call, and answers `ok: false` when the element does not read as selected; a menu item takes `action` or `click`. `press` on a tree item (an outline row) that does not take the selection now goes on to click it or run its action, where it answered ok; a tab or radio button runs its press action as before. Cost: one attribute read when the element reads as selected at once; up to 300 ms on an element that does not take the selection.
@@ -225,7 +229,6 @@
   - app step: with TextEdit running, `{app: "TextEdit"}` took one of its windows in 13 and 14 ms with no launch, and `{app: "文本编辑"}` in 16 ms (0.1.55 failed after 8 s with `app "TextEdit" has no window`); `desk windows` gave every TextEdit window `bundle: "TextEdit"` and none to an app whose bundle has its name;
   - app allowlist: with `apps = ["TextEdit"]`, `desk windows` listed only TextEdit's windows, a click on System Settings was refused as `系统设置 is not in the app allowlist` with nothing sent, a screenshot masked System Settings and the desktop and kept TextEdit, and a `gui_plan` on TextEdit passed; `apps = ["文本编辑"]` admitted the same windows and passed the same plan; `apps = ["Safari"]` and `apps = ["Safari浏览器"]` each admitted Safari alone;
   - the input-call, recorder, URL step and Secure Keyboard Entry changes match the same `bundle` field by name, and are covered by unit tests only.
-
 
 ## 0.1.56 - 2026-11-16
 
@@ -820,9 +823,9 @@
   - the screen size comes from `wm size`, read once (restart the daemon after an override), in its natural orientation: a portrait phone turned sideways gets swapped `screen` axes, the portrait default `shot` crop, full-screen windows listed as dialogs, and portrait-sized scrolls and list swipes, while taps and swipes at absolute points pass through; `su` is optional, and without it the paste runs as adb's shell uid, which takes the upstream scrcpy server.
   - an element is tapped in the middle of its part inside the lists that scroll it and the screen, so a row half under an app's own toolbar is tapped where it shows; a row clipped away is off the screen: `computer_state` leaves it out and `press` scrolls to it;
   - the UI server connects UiAutomation with `FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES`, so accessibility services the user enabled stay bound while it runs; before, Android unbound all of them for the whole session.
+  - a UI server that exits before it prints `ready` is reported with its exit status, the last 4 KiB of its stderr and the last `cb.Ui` abort message in the device's crash log buffer, labelled as possibly from an earlier start (a wrong `ui_jar` gives `ClassNotFoundException: cb.Ui`), or `see adb logcat` when there is none;
 
   The linux archives carry the UI server as `android/cb-ui.jar`, built in the release from `android/ui` with a pinned JDK and checked byte for byte across two builds; an `[android]` section without `ui_jar` takes that jar.
-  - a UI server that exits before it prints `ready` is reported with its exit status, the last 4 KiB of its stderr and the last `cb.Ui` abort message in the device's crash log buffer, labelled as possibly from an earlier start (a wrong `ui_jar` gives `ClassNotFoundException: cb.Ui`), or `see adb logcat` when there is none;
 
   Tested on redroid 16; a stock phone is untested.
 - **Shared endpoint.** `[daemon] socket_group` opens the daemon's unix socket to one group's members (mode 0660, owned by the group) on macOS and Linux; unset, it stays 0600. Every member can then use the daemon as its user does ([docs/safety.md](docs/safety.md#a-shared-endpoint)). The Windows pipe stays with its user, and the setting fails the file there.
