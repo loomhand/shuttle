@@ -1281,7 +1281,32 @@ fn perform(el: &CFType, action: &'static str) -> bool {
 
 /// Whether `el` took its press; an app that does not answer in time, as one in the modal loop the press opened, has taken it.
 fn pressed(el: &CFType) -> bool {
-    matches!(perform_code(el, "AXPress"), AX_SUCCESS | AX_CANNOT_COMPLETE)
+    let top = attr(el, "AXTopLevelUIElement");
+    let asked = Instant::now();
+    taken(perform_code(el, "AXPress"), asked.elapsed(), || {
+        top.is_some_and(|w| closed(&w))
+    })
+}
+
+fn taken(code: i32, waited: Duration, closed: impl FnOnce() -> bool) -> bool {
+    match code {
+        AX_SUCCESS => true,
+        AX_CANNOT_COMPLETE => late(waited) || closed(),
+        _ => false,
+    }
+}
+
+fn closed(window: &CFType) -> bool {
+    let until = Instant::now() + SELECT_SETTLE;
+    loop {
+        if attr(window, "AXRole").is_none() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(SELECT_POLL);
+    }
 }
 
 fn perform_code(el: &CFType, action: &'static str) -> i32 {
@@ -1706,6 +1731,17 @@ fn text(v: &CFType, chars: usize, tail: bool) -> String {
 mod tests {
     use super::*;
     use crate::model::MAX_IDS;
+
+    #[test]
+    fn a_press_counts_as_taken_when_it_succeeds_runs_out_its_time_or_closes_its_window() {
+        assert!(taken(AX_SUCCESS, Duration::ZERO, || false));
+        assert!(taken(AX_CANNOT_COMPLETE, MESSAGING_TIMEOUT, || false));
+        assert!(taken(AX_CANNOT_COMPLETE, Duration::from_millis(5), || true));
+        assert!(!taken(AX_CANNOT_COMPLETE, Duration::from_millis(5), || {
+            false
+        }));
+        assert!(!taken(-25202, MESSAGING_TIMEOUT, || true));
+    }
 
     #[test]
     fn a_window_takes_the_bundle_of_its_app_only_from_that_bundle_s_main_executable() {
