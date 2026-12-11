@@ -131,6 +131,7 @@ const UNCHECKED = 'the text was sent, and the device did not check that it showe
 const UNREAD_SECRET = 'the value was sent to the password field, and the field reads back nothing, so it was not checked: do not set it again; no later step read what it unlocks'
 const OFF_SPACE = 'is on another Space'
 const MAY_HAVE_RUN = ['input_delivery_stalled:', 'closed the connection without an answer', 'timed out']
+const NAME_REFUSED = ['No installed macOS app found for name', 'matches several installed macOS apps']
 const TOGGLE_UNREAD = 'the menu toggle was pressed, and its state after the press could not be read; no later step read it back'
 const SHORTCUT_VERBS: Record<string, string> = { 'ctrl+n': 'new', 'ctrl+s': 'save', 'ctrl+shift+s': 'save as', 'ctrl+o': 'open' }
 const known = new Set<string>()
@@ -1415,23 +1416,27 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const app = norm(s.app)
     const pkg = !s.title && ANDROID_PACKAGE.test(s.app)
     const titled = (w: Win) => pkg ? w.title === s.app || w.title.endsWith(` - ${s.app}`) : worded(w.title, name)
-    const named = (w: Win) => !s.title && [w.app, w.bundle].some((a) => !!a && worded(a, app))
+    const near = (w: Win) => [w.app, w.bundle].some((a) => !!a && worded(a, app))
+    const named = (w: Win) => !s.title && near(w) && !theirs(w)
     const own = (w: Win) => titled(w) || (word && (ownedBy(w.pid, name) || entries.some((e) => worded(w.title, e))))
+    const stuck = (w: Win) => own(w) || (!s.title && near(w))
     const rank = (w: Win) => { const of = [w.app, w.bundle].filter((a): a is string => !!a); return (of.some((a) => norm(a) === app) ? 0 : of.some((a) => worded(a, app)) ? 2 : 4) + (norm(w.title) === name ? 0 : 1) }
-    const theirs = (w: Win) => OS === 'darwin' && (!!w.app || !!w.bundle) && rank(w) >= 4 && !(started?.pid != null && w.pid === started.pid)
-    const mine = (ws: Win[]) => s.title ? ws.filter((w) => titled(w) && !theirs(w)).sort((a, b) => rank(a) - rank(b)) : [...ws.filter(named), ...ws.filter(own)]
+    let loose = false
+    const theirs = (w: Win) => OS === 'darwin' && (!!w.app || !!w.bundle) && !(loose && !s.title) && rank(w) >= (loose ? 4 : 2) && !(started?.pid != null && w.pid === started.pid)
+    const mine = (ws: Win[]) => s.title ? ws.filter((w) => titled(w) && !theirs(w)).sort((a, b) => rank(a) - rank(b)) : [...ws.filter(named).sort((a, b) => rank(a) - rank(b)), ...ws.filter((w) => own(w) && !theirs(w))]
     let started: Awaited<ReturnType<typeof desk.launch>> | undefined; let read = ws
     const has = async () => { const ws = read = await desk.windows(); return mine(ws)[0] ?? (s.title ? undefined : started?.running ? ws.find((w) => w.title === started?.title && w.pid === started?.pid) : launched ? ws.find((w) => w.title && !before.has(w.id) && (!pids.has(w.pid) || (!!w.app && terms(w.app).some((x) => terms(app).includes(x))))) : undefined) }
     const owned = mine(ws); let w = (BG ? owned.find((x) => !!x.title.trim()) : undefined) ?? owned[0] ?? (s.url ? ws.find((x) => x.stale && [x.app, x.bundle].some((a) => !!a && ` ${words(app)}`.endsWith(` ${words(a)}`))) : undefined)
-    const hung = w ? (w.stale ? w : null) : await desk.unanswered().catch(() => null)
-    if (hung && (hung === w || own(hung) || named(hung))) throw new Surprise(unresponsive(s.app, hung), { window: hung.title, windows: titles(ws) })
+    const hung = w ? (w.stale ? w : null) : ws.find((x) => x.stale && stuck(x) && !(s.title && rank(x) >= 4)) ?? await desk.unanswered().catch(() => null)
+    if (hung && (hung === w || stuck(hung))) throw new Surprise(unresponsive(s.app, hung), { window: hung.title, windows: titles(ws) })
     if (s.url) { await openPage(s.app, s.url, rec); return }
     let listed: Awaited<ReturnType<typeof desk.focus>> | null = null
     if (!w && word && !BG) for (const pid of running(name)) if ((listed = await desk.focus(s.app, pid).catch(() => null))) break
     if (listed) { known.add(listed.title); rec.window = lastSeen = listed.title; return }
     if (!w) {
       const t0 = Date.now(); launched = true
-      started = await desk.launch(s.app); background = started.background === true
+      started = await desk.launch(s.app).catch((e: unknown) => { if (!NAME_REFUSED.some((m) => String(e).includes(m)) || !ws.some((x) => s.title ? titled(x) && rank(x) < 4 : near(x) || own(x))) throw e; loose = true; return undefined })
+      background = started?.background === true
       for (const end = Date.now() + 8000; !(w = await has()); await sleep(50)) {
         if (Date.now() > end) throw new Surprise(`app "${s.app}" was launched and showed no window within 8 s; it may still open: wait for it before launching it again`, await seen())
       }
