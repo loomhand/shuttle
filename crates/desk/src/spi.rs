@@ -16,7 +16,6 @@ use crate::xshm::{Grabber, ask, clip};
 const FRAME_ROLES: [u32; 6] = [2, 16, 19, 20, 23, WINDOW_ROLE];
 const WINDOW_ROLE: u32 = 69;
 
-/// The AT-SPI client, the single-thread runtime its calls run on, and the MIT-SHM grabber once opened.
 pub struct Spi {
     rt: Runtime,
     atspi: Atspi,
