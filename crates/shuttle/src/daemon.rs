@@ -564,12 +564,28 @@ fn question(call: &Call, background: bool) -> String {
         "computer_act" => a["actions"]
             .as_array()
             .map_or_else(|| step(a), |l| steps(l)),
-        _ => format!("{verb} {a}"),
+        _ => {
+            let mut a = a.clone();
+            for v in a.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
+                let cut = v
+                    .as_str()
+                    .filter(|s| s.chars().count() > TARGET_CHARS)
+                    .map(|s| format!("{}…", clip(s.to_owned(), TARGET_CHARS, false)));
+                if let Some(cut) = cut {
+                    *v = cut.into();
+                }
+            }
+            format!("{verb} {a}")
+        }
     };
-    format!(
-        "Allow {NAME} to {}?",
-        clip(visible(&what), QUESTION_CHARS, false)
-    )
+    let what = visible(&what);
+    match what.chars().count() > QUESTION_CHARS {
+        true => format!(
+            "Allow {NAME} to {}…?",
+            clip(what, QUESTION_CHARS - 1, false)
+        ),
+        false => format!("Allow {NAME} to {what}?"),
+    }
 }
 
 fn visible(s: &str) -> String {
@@ -1023,6 +1039,22 @@ mod tests {
         let clipped = q("desk_computer_act", json!({"actions": many}));
         assert!(clipped.ends_with(" more)?"), "{clipped}");
         assert!(clipped.chars().count() <= QUESTION_CHARS + 20, "{clipped}");
+        for target in ["window", "app"] {
+            let mut args = json!({});
+            args[target] = "w".repeat(400).into();
+            args["keys"] = "cmd+q".into();
+            let asked = q("desk_key", args);
+            assert!(asked.contains("cmd+q"), "{asked}");
+            assert!(
+                asked.chars().count() <= QUESTION_CHARS + "Allow shuttle to ?".len(),
+                "{asked}"
+            );
+        }
+        let hidden = q(
+            "desk_key",
+            json!({"app": "\u{202e}".repeat(60), "keys": "cmd+q"}),
+        );
+        assert!(hidden.ends_with("…?"), "{hidden}");
         for (tool, mut args) in [
             ("desk_click", json!({"x": 1, "y": 2, "modifiers": ["cmd"]})),
             ("desk_drag", json!({"x": 1, "y": 2, "to_x": 3, "to_y": 4})),
