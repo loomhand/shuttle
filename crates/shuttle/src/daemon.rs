@@ -541,11 +541,10 @@ impl<F: FnMut()> Drop for Defer<F> {
 fn question(call: &Call, background: bool) -> String {
     let a = &call.args;
     let verb = call.tool.trim_start_matches("desk_");
-    let inside = match a["window"].as_str() {
-        Some(w) => format!(" in window {}", Value::from(w)),
-        None if background => named(a).map(|n| format!(" in {n}")).unwrap_or_default(),
-        None => String::new(),
-    };
+    let inside = named(a)
+        .filter(|_| background || a["window"].is_string())
+        .map(|n| format!(" in {n}"))
+        .unwrap_or_default();
     let what = match verb {
         "click" => format!("click at ({}, {}){inside}{}", a["x"], a["y"], held(a)),
         "drag" => format!(
@@ -555,11 +554,10 @@ fn question(call: &Call, background: bool) -> String {
         "press" => format!("press element {}", a["id"]),
         "act" => format!("{} element {}", word(&a["action"], "act on"), a["id"]),
         "type" => {
-            let target = visible(&named(a).unwrap_or_else(|| "the focused window".to_owned()));
-            let head = match target.chars().count() > TARGET_CHARS {
-                true => format!("type into {}…: ", clip(target, TARGET_CHARS, false)),
-                false => format!("type into {target}: "),
-            };
+            let head = format!(
+                "type into {}: ",
+                named(a).unwrap_or_else(|| "the focused window".to_owned())
+            );
             let room = QUESTION_CHARS.saturating_sub(head.chars().count());
             format!("{head}{}", quoted(&a["text"], PREVIEW_CHARS, room))
         }
@@ -590,12 +588,18 @@ fn visible(s: &str) -> String {
 }
 
 fn named(a: &Value) -> Option<String> {
-    match (a["window"].as_str(), a["pid"].as_u64(), a["app"].as_str()) {
-        (Some(window), ..) => Some(format!("window {}", Value::from(window))),
-        (None, Some(pid), _) => Some(format!("process {pid}")),
-        (None, None, Some(app)) => Some(format!("app {}", Value::from(app))),
-        (None, None, None) => None,
-    }
+    let name = visible(
+        &match (a["window"].as_str(), a["pid"].as_u64(), a["app"].as_str()) {
+            (Some(window), ..) => format!("window {}", Value::from(window)),
+            (None, Some(pid), _) => format!("process {pid}"),
+            (None, None, Some(app)) => format!("app {}", Value::from(app)),
+            (None, None, None) => return None,
+        },
+    );
+    Some(match name.chars().count() > TARGET_CHARS {
+        true => format!("{}…", clip(name, TARGET_CHARS, false)),
+        false => name,
+    })
 }
 
 fn held(a: &Value) -> String {
@@ -1019,6 +1023,21 @@ mod tests {
         let clipped = q("desk_computer_act", json!({"actions": many}));
         assert!(clipped.ends_with(" more)?"), "{clipped}");
         assert!(clipped.chars().count() <= QUESTION_CHARS + 20, "{clipped}");
+        for (tool, mut args) in [
+            ("desk_click", json!({"x": 1, "y": 2, "modifiers": ["cmd"]})),
+            ("desk_drag", json!({"x": 1, "y": 2, "to_x": 3, "to_y": 4})),
+        ] {
+            args["window"] = "w".repeat(400).into();
+            let asked = q(tool, args);
+            assert!(
+                asked.chars().count() <= QUESTION_CHARS + "Allow shuttle to ?".len(),
+                "{asked}"
+            );
+            assert!(asked.contains("…"), "{asked}");
+            if tool == "desk_click" {
+                assert!(asked.ends_with(" with cmd?"), "{asked}");
+            }
+        }
         let long = q(
             "desk_type",
             json!({"text": "x".repeat(PREVIEW_CHARS + 5), "window": "w".repeat(180)}),
