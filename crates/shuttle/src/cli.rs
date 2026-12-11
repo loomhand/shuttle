@@ -348,6 +348,7 @@ async fn serve(
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| format!("locate this program: {e}"))?;
+    let stopping = shutdown();
     let listener = match &group {
         Some(group) => server::bind_for(endpoint, group).await?,
         None => server::bind(endpoint).await?,
@@ -419,7 +420,6 @@ async fn serve(
     );
     let recorder = Arc::clone(&daemon);
     tokio::spawn(async move { recorder.recordings().await });
-    let stopping = shutdown();
     #[cfg(any(target_os = "macos", windows))]
     ready(daemon.clone(), safety, hotkey.filter(|_| local), mode);
     let ending = Arc::clone(&daemon);
