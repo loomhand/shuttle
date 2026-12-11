@@ -17,7 +17,7 @@ The desk verbs on macOS, Windows and Linux (X11): `desk_windows`, `desk_unanswer
 | `spi.rs`, `atspi.rs` | Linux: a window's tree from its app's AT-SPI cache, filled in by live D-Bus calls on the worker's own runtime; live reads and actions on one node; window-manager close |
 | `screen.rs` | Window placements, rectangle clipping and the block hashes the settle compares, on every OS |
 | `xshm.rs`, `noshm.rs` | Linux: the root window over MIT-SHM, its block hashes with the docks masked, the mapped windows, the desktop shell's windows and pids, and the modal dialogs the screen does not show; off Linux a grabber that never opens |
-| `xtest.rs` | Linux: typing through XTest on the core keyboard for text the keyboard map holds |
+| `xtest.rs` | Linux: typing through XTest on the core keyboard for text the keyboard map holds, a `human` call's pointer path and its click, key and hotkey presses, and the keyboard-grab check before foreground keys |
 | `scope.rs` | Linux: a launched app moves into a systemd scope of its own |
 | `entry.rs` | Linux: the desktop entries a launch name can name |
 | `computer.rs`, `volatile.rs` | The computer verbs, on cua-driver captures off Linux and MIT-SHM on Linux, and the Linux sampler of the screen blocks that change while no action runs, which their settle ignores |
