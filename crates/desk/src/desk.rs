@@ -205,7 +205,7 @@ pub(crate) type Turn = Arc<tokio::sync::OwnedMutexGuard<u64>>;
 pub(crate) type Typer = fn(&str, bool, &AtomicBool) -> Result<bool, String>;
 /// Sends a gesture at a person's pace; false when it pressed nothing and leaves the press to the driver.
 pub(crate) type Hand = fn(Gesture, &AtomicBool) -> Result<bool, String>;
-pub(crate) type GrabCheck = fn((i64, i64)) -> Result<(), String>;
+pub(crate) type GrabCheck = fn(Option<(i64, i64)>) -> Result<(), String>;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Gesture {
@@ -507,6 +507,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         args: Value,
         turn: Option<Turn>,
     ) -> Result<Output, String> {
+        if ACTIONS.contains(&tool) && !matches!(tool, "desk_key" | "desk_type") {
+            let _ = self.check_grab(None).await;
+        }
         let text = match tool {
             "desk_windows" => self.windows().await?,
             "desk_wait" => self.wait(parse(args)?).await?,
@@ -1505,14 +1508,11 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok((focused, field, secret))
     }
 
-    async fn check_grab(&self, raised: Option<(i64, i64)>) -> Result<(), String> {
-        let (Some(w), Os::Linux) = (raised, self.os) else {
+    async fn check_grab(&self, target: Option<(i64, i64)>) -> Result<(), String> {
+        if self.os != Os::Linux || (target.is_none() && self.bg()) {
             return Ok(());
-        };
-        let grab = self.grab;
-        tokio::task::spawn_blocking(move || grab(w))
-            .await
-            .map_err(|e| format!("XTest: {e}"))?
+        }
+        ask_grab(self.grab, target).await
     }
 
     async fn keyboard_focus(&self, pid: i64) -> Option<Node> {
@@ -2351,6 +2351,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
 
     async fn raise(&self, window: Option<(i64, i64)>) -> Result<Value, String> {
         let Some(w) = window else {
+            self.check_grab(None).await?;
             return Ok(Value::Null);
         };
         if self.os == Os::Mac && self.front_frame(w).await.is_some() {
@@ -3212,6 +3213,12 @@ pub(crate) async fn xtest(typer: Typer, text: &str, turn: Option<Turn>) -> Resul
     })
     .await
     .map_err(|e| format!("XTest: {e}"))?
+}
+
+pub(crate) async fn ask_grab(grab: GrabCheck, target: Option<(i64, i64)>) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || grab(target))
+        .await
+        .map_err(|e| format!("XTest: {e}"))?
 }
 
 fn human() -> bool {
@@ -4566,8 +4573,8 @@ pub(crate) mod tests {
             .with_typer(|_, _, _| Err("the typer ran".to_owned()))
             .with_hand(|_, _| Err("the hand ran".to_owned()))
             .with_grab(|w| match w {
-                (8, 2) => Err("grabbed".to_owned()),
-                (4, 1) => Ok(()),
+                Some((8, 2)) => Err("grabbed".to_owned()),
+                None | Some((4, 1)) => Ok(()),
                 _ => Err(format!("{w:?}")),
             });
         for (tool, args) in [
@@ -4613,11 +4620,55 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn on_linux_input_with_no_window_asks_about_the_grab_and_only_keys_are_refused() {
+        static ASKED: Mutex<Vec<Option<(i64, i64)>>> = Mutex::new(Vec::new());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = |os| {
+            Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), os)
+                .with_typer(|_, _, _| Err("the typer ran".to_owned()))
+                .with_grab(|w| {
+                    ASKED.lock().unwrap().push(w);
+                    Err("grabbed".to_owned())
+                })
+        };
+        let linux = desk(Os::Linux);
+        for (tool, args) in [
+            ("desk_key", json!({"keys": "a"})),
+            ("desk_type", json!({"text": "q\nr"})),
+        ] {
+            assert_eq!(linux.run(tool, args).await.unwrap_err(), "grabbed");
+        }
+        assert!(order(&calls).is_empty(), "{:?}", order(&calls));
+        for (tool, args) in [
+            ("desk_click", json!({"x": 300.0, "y": 250.0})),
+            (
+                "desk_drag",
+                json!({"x": 200.0, "y": 100.0, "to_x": 400.0, "to_y": 150.0}),
+            ),
+        ] {
+            linux.run(tool, args).await.unwrap();
+        }
+        for tool in ["click", "drag"] {
+            assert_eq!(sent(&calls, tool).len(), 1, "{tool}");
+        }
+        assert_eq!(std::mem::take(&mut *ASKED.lock().unwrap()), [None; 4]);
+        let back = desk(Os::Linux).background(true);
+        let _ = back
+            .run("desk_click", json!({"x": 300.0, "y": 250.0}))
+            .await;
+        desk(Os::Windows)
+            .run("desk_key", json!({"keys": "a"}))
+            .await
+            .unwrap();
+        assert!(ASKED.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn on_linux_a_focus_another_app_s_grab_would_take_raises_nothing() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk =
             Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux).with_grab(|w| match w {
-                (8, 2) => Err("grabbed".to_owned()),
+                Some((8, 2)) => Err("grabbed".to_owned()),
                 _ => Ok(()),
             });
         assert_eq!(
@@ -6900,7 +6951,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn on_linux_pointer_input_another_app_s_grab_would_take_raises_and_sends_nothing() {
         let grab: GrabCheck = |w| match w {
-            (8, 2) => Err("grabbed".to_owned()),
+            Some((8, 2)) => Err("grabbed".to_owned()),
             _ => Ok(()),
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -6948,7 +6999,7 @@ pub(crate) mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk =
             Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux).with_grab(|w| match w {
-                (8, 2) => Err("grabbed".to_owned()),
+                Some((8, 2)) => Err("grabbed".to_owned()),
                 _ => Ok(()),
             });
         assert_eq!(

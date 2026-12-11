@@ -23,11 +23,11 @@ use tokio::time::Instant;
 #[cfg(target_os = "linux")]
 use crate::desk::CALL_LIMIT;
 use crate::desk::{
-    BUSY, HAND_TURN, HUMAN, Hand, RAISE_WAIT, TURN_WAIT, Turn, Typer, WAIT_POLL, WINDOW_GONE,
-    hold_for_hand, human_gesture, human_press, launch_name, runs_app, text_runs,
-    without_protocol_tail, xtest,
+    BUSY, GrabCheck, HAND_TURN, HUMAN, Hand, RAISE_WAIT, TURN_WAIT, Turn, Typer, WAIT_POLL,
+    WINDOW_GONE, ask_grab, hold_for_hand, human_gesture, human_press, launch_name, runs_app,
+    text_runs, without_protocol_tail, xtest,
 };
-use crate::driver::{CONNECT_RETRY, Driver, ended, image_of, text_of, without_name};
+use crate::driver::{CONNECT_RETRY, Driver, INPUT_TOOLS, ended, image_of, text_of, without_name};
 use crate::keys::{Os, hid_plus, key_names};
 use crate::lock;
 use crate::model::Modal;
@@ -136,6 +136,7 @@ pub struct Computer {
     os: Os,
     typer: Typer,
     hand: Hand,
+    grab: GrabCheck,
     last: Mutex<HashMap<String, Snapshot>>,
     input: Arc<Mutex<u64>>,
     /// The MIT-SHM grabber, opened on first use and again after a failure.
@@ -163,6 +164,7 @@ impl Computer {
             os,
             typer: crate::desk::TYPER,
             hand: crate::desk::HAND,
+            grab: crate::desk::GRAB_CHECK,
             last: Mutex::new(HashMap::new()),
             input: Arc::new(Mutex::new(0)),
             grabber: std::sync::Mutex::new(None),
@@ -866,20 +868,23 @@ impl Computer {
         let launched = match self.app_windows(session, app).await?.first() {
             Some(w) => {
                 let req = json!({"pid": w.pid, "window_id": w.window_id});
-                Ok(match self.request(session, "bring_to_front", req).await {
-                    Ok(_) => format!(
-                        "{app} is already running; brought its window {} \"{}\" (pid {}) to the front",
-                        w.window_id,
-                        quote(&w.title, NAME_CHARS),
-                        w.pid
-                    ),
-                    Err(e) => format!(
-                        "{app} is already running as window {} \"{}\" (pid {}); raising it failed: {e}",
-                        w.window_id,
-                        quote(&w.title, NAME_CHARS),
-                        w.pid
-                    ),
-                })
+                match self.check_grab("bring_to_front", &req).await {
+                    Err(e) => Err(e),
+                    Ok(()) => Ok(match self.request(session, "bring_to_front", req).await {
+                        Ok(_) => format!(
+                            "{app} is already running; brought its window {} \"{}\" (pid {}) to the front",
+                            w.window_id,
+                            quote(&w.title, NAME_CHARS),
+                            w.pid
+                        ),
+                        Err(e) => format!(
+                            "{app} is already running as window {} \"{}\" (pid {}); raising it failed: {e}",
+                            w.window_id,
+                            quote(&w.title, NAME_CHARS),
+                            w.pid
+                        ),
+                    }),
+                }
             }
             None => match self
                 .request(session, "launch_app", json!({"name": launch_name(app)}))
@@ -1484,17 +1489,12 @@ impl Computer {
         if tool == "type_text" {
             self.front_for_typing(session, &req).await?;
         }
-        if tool == "type_text"
-            && !enter
-            && req["target"]["kind"] == "desktop"
-            && xtest(
-                self.typer,
-                req["text"].as_str().unwrap_or_default(),
-                Some(input.clone()),
-            )
-            .await?
-        {
-            return Ok(json!({"content": [{"type": "text", "text": XTEST_TYPED}]}));
+        if tool == "type_text" && !enter && req["target"]["kind"] == "desktop" {
+            self.check_grab(tool, &req).await?;
+            let text = req["text"].as_str().unwrap_or_default();
+            if xtest(self.typer, text, Some(input.clone())).await? {
+                return Ok(json!({"content": [{"type": "text", "text": XTEST_TYPED}]}));
+            }
         }
         self.request(session, tool, req).await
     }
@@ -1923,6 +1923,7 @@ impl Computer {
     /// One driver call, sent once more after starting `session` again when the driver had ended it; a result the driver marks isError comes back as is.
     async fn call(&self, session: &str, name: &str, mut args: Value) -> Result<Value, String> {
         args["session"] = session.into();
+        self.check_grab(name, &args).await?;
         if let Some(g) = human_gesture(name, &args).filter(|_| self.os == Os::Linux)
             && let Some(pressed) = human_press(self.hand, g).await?
         {
@@ -1941,6 +1942,22 @@ impl Computer {
             ));
         }
         Ok(v["result"].take())
+    }
+
+    async fn check_grab(&self, name: &str, args: &Value) -> Result<(), String> {
+        let raises = name == "bring_to_front";
+        if self.os != Os::Linux || !(raises || name == "launch_app" || INPUT_TOOLS.contains(&name))
+        {
+            return Ok(());
+        }
+        let target = args["pid"].as_i64().zip(args["window_id"].as_i64());
+        let keys = matches!(name, "type_text" | "press_key" | "hotkey")
+            && (target.is_none() || args["delivery_mode"] == "foreground");
+        if raises || keys {
+            return ask_grab(self.grab, target).await;
+        }
+        let _ = ask_grab(self.grab, None).await;
+        Ok(())
     }
 
     async fn reply(&self, name: &str, args: &Value) -> Result<Value, String> {
@@ -2904,6 +2921,85 @@ mod tests {
         }
         assert!(types(&calls).is_empty(), "{:?}", calls.lock().unwrap());
         driver.abort();
+    }
+
+    #[tokio::test]
+    async fn on_linux_a_keyboard_grab_refuses_foreground_keys_and_raises_and_no_other_input() {
+        static ASKED: std::sync::Mutex<Vec<Option<(i64, i64)>>> = std::sync::Mutex::new(Vec::new());
+        let dir = tempfile::tempdir().unwrap();
+        let socket = endpoint(dir.path());
+        let calls = std::sync::Arc::default();
+        let driver = window_driver(&socket, &calls, usize::MAX);
+        let mut cua = cua(&socket);
+        cua.typer = |_, _, _| panic!("the XTest typer ran under a grab");
+        cua.grab = |w| {
+            ASKED.lock().unwrap().push(w);
+            Err("grabbed".to_owned())
+        };
+        let desktop = json!({"kind": "desktop", "display_id": "primary"});
+        let front = json!({"pid": 7, "window_id": 9, "delivery_mode": "foreground"});
+        let with = |base: &Value, key: &str, v: Value| {
+            let mut req = base.clone();
+            req[key] = v;
+            req
+        };
+        let core = json!({"target": desktop});
+        for (name, req) in [
+            ("press_key", with(&core, "key", "a".into())),
+            ("hotkey", with(&core, "keys", json!(["ctrl", "s"]))),
+            ("type_text", with(&front, "text", "a".into())),
+            ("bring_to_front", json!({"pid": 7, "window_id": 9})),
+        ] {
+            assert_eq!(
+                cua.call("s", name, req).await.unwrap_err(),
+                "grabbed",
+                "{name}"
+            );
+        }
+        let typed = with(&core, "text", "a".into());
+        let input = turn(&cua).await;
+        assert_eq!(
+            cua.send("s", "type_text", typed, false, &input)
+                .await
+                .unwrap_err(),
+            "grabbed"
+        );
+        assert!(calls.lock().unwrap().is_empty());
+        for (name, req) in [
+            ("click", json!({"x": 1, "y": 1, "target": desktop})),
+            ("type_text", json!({"pid": 7, "window_id": 9, "text": "a"})),
+            ("launch_app", json!({"name": "mail"})),
+            ("list_windows", json!({})),
+        ] {
+            cua.call("s", name, req).await.unwrap();
+        }
+        assert_eq!(calls.lock().unwrap().len(), 4);
+        let window = Some((7, 9));
+        assert_eq!(
+            *ASKED.lock().unwrap(),
+            [None, None, window, window, None, None, None, None]
+        );
+        driver.abort();
+    }
+
+    #[tokio::test]
+    async fn on_linux_a_list_stops_at_a_launch_whose_raise_a_keyboard_grab_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = endpoint(dir.path());
+        let calls = std::sync::Arc::default();
+        let driver = window_driver(&socket, &calls, usize::MAX);
+        let mut cua = cua(&socket);
+        cua.typer = |_, _, _| Ok(false);
+        cua.grab = |w| w.map_or(Ok(()), |_| Err("grabbed".to_owned()));
+        let launch = json!({"action": "launch_app", "app": "Google-chrome"});
+        let list = json!({"actions": [launch, {"action": "type", "text": "a"}]});
+        let out = cua.act(list).await.unwrap();
+        driver.abort();
+        assert!(out.is_error, "{}", out.text);
+        assert!(out.text.contains("grabbed"), "{}", out.text);
+        let calls = calls.lock().unwrap();
+        let sent = |n: &str| calls.iter().any(|c| c["name"] == n);
+        assert!(!sent("bring_to_front") && !sent("type_text"), "{calls:?}");
     }
 
     #[tokio::test]
@@ -4301,11 +4397,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_dropped_human_click_holds_the_input_until_the_hand_lets_go() {
+        static PRESSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         static LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let dir = tempfile::tempdir().unwrap();
         let (socket, _, driver) = scaling_driver(dir.path(), 640);
         let mut cua = cua(&socket);
         cua.hand = |_, stop| {
+            PRESSING.store(true, Ordering::SeqCst);
             while !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -4315,11 +4413,15 @@ mod tests {
         };
         cua.state(json!({})).await.unwrap();
         let click = cua.act(json!({"action": "click", "x": 100.0, "y": 40.0, "human": true}));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), click)
-                .await
-                .is_err()
-        );
+        let pressing = async {
+            while !PRESSING.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            out = click => panic!("{out:?}"),
+            () = pressing => {}
+        }
         let _input = cua.input.clone().lock_owned().await;
         assert!(LET_GO.load(Ordering::SeqCst));
         driver.abort();
@@ -4327,11 +4429,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_human_type_dropped_in_its_focus_click_holds_the_input_until_the_hand_lets_go() {
+        static PRESSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         static LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let dir = tempfile::tempdir().unwrap();
         let (socket, _, driver) = scaling_driver(dir.path(), 640);
         let mut cua = cua(&socket);
         cua.hand = |_, stop| {
+            PRESSING.store(true, Ordering::SeqCst);
             while !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -4342,11 +4446,15 @@ mod tests {
         cua.state(json!({})).await.unwrap();
         let typed =
             cua.act(json!({"action": "type", "x": 100.0, "y": 40.0, "text": "hi", "human": true}));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), typed)
-                .await
-                .is_err()
-        );
+        let pressing = async {
+            while !PRESSING.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            out = typed => panic!("{out:?}"),
+            () = pressing => {}
+        }
         let _input = cua.input.clone().lock_owned().await;
         assert!(LET_GO.load(Ordering::SeqCst));
         driver.abort();
