@@ -1266,7 +1266,7 @@ async fn focus(android: &Android, a: WindowArgs) -> Result<String, String> {
                 let frames = frames(android).await?;
                 if let Some(f) = frames
                     .into_iter()
-                    .find(|f| f.active && f.title.ends_with(&a.window))
+                    .find(|f| f.active && !f.guessed && f.title.ends_with(&a.window))
                 {
                     break f;
                 }
