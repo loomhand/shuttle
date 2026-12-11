@@ -919,11 +919,8 @@ impl Grabber {
                 .get_property(false, w, atom, kind, 0, TITLE_UNITS)
                 .ok()
                 .and_then(|c| c.reply().ok());
-            if let Some(r) = read.filter(|r| !r.value.is_empty() || r.bytes_after > 0) {
-                return (r.bytes_after == 0).then(|| {
-                    String::from_utf8(r.value)
-                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-                });
+            if let Some(name) = read.and_then(|r| title(r, kind)) {
+                return name;
             }
         }
         Some(String::new())
@@ -1212,6 +1209,15 @@ fn around(frame: [i32; 4], bounds: [i32; 4]) -> bool {
     spare.iter().all(|s| (0..=FRAME_MARGIN).contains(s))
 }
 
+fn title(r: GetPropertyReply, kind: u32) -> Option<Option<String>> {
+    (r.type_ == kind && (!r.value.is_empty() || r.bytes_after > 0)).then(|| {
+        (r.bytes_after == 0).then(|| {
+            String::from_utf8(r.value)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        })
+    })
+}
+
 fn sides(c: Cookie<'_, RustConnection, GetPropertyReply>) -> [u32; 4] {
     c.reply()
         .ok()
@@ -1479,6 +1485,27 @@ mod tests {
         for (i, (mapped, grabbed, want)) in cases.into_iter().enumerate() {
             assert_eq!(reach(&mapped, grabbed), want, "case {i}");
         }
+    }
+
+    #[test]
+    fn a_name_property_of_another_type_falls_through_and_a_long_one_is_unavailable() {
+        let reply = |type_: u32, value: &[u8], bytes_after: u32| GetPropertyReply {
+            format: 8,
+            sequence: 0,
+            length: 0,
+            type_,
+            bytes_after,
+            value_len: value.len() as u32,
+            value: value.to_vec(),
+        };
+        let string = u32::from(AtomEnum::STRING);
+        assert_eq!(
+            title(reply(string, b"Twin", 0), string),
+            Some(Some("Twin".to_owned()))
+        );
+        assert_eq!(title(reply(string, b"Twin", 12), string), Some(None));
+        assert_eq!(title(reply(400, b"", 10), string), None);
+        assert_eq!(title(reply(0, b"", 0), string), None);
     }
 
     #[test]
