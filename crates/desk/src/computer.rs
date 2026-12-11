@@ -499,7 +499,11 @@ impl Computer {
         if let Some(typed) = typed
             && result.is_ok()
         {
-            result = self.press_return(target, typed).await.and(result);
+            result = self
+                .press_return(target, typed)
+                .await
+                .map_err(|e| format!("the text was typed, then its Return failed: {e}"))
+                .and(result);
         }
         self.end_once(once).await;
         let k = self.mapped(session, a.scale);
@@ -3686,6 +3690,37 @@ mod tests {
             out.text.starts_with("typed 4 of 4 characters"),
             "{}",
             out.text
+        );
+        driver.abort();
+    }
+
+    #[tokio::test]
+    async fn on_linux_a_typed_line_whose_return_fails_says_the_line_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = endpoint(dir.path());
+        let listener = Fake::bind(&socket).unwrap();
+        let driver = tokio::spawn(listener.serve(|req| match req["name"].as_str().unwrap_or_default() {
+            "press_key" => json!({"ok": false, "error": "press_key: no focused window"}),
+            "type_text" => {
+                json!({"ok": true, "result": {"content": [{"type": "text", "text": "Typed report.txt"}]}})
+            }
+            "list_windows" => {
+                json!({"ok": true, "result": {"structuredContent": {"windows": [{"pid": 7, "window_id": 9, "app_name": "gedit", "title": "Save As", "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "z_index": 1}]}}})
+            }
+            _ => json!({"ok": true, "result": {"structuredContent": {}}}),
+        }));
+        let act = json!({"action": "type", "text": "report.txt\n", "foreground": true});
+        let out = cua_on(&socket, Os::Linux).act(act).await;
+        let text = match out {
+            Ok(out) => {
+                assert!(out.is_error, "{}", out.text);
+                out.text
+            }
+            Err(e) => e,
+        };
+        assert!(
+            text.contains("the text was typed, then its Return failed: "),
+            "{text}"
         );
         driver.abort();
     }
