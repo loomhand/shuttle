@@ -1650,12 +1650,13 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
         }
         return ns[at]
       }
-      const shut = async () => { for (const _ of chain) await desk.key('Escape', at(w)) }
+      let levels = 0
+      const shut = async () => { for (; levels > 0; levels--) await desk.key('Escape', at(w)) }
       let cur = nodes
       const open = async () => {
         for (let k = 0; k < chain.length; k++) {
           const q = locate(cur, k); if (!q) throw new Surprise(`menu "${path[k]}" not found`, await seen())
-          await act(q); await sleep(120)
+          await act(q); levels++; await sleep(120)
         }
       }
       const read = async () => {
