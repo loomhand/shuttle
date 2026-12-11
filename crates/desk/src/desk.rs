@@ -4197,9 +4197,8 @@ pub(crate) mod tests {
                 ..Stub::default()
             })
         };
-        let calls = Arc::new(Mutex::new(Vec::new()));
         let desk =
-            Desk::new(localized, Behind(Arc::clone(&calls)), Os::Mac).allow(&["TextEdit".into()]);
+            Desk::new(localized, Behind(Arc::default()), Os::Mac).allow(&["TextEdit".into()]);
         let listed: Vec<Value> =
             serde_json::from_str(&desk.run("desk_windows", json!({})).await.unwrap().text).unwrap();
         let titles: Vec<&str> = listed.iter().filter_map(|w| w["title"].as_str()).collect();
@@ -5433,10 +5432,9 @@ pub(crate) mod tests {
                 ),
             ),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
             let desk = Desk::new(
                 || Ok(notepad()),
-                Gone(Behind(Arc::clone(&calls)), key, error),
+                Gone(Behind(Arc::default()), key, error),
                 Os::Windows,
             )
             .background(true);
@@ -5475,10 +5473,9 @@ pub(crate) mod tests {
             ),
             ("alpha", "a", format!("press_key: {hung}")),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
             let desk = Desk::new(
                 || Ok(notepad()),
-                Gone(Behind(Arc::clone(&calls)), key, hung),
+                Gone(Behind(Arc::default()), key, hung),
                 Os::Windows,
             )
             .background(true);
@@ -6105,8 +6102,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_cropped_window_shot_names_its_origin_in_the_window_pixels() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(|| Ok(Apps), SecondDisplay(Arc::clone(&calls)), Os::Mac);
+        let desk = Desk::new(|| Ok(Apps), SecondDisplay(Arc::default()), Os::Mac);
         let origin = |args: Value| async {
             let out = desk.run("desk_shot", args).await.unwrap();
             serde_json::from_str::<Value>(&out.text).unwrap()["origin"].clone()
@@ -6136,10 +6132,9 @@ pub(crate) mod tests {
             (Os::Windows, doc_at(100.0), None),
             (Os::Windows, away, None),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
             let desk = Desk::new(
                 || Ok(Apps),
-                Stack(Arc::clone(&calls), Mutex::new(doc.clone())),
+                Stack(Arc::default(), Mutex::new(doc.clone())),
                 os,
             );
             let out = desk
@@ -6321,8 +6316,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_background_snapshot_of_a_window_on_another_space_says_so_by_title_or_id() {
         for (background, auto) in [(false, false), (true, true), (true, false)] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(|| Ok(Apps), Spaces(Arc::clone(&calls)), Os::Mac)
+            let desk = Desk::new(|| Ok(Apps), Spaces(Arc::default()), Os::Mac)
                 .background(background)
                 .auto(auto);
             let background = background && !auto;
@@ -6630,8 +6624,7 @@ pub(crate) mod tests {
             (Os::Mac, true, 1),
             (Os::Linux, false, 0),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(|| Ok(Apps), Locked(Behind(Arc::clone(&calls))), os)
+            let desk = Desk::new(|| Ok(Apps), Locked(Behind(Arc::default())), os)
                 .background(true)
                 .auto(auto);
             let err = desk
@@ -9156,8 +9149,7 @@ pub(crate) mod tests {
             f.top = Some(4);
             Ok(f)
         };
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(cloaked, Behind(Arc::clone(&calls)), Os::Windows);
+        let desk = Desk::new(cloaked, Behind(Arc::default()), Os::Windows);
         let out = desk
             .run("desk_at", json!({"x": 600, "y": 100}))
             .await
@@ -9178,8 +9170,7 @@ pub(crate) mod tests {
             f.top = Some(4);
             Ok(f)
         };
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(cloaked, SameApp(Behind(Arc::clone(&calls))), Os::Windows);
+        let desk = Desk::new(cloaked, SameApp(Behind(Arc::default())), Os::Windows);
         let out = desk
             .run("desk_at", json!({"x": 600, "y": 100}))
             .await
@@ -9200,8 +9191,7 @@ pub(crate) mod tests {
             f.top = Some(9);
             Ok(f)
         };
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(listed, Behind(Arc::clone(&calls)), Os::Windows);
+        let desk = Desk::new(listed, Behind(Arc::default()), Os::Windows);
         let out = desk
             .run("desk_at", json!({"x": 140, "y": 110}))
             .await
@@ -9223,8 +9213,7 @@ pub(crate) mod tests {
                 f.top = Some(4);
                 Ok(f)
             };
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(unlisted, Behind(Arc::clone(&calls)), os);
+            let desk = Desk::new(unlisted, Behind(Arc::default()), os);
             let err = desk
                 .run("desk_at", json!({"x": 600, "y": 100}))
                 .await
@@ -9361,8 +9350,7 @@ pub(crate) mod tests {
             ),
             ("desk_type", json!({"text": "a", "pid": 4})),
         ] {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(|| Ok(notepad()), Behind(Arc::clone(&calls)), Os::Mac)
+            let desk = Desk::new(|| Ok(notepad()), Behind(Arc::default()), Os::Mac)
                 .allow(&["Notepad".into()])
                 .background(true);
             desk.run(tool, args).await.unwrap();
