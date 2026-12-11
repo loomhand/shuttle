@@ -595,7 +595,7 @@ impl Computer {
         let (ox, oy) = (f64::from(rect[0]) / k, f64::from(rect[1]) / k);
         Ok(Output {
             text: format!(
-                "region of the screen: {}; its pixel px,py is x = {ox:.0} + px*{f:.2}, y = {oy:.0} + py*{f:.2} for computer_act with scale {k:.4}",
+                "region of the screen: {}; its pixel px,py is x = {ox:.0} + px*{f:.4}, y = {oy:.0} + py*{f:.4} for computer_act with scale {k:.4}",
                 weigh(&image)
             ),
             image_b64: Some(image),
@@ -4203,7 +4203,7 @@ mod tests {
         assert!(!out.is_error, "{}", out.text);
         assert!(out.text.contains("4x2"), "{}", out.text);
         assert!(
-            out.text.contains("x = 1 + px*0.50, y = 0 + py*0.50"),
+            out.text.contains("x = 1 + px*0.5000, y = 0 + py*0.5000"),
             "{}",
             out.text
         );
@@ -4226,7 +4226,7 @@ mod tests {
             .await;
         assert!(out.text.contains("20x20"), "{}", out.text);
         assert!(
-            out.text.contains("x = 10 + px*0.50, y = 10 + py*0.50"),
+            out.text.contains("x = 10 + px*0.5000, y = 10 + py*0.5000"),
             "{}",
             out.text
         );
@@ -4784,7 +4784,7 @@ mod tests {
         cua.act(drag).await.unwrap();
         let zoom = json!({"region": {"x": 5, "y": 5, "w": 10, "h": 5}, "session": DEFAULT_SESSION});
         let zoomed = cua.look(&zoom).await.unwrap();
-        assert!(zoomed.text.contains("px*0.25"), "{}", zoomed.text);
+        assert!(zoomed.text.contains("px*0.2500"), "{}", zoomed.text);
         cua.act(click).await.unwrap();
         cua.state(json!({"max_edge": 0})).await.unwrap();
         cua.act(json!({"action": "click", "x": 40.0, "y": 20.0}))
