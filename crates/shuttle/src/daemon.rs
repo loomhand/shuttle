@@ -553,11 +553,14 @@ fn question(call: &Call, background: bool) -> String {
         ),
         "press" => format!("press element {}", a["id"]),
         "act" => format!("{} element {}", word(&a["action"], "act on"), a["id"]),
-        "type" => format!(
-            "type into {}: {}",
-            named(a).unwrap_or_else(|| "the focused window".to_owned()),
-            quoted(&a["text"], PREVIEW_CHARS)
-        ),
+        "type" => {
+            let head = format!(
+                "type into {}: ",
+                named(a).unwrap_or_else(|| "the focused window".to_owned())
+            );
+            let room = QUESTION_CHARS.saturating_sub(visible(&head).chars().count());
+            format!("{head}{}", quoted(&a["text"], PREVIEW_CHARS, room))
+        }
         "computer_act" => a["actions"]
             .as_array()
             .map_or_else(|| step(a), |l| steps(l)),
@@ -613,13 +616,20 @@ fn word(v: &Value, default: &str) -> String {
     }
 }
 
-fn quoted(v: &Value, max: usize) -> String {
+fn quoted(v: &Value, max: usize, room: usize) -> String {
     let s = v.as_str().unwrap_or_default();
-    let left = s.chars().count().saturating_sub(max);
-    let shown = Value::from(clip(s.to_owned(), max, false)).to_string();
-    match left {
-        0 => shown,
-        n => format!("{shown} (+{n} more characters)"),
+    let all = s.chars().count();
+    let mut keep = max.min(all);
+    loop {
+        let shown = visible(&Value::from(clip(s.to_owned(), keep, false)).to_string());
+        let out = match all - keep {
+            0 => shown,
+            n => format!("{shown} (+{n} more characters)"),
+        };
+        if keep == 0 || out.chars().count() <= room {
+            return out;
+        }
+        keep -= 1;
     }
 }
 
@@ -655,7 +665,7 @@ fn step(a: &Value) -> String {
     let mut s = word(&a["action"], "act");
     for field in ["key", "text", "app"] {
         if a[field].is_string() {
-            s = format!("{s} {}", quoted(&a[field], STEP_CHARS));
+            s = format!("{s} {}", quoted(&a[field], STEP_CHARS, usize::MAX));
         }
     }
     if let Some(keys) = a["keys"].as_array() {
@@ -1006,6 +1016,20 @@ mod tests {
         let clipped = q("desk_computer_act", json!({"actions": many}));
         assert!(clipped.ends_with(" more)?"), "{clipped}");
         assert!(clipped.chars().count() <= QUESTION_CHARS + 20, "{clipped}");
+        for (text, window) in [
+            ("\"".repeat(300), None),
+            (
+                format!("{{\"a\": \"{}\"}}", "v\"".repeat(80)),
+                Some("Untitled Document 1 - gedit"),
+            ),
+        ] {
+            let asked = q("desk_type", json!({"text": text, "window": window}));
+            assert!(asked.ends_with(" more characters)?"), "{asked}");
+            assert!(
+                asked.chars().count() <= QUESTION_CHARS + "Allow shuttle to ?".len(),
+                "{asked}"
+            );
+        }
         assert_eq!(
             q("desk_type", json!({"text": "x".repeat(PREVIEW_CHARS + 5)})),
             format!(
