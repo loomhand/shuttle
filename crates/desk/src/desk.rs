@@ -8647,6 +8647,15 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn each_desk_verb_that_takes_the_turn_counts_once_and_a_read_does_not() {
+        let desk = Desk::new(|| Ok(Apps), Desktop(Arc::default()), Os::Mac);
+        let _ = desk.run("desk_key", json!({"keys": "a"})).await;
+        let _ = desk.run("desk_windows", json!({})).await;
+        let _ = desk.run("desk_key", json!({"keys": "b"})).await;
+        assert_eq!(*desk.turn().try_lock().unwrap(), 2);
+    }
+
+    #[tokio::test]
     async fn only_a_macos_launch_reports_that_it_stays_in_the_background() {
         for (os, background) in [(Os::Mac, true), (Os::Windows, false)] {
             let desk = Desk::new(|| Ok(Apps), Desktop(Arc::default()), os);
