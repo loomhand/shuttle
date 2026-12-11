@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 
-import { BUILD, daemon, gray } from './daemon.mts'
+import { BUILD, daemon, gray, onDevice } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 import { cut, png, unpng } from '../lib/png.mts'
 
@@ -260,10 +260,7 @@ test('a foreground right click whose hit lands in a window of the same app that 
 })
 
 test('a counted tap on a device is sent only when the hit test finds the target or an element inside it', async (t) => {
-  const mode = 'android-counted'
-  process.env.SHUTTLE_DESK = 'android'
-  let device: typeof main
-  try { device = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main } finally { delete process.env.SHUTTLE_DESK }
+  const device = await onDevice('android-counted')
   const win = { id: '1', title: 'Settings', role: 'window', pid: process.pid, active: true }
   const row = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'button', name: 'Wi-Fi', states: ['showing'], bounds: [0, 1190, 720, 90] }
   let under: () => unknown = () => ({})

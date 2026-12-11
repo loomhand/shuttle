@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 import type { El } from '../lib/desk.mts'
+import type { main } from '../lib/gui_plan.mts'
 import { png } from '../lib/png.mts'
 
 export type Call = { tool: string; args: Record<string, unknown> }
@@ -37,6 +38,11 @@ export async function daemon(t: { after(fn: () => void): void }, answer: (c: Cal
   await new Promise<void>((r) => server.listen(endpoint(dir), r))
   t.after(() => { server.close(); rmSync(dir, { recursive: true, force: true }) })
   Object.assign(process.env, { SHUTTLE_SOCKET: endpoint(dir), HOME: dir, USERPROFILE: dir })
+}
+
+export async function onDevice(mode: string): Promise<typeof main> {
+  process.env.SHUTTLE_DESK = 'android'
+  try { return ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main } finally { delete process.env.SHUTTLE_DESK }
 }
 
 export function gray(w: number, h: number, tone = 128): Buffer {

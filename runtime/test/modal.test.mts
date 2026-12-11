@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 
-import { daemon } from './daemon.mts'
+import { daemon, onDevice } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 test('a step in a window whose app holds a modal dialog the screen does not show escalates with its title and types nothing', async (t) => {
@@ -156,10 +156,7 @@ async function unconfirmed(t: TestContext, note: string) {
 
 test('an Android close step whose close answers unverified stops with that note and sends nothing after it', async (t) => {
   const note = 'the window was sent the back key and left the window list, but "com.android.settings" came to the front, not another app, so it may still be open: read the window list before closing again'
-  const mode = 'android-close'
-  process.env.SHUTTLE_DESK = 'android'
-  let device: typeof main
-  try { device = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main } finally { delete process.env.SHUTTLE_DESK }
+  const device = await onDevice('android-close')
   const calls = await unconfirmed(t, note)
   const r = await device({ steps: [{ close: true }, { key: 'Return' }] })
   assert.equal(r.ok, false, JSON.stringify(r))
@@ -175,10 +172,7 @@ test('a desktop close step whose close answers unverified passes once the window
 })
 
 async function deviceClose(t: TestContext, stays: boolean) {
-  const mode = `android-close-id-${stays}`
-  process.env.SHUTTLE_DESK = 'android'
-  let device: typeof main
-  try { device = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main } finally { delete process.env.SHUTTLE_DESK }
+  const device = await onDevice(`android-close-id-${stays}`)
   const editor = { id: '1', title: 'a.txt - Editor', role: 'window', pid: process.pid, active: false }
   const find = { id: '2', title: 'Find', role: 'dialog', pid: process.pid, active: true }
   let open = true
@@ -205,10 +199,7 @@ test('an Android close step whose window stays says it is still open after a clo
 })
 
 test('an Android close step that names a window behind another app focuses it by id and stops at the device\'s refusal', async (t) => {
-  const mode = 'android-close-named'
-  process.env.SHUTTLE_DESK = 'android'
-  let device: typeof main
-  try { device = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main } finally { delete process.env.SHUTTLE_DESK }
+  const device = await onDevice('android-close-named')
   const home = { id: '7', title: 'Home', role: 'window', pid: 4242, active: true }
   const find = { id: '2', title: 'Find', role: 'dialog', pid: process.pid, active: false }
   const refused = 'Find is not in front, and a device brings a window to the front only by launching its app'
