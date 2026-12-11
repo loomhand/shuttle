@@ -635,16 +635,10 @@ async fn handle<H: Handler>(handler: Arc<H>, mut stream: Accepted) {
     let out = match call {
         Ok(call) => match refusal(handler.as_ref(), &call.tool, &stream) {
             Some(refused) => refused,
-            None => {
-                let (mut rx, tx) = tokio::io::split(stream);
-                tokio::select! {
-                    out = handler.answer(call) => {
-                        stream = rx.unsplit(tx);
-                        out
-                    }
-                    () = closed(&mut rx) => return,
-                }
-            }
+            None => tokio::select! {
+                out = handler.answer(call) => out,
+                () = closed(&mut stream) => return,
+            },
         },
         Err(e) => Output::error(e),
     };
