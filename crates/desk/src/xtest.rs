@@ -445,9 +445,6 @@ fn keyboard_held(conn: &RustConnection, root: Window) -> bool {
         .ok()
         .and_then(|c| c.reply().ok())
         .map(|r| r.status);
-    if status == Some(GrabStatus::SUCCESS) {
-        let _ = conn.ungrab_keyboard(now);
-    }
     let _ = conn.destroy_window(probe);
     let _ = conn.flush();
     matches!(
