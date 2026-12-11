@@ -82,7 +82,7 @@ pub(crate) const HAND: Hand = |_, _| Ok(false);
 #[cfg(target_os = "linux")]
 pub(crate) const GRAB_CHECK: GrabCheck = crate::xtest::check_grab;
 #[cfg(not(target_os = "linux"))]
-pub(crate) const GRAB_CHECK: GrabCheck = |_| Ok(());
+pub(crate) const GRAB_CHECK: GrabCheck = |_, _| Ok(());
 
 const APP_INPUT: [&str; 5] = [
     "desk_key",
@@ -205,7 +205,7 @@ pub(crate) type Turn = Arc<tokio::sync::OwnedMutexGuard<()>>;
 pub(crate) type Typer = fn(&str, bool, &AtomicBool) -> Result<bool, String>;
 /// Sends a gesture at a person's pace; false when it pressed nothing and leaves the press to the driver.
 pub(crate) type Hand = fn(Gesture, &AtomicBool) -> Result<bool, String>;
-pub(crate) type GrabCheck = fn((i64, i64)) -> Result<(), String>;
+pub(crate) type GrabCheck = fn((i64, i64), bool) -> Result<(), String>;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Gesture {
@@ -1147,7 +1147,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         if self.os == Os::Mac && to.is_none() {
             hid_plus(&mut req);
         }
-        let raised = self.raised_window(a.window.as_deref(), a.pid).await?;
+        let (raised, active) = self.raised_window(a.window.as_deref(), a.pid).await?;
         let front = match raised {
             Some(w) if self.os == Os::Mac && times > 1 => self.raise_watched(w).await?,
             _ => {
@@ -1155,7 +1155,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 None
             }
         };
-        self.check_grab(raised).await?;
+        self.check_grab(raised, active).await?;
         let mut note = None;
         let mut budget = ANSWER_WAIT;
         for left in (0..times).rev() {
@@ -1205,7 +1205,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             ),
             _ => None,
         };
-        let raised = self.raised_window(a.window.as_deref(), a.pid).await?;
+        let (raised, active) = self.raised_window(a.window.as_deref(), a.pid).await?;
         let chromium = match to.and_then(|(pid, _)| u32::try_from(pid).ok()) {
             Some(pid) if self.os == Os::Mac => self
                 .access
@@ -1255,7 +1255,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     self.raise(raised).await?;
                 }
                 if i == 0 {
-                    self.check_grab(raised).await?;
+                    self.check_grab(raised, active).await?;
                 }
                 let line = line.trim_end_matches('\r');
                 if i > 0 {
@@ -1504,12 +1504,12 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok((focused, field, secret))
     }
 
-    async fn check_grab(&self, raised: Option<(i64, i64)>) -> Result<(), String> {
+    async fn check_grab(&self, raised: Option<(i64, i64)>, active: bool) -> Result<(), String> {
         let (Some(w), Os::Linux) = (raised, self.os) else {
             return Ok(());
         };
         let grab = self.grab;
-        tokio::task::spawn_blocking(move || grab(w))
+        tokio::task::spawn_blocking(move || grab(w, active))
             .await
             .map_err(|e| format!("XTest: {e}"))?
     }
@@ -2230,13 +2230,19 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         &self,
         window: Option<&str>,
         pid: Option<u32>,
-    ) -> Result<Option<(i64, i64)>, String> {
+    ) -> Result<(Option<(i64, i64)>, bool), String> {
         if self.bg() || (window.is_none() && pid.is_none()) {
-            return Ok(None);
+            return Ok((None, false));
         }
         let (_, w) = self.input_window(window, pid, None).await?;
         let (pid, id, _) = window_key(&w)?;
-        Ok(Some((pid, id)))
+        let active = self.os == Os::Linux
+            && self
+                .access
+                .run(CALL_LIMIT, (), |b| Ok(b.foreground()))
+                .await
+                .is_ok_and(|f| f == Some(id));
+        Ok((Some((pid, id)), active))
     }
 
     async fn front(
@@ -4562,9 +4568,10 @@ pub(crate) mod tests {
         let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux)
             .with_typer(|_, _, _| Err("the typer ran".to_owned()))
             .with_hand(|_, _| Err("the hand ran".to_owned()))
-            .with_grab(|w| match w {
-                (8, 2) => Err("grabbed".to_owned()),
-                _ => Ok(()),
+            .with_grab(|w, active| match (w, active) {
+                ((8, 2), false) => Err("grabbed".to_owned()),
+                ((4, 1), true) => Ok(()),
+                _ => Err(format!("{w:?} active {active}")),
             });
         for (tool, args) in [
             ("desk_key", json!({"keys": "a", "window": "Inbox"})),
@@ -4577,11 +4584,19 @@ pub(crate) mod tests {
             assert_eq!(desk.run(tool, args).await.unwrap_err(), "grabbed");
         }
         desk.run("desk_key", json!({"keys": "a"})).await.unwrap();
+        desk.run(
+            "desk_key",
+            json!({"keys": "a", "window": "Untitled - Notepad"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             order(&calls),
             [
                 "bring_to_front -",
                 "bring_to_front -",
+                "bring_to_front -",
+                "press_key desktop",
                 "bring_to_front -",
                 "press_key desktop"
             ]

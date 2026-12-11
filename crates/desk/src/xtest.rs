@@ -135,7 +135,7 @@ pub(crate) fn hand(gesture: Gesture, stop: &AtomicBool) -> Result<bool, String> 
     }
 }
 
-pub(crate) fn check_grab((pid, window): (i64, i64)) -> Result<(), String> {
+pub(crate) fn check_grab((pid, window): (i64, i64), active: bool) -> Result<(), String> {
     let Ok((conn, n)) = x11rb::connect(None) else {
         return Ok(());
     };
@@ -155,6 +155,7 @@ pub(crate) fn check_grab((pid, window): (i64, i64)) -> Result<(), String> {
         u32::try_from(window).ok(),
         u32::try_from(pid).ok(),
         mask,
+        active,
     )
 }
 
@@ -553,6 +554,7 @@ fn grab_verdict(
     window: Option<Window>,
     pid: Option<u32>,
     mask: u32,
+    active: bool,
 ) -> Result<(), String> {
     if !held {
         return Ok(());
@@ -561,7 +563,10 @@ fn grab_verdict(
         window.is_some_and(|t| w & !mask == t & !mask) || (p.is_some() && p == pid)
     };
     let Some(&(w, p)) = popups.iter().find(|p| !owned(p)) else {
-        return Ok(());
+        if active || !popups.is_empty() {
+            return Ok(());
+        }
+        return Err("nothing was sent: another application holds the keyboard, as a password prompt does, so keys would go to it; close that prompt or menu and retry".to_owned());
     };
     let of = p.map_or_else(|| format!("window 0x{w:x}"), |p| format!("pid {p}"));
     Err(format!(
@@ -655,24 +660,31 @@ mod tests {
     }
 
     #[test]
-    fn a_held_grab_refuses_only_while_another_app_s_popup_is_open() {
+    fn a_held_grab_refuses_another_app_s_popup_and_with_no_popup_a_window_that_was_raised() {
         let (mask, target, pid) = (0x1f_ffff, 0x0360_0005, Some(42));
-        let verdict = |held, popups: &[(Window, Option<u32>)]| {
-            grab_verdict(held, popups, Some(target), pid, mask)
+        let verdict = |held, popups: &[(Window, Option<u32>)], active| {
+            grab_verdict(held, popups, Some(target), pid, mask, active)
         };
         let foreign = [(0x0360_0009, Some(42)), (0x0440_0003, Some(77))];
-        assert_eq!(verdict(false, &foreign), Ok(()));
-        assert_eq!(verdict(true, &[]), Ok(()));
-        assert_eq!(verdict(true, &foreign[..1]), Ok(()));
-        assert_eq!(verdict(true, &[(0x0360_0009, None)]), Ok(()));
-        assert_eq!(verdict(true, &[(0x0440_0003, Some(42))]), Ok(()));
+        for active in [true, false] {
+            assert_eq!(verdict(false, &foreign, active), Ok(()));
+            assert_eq!(verdict(false, &[], active), Ok(()));
+            assert_eq!(verdict(true, &foreign[..1], active), Ok(()));
+            assert_eq!(verdict(true, &[(0x0360_0009, None)], active), Ok(()));
+            assert_eq!(verdict(true, &[(0x0440_0003, Some(42))], active), Ok(()));
+            assert_eq!(
+                verdict(true, &foreign, active),
+                Err("nothing was sent: another application's menu or popup holds the keyboard (pid 77), so keys would go to it; close it (Escape on it or click elsewhere) and retry".to_owned())
+            );
+            let err = verdict(true, &[(0x0440_0003, None)], active).unwrap_err();
+            assert!(err.contains("(window 0x4400003)"), "{err}");
+            assert!(grab_verdict(true, &[(0x0360_0009, None)], None, pid, mask, active).is_err());
+        }
+        assert_eq!(verdict(true, &[], true), Ok(()));
         assert_eq!(
-            verdict(true, &foreign),
-            Err("nothing was sent: another application's menu or popup holds the keyboard (pid 77), so keys would go to it; close it (Escape on it or click elsewhere) and retry".to_owned())
+            verdict(true, &[], false),
+            Err("nothing was sent: another application holds the keyboard, as a password prompt does, so keys would go to it; close that prompt or menu and retry".to_owned())
         );
-        let err = verdict(true, &[(0x0440_0003, None)]).unwrap_err();
-        assert!(err.contains("(window 0x4400003)"), "{err}");
-        assert!(grab_verdict(true, &[(0x0360_0009, None)], None, pid, mask).is_err());
     }
 
     #[test]
