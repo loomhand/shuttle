@@ -3814,7 +3814,6 @@ pub(crate) mod tests {
     const MENU_REFUSED: &str = "Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window. If the user allows it, call bring_to_front for this window first, then invoke_menu, or send the app's keyboard shortcut with hotkey and delivery_mode:\"foreground\".";
     const LONG_TITLE: &str = "Example Competitive Analysis: Pricing and GTM (October 2026) - Example Docs - Google Chrome \u{2013} Work (example.com)";
 
-    static ACTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static PAGE_LIT: AtomicBool = AtomicBool::new(false);
     static LAUNCHED: AtomicBool = AtomicBool::new(false);
     static STOPPED: AtomicBool = AtomicBool::new(false);
@@ -4377,15 +4376,6 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_repeated_macos_key_stops_when_a_sheet_opens_on_its_window() {
         static PRESSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        struct Counted(Behind);
-        impl Input for Counted {
-            async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-                if tool == "press_key" {
-                    PRESSES.fetch_add(1, Ordering::SeqCst);
-                }
-                self.0.call(tool, args).await
-            }
-        }
         let calls = Arc::new(Mutex::new(Vec::new()));
         let opens = || {
             Ok(Stub {
@@ -4397,7 +4387,11 @@ pub(crate) mod tests {
                 ..Stub::default()
             })
         };
-        let desk = Desk::new(opens, Counted(Behind(Arc::clone(&calls))), Os::Mac);
+        let desk = Desk::new(
+            opens,
+            Returns(Behind(Arc::clone(&calls)), &PRESSES),
+            Os::Mac,
+        );
         let err = desk
             .run(
                 "desk_key",
@@ -10739,7 +10733,12 @@ pub(crate) mod tests {
         desk.run("desk_click", json!({"x": 300.0, "y": 200.0}))
             .await
             .unwrap();
-        assert!(ACTED.lock().unwrap().iter().any(|id| id == "wrap"));
+        let acts = desk
+            .access
+            .run(CALL_LIMIT, (), |b| Ok(b.acts.clone()))
+            .await
+            .unwrap();
+        assert!(acts.iter().any(|(id, _)| id == "wrap"), "{acts:?}");
         assert!(!calls.lock().unwrap().iter().any(|(t, _)| t == "click"));
     }
 
@@ -11924,7 +11923,6 @@ pub(crate) mod tests {
 
         fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
             self.acts.push((id.into(), act));
-            ACTED.lock().unwrap().push(id.into());
             if id == "dead" {
                 return Ok(false);
             }
