@@ -1,4 +1,4 @@
-//! Input through XTest: typing on the core keyboard, for text whose every character the current keyboard map holds, and pointer paths.
+//! Input through XTest: typing text the current keyboard map holds, a person's pointer path, clicks and key presses, and the check for a keyboard grab that would take foreground keys.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -37,6 +37,36 @@ const PATH_BEND_PX: (f64, f64) = (120.0, 80.0);
 
 /// One XTest event, its keycode or button, and the pause after it.
 type Step = (u8, u8, Option<(u64, u64)>);
+
+struct Rng(u64);
+
+impl Rng {
+    fn seeded() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        Self((nanos ^ (u64::from(std::process::id()) << 32)) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn between(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
+    }
+
+    fn int(&mut self, (lo, hi): (u64, u64)) -> u64 {
+        lo + self.next() % (hi - lo + 1)
+    }
+
+    fn ms(&mut self, range: (u64, u64)) -> Duration {
+        Duration::from_millis(self.int(range))
+    }
+}
 
 /// Types `text` with the keyboard map's own keycodes; false, typing nothing, when a character or modifier state needs the driver or X is unreachable.
 pub fn type_mapped(text: &str, human: bool, stop: &AtomicBool) -> Result<bool, String> {
@@ -366,36 +396,6 @@ fn path(from: (f64, f64), to: (f64, f64), rng: &mut Rng) -> Vec<(i16, i16)> {
 
 fn pixel(v: f64) -> i16 {
     v.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
-}
-
-struct Rng(u64);
-
-impl Rng {
-    fn seeded() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64);
-        Self((nanos ^ (u64::from(std::process::id()) << 32)) | 1)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn between(&mut self, lo: f64, hi: f64) -> f64 {
-        lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
-    }
-
-    fn int(&mut self, (lo, hi): (u64, u64)) -> u64 {
-        lo + self.next() % (hi - lo + 1)
-    }
-
-    fn ms(&mut self, range: (u64, u64)) -> Duration {
-        Duration::from_millis(self.int(range))
-    }
 }
 
 /// Whether the core keyboard is on its first group with no lock modifier, so a keycode types its map's first or shifted keysym.
