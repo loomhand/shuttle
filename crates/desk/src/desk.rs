@@ -7714,7 +7714,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_foreground_click_where_no_window_is_does_not_raise_the_named_one() {
+    async fn a_foreground_click_outside_the_named_window_is_refused_before_any_raise() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Apps),
