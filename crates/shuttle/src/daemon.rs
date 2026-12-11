@@ -614,7 +614,13 @@ fn word(v: &Value, default: &str) -> String {
 }
 
 fn quoted(v: &Value, max: usize) -> String {
-    Value::from(clip(v.as_str().unwrap_or_default().to_owned(), max, false)).to_string()
+    let s = v.as_str().unwrap_or_default();
+    let left = s.chars().count().saturating_sub(max);
+    let shown = Value::from(clip(s.to_owned(), max, false)).to_string();
+    match left {
+        0 => shown,
+        n => format!("{shown} (+{n} more characters)"),
+    }
 }
 
 fn steps(list: &[Value]) -> String {
@@ -647,18 +653,27 @@ fn points(a: &Value, android: bool) -> bool {
 
 fn step(a: &Value) -> String {
     let mut s = word(&a["action"], "act");
-    for field in ["key", "text"] {
+    for field in ["key", "text", "app"] {
         if a[field].is_string() {
             s = format!("{s} {}", quoted(&a[field], STEP_CHARS));
         }
     }
-    if let Some(element) = a.get("element") {
-        format!("{s} element [{element}]")
-    } else if a.get("x").is_some() {
-        format!("{s} at ({}, {})", a["x"], a["y"])
-    } else {
-        s
+    if let Some(keys) = a["keys"].as_array() {
+        let keys: Vec<String> = keys.iter().map(|k| word(k, "?")).collect();
+        s = format!("{s} {}", keys.join("+"));
     }
+    if a["direction"].is_string() {
+        s = format!("{s} {}", word(&a["direction"], "?"));
+    }
+    if let Some(element) = a.get("element") {
+        s = format!("{s} element [{element}]");
+    } else if a.get("x").is_some() {
+        s = format!("{s} at ({}, {})", a["x"], a["y"]);
+    }
+    if a.get("to_x").is_some() {
+        s = format!("{s} to ({}, {})", a["to_x"], a["to_y"]);
+    }
+    s
 }
 
 fn encode<T: Serialize>(v: &T) -> Result<String, String> {
@@ -983,6 +998,25 @@ mod tests {
         let clipped = q("desk_computer_act", json!({"actions": many}));
         assert!(clipped.ends_with(" more)?"), "{clipped}");
         assert!(clipped.chars().count() <= QUESTION_CHARS + 20, "{clipped}");
+        assert_eq!(
+            q("desk_type", json!({"text": "x".repeat(PREVIEW_CHARS + 5)})),
+            format!(
+                "Allow shuttle to type into the focused window: \"{}\" (+5 more characters)?",
+                "x".repeat(PREVIEW_CHARS)
+            )
+        );
+        assert_eq!(
+            q(
+                "desk_computer_act",
+                json!({"actions": [
+                    {"action": "hotkey", "keys": ["cmd", "q"]},
+                    {"action": "launch_app", "app": "Terminal"},
+                    {"action": "drag", "x": 1, "y": 2, "to_x": 3, "to_y": 4},
+                    {"action": "scroll", "direction": "down", "x": 5, "y": 6}
+                ]})
+            ),
+            "Allow shuttle to run 4 actions: hotkey cmd+q, launch_app \"Terminal\", drag at (1, 2) to (3, 4), scroll down at (5, 6)?"
+        );
     }
 
     #[tokio::test]
@@ -1092,7 +1126,7 @@ mod tests {
                 "Allow shuttle to click element \"4/5\"?",
                 "Allow shuttle to drag from (1, 2) to (30, 40)?",
                 "Allow shuttle to tap at (5, 6)?",
-                "Allow shuttle to swipe element [3]?",
+                "Allow shuttle to swipe element [3] to (1, 2)?",
                 "Allow shuttle to right_click at (7, 8)?",
                 "Allow shuttle to triple_click element [4]?",
                 "Allow shuttle to type \"a\" at (1, 2)?",
