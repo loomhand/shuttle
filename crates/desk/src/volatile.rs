@@ -202,7 +202,8 @@ impl Shared {
             return;
         };
         if !s.acting && s.actions == actions && taken == Some(now) {
-            if std::mem::take(&mut s.held) || std::mem::replace(&mut s.taken, now) != now {
+            let held = std::mem::take(&mut s.held);
+            if std::mem::replace(&mut s.taken, now) != now || held {
                 s.samples.clear();
             }
             let at = Instant::now();
@@ -288,6 +289,24 @@ mod tests {
         }
         let (blocks, _paused) = volatile.begin(&[5], 0);
         assert_eq!(blocks, [Block::Quiet]);
+    }
+
+    #[test]
+    fn a_turn_taken_while_another_input_holds_it_drops_the_samples_once() {
+        let turn = Arc::new(tokio::sync::Mutex::new(0));
+        let volatile = Volatile::start(Arc::clone(&turn));
+        for h in [1, 2, 1] {
+            volatile.shared.record(0, Some(0), vec![h]);
+        }
+        let mut held = turn.try_lock().unwrap();
+        *held += 1;
+        volatile.shared.record(0, Some(0), vec![9]);
+        drop(held);
+        for h in [3, 5] {
+            volatile.shared.record(0, Some(1), vec![h]);
+        }
+        let (blocks, _paused) = volatile.begin(&[3], 1);
+        assert_eq!(blocks, [Block::Toggling(vec![3, 5])]);
     }
 
     #[test]
