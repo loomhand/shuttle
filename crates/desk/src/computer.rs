@@ -3262,7 +3262,6 @@ mod tests {
             .find(|c| c["name"] == "press_key")
             .cloned()
             .unwrap();
-        assert_eq!(pressed["name"], "press_key");
         assert_eq!(
             pressed["args"]["target"],
             json!({"kind": "desktop", "display_id": "primary"})
