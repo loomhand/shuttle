@@ -144,11 +144,10 @@ impl Runner {
                 env,
             )
             .await?;
-        let usage = report
-            .get("usage")
-            .filter(|_| !report["error"].is_null())
-            .cloned();
-        if let (Some(usage), Some(left)) = (usage, report["result"].as_object_mut()) {
+        if !report["error"].is_null()
+            && let Some(usage) = report.get_mut("usage").map(Value::take)
+            && let Some(left) = report["result"].as_object_mut()
+        {
             left.insert("usage".to_owned(), usage);
         }
         match report["error"]["message"].as_str() {
