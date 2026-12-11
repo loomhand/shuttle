@@ -459,6 +459,42 @@ mod tests {
         assert!(!received(&mut term), "a now answer raises nothing");
     }
 
+    struct Pressed(std::sync::Mutex<Vec<u32>>);
+
+    impl Controls for Pressed {
+        fn halt(&self, _: bool) {}
+
+        fn halted(&self) -> bool {
+            false
+        }
+
+        fn acting(&self) -> bool {
+            false
+        }
+
+        fn recording(&self) -> bool {
+            false
+        }
+
+        fn record(&self, _: bool) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
+        fn hotkey(&self, code: u32) {
+            self.0.lock().unwrap().push(code);
+        }
+    }
+
+    #[test]
+    fn the_hotkey_handler_hands_its_key_to_the_controls() {
+        let controls = Arc::new(Pressed(std::sync::Mutex::default()));
+        let user = Box::into_raw(Box::new((controls.clone() as Arc<dyn Controls>, 53u32)));
+        pressed(std::ptr::null_mut(), std::ptr::null_mut(), user.cast());
+        // SAFETY: `user` came from Box::into_raw above and is freed once.
+        drop(unsafe { Box::from_raw(user) });
+        assert_eq!(*controls.0.lock().unwrap(), [53]);
+    }
+
     #[test]
     fn each_state_has_an_18_point_template_icon() {
         for (name, pdf) in STATES {
