@@ -27,7 +27,7 @@ const CAPTION_MS = 75_000
 export async function main(p: Params): Promise<Draft> {
   const examples = Object.entries(p.params ?? {}).filter(([, v]) => v).sort((a, b) => b[1].length - a[1].length)
   const params: Draft['params'] = Object.fromEntries(examples.map(([k, v]) => [k, { example: v }]))
-  const templ = (s: string) => examples.reduce((out, [k, v]) => out.split(v).join(`{{${k}}}`), s)
+  const templ = (s: string) => examples.reduce((out, [k, v]) => out.split(/(\{\{\w+\}\})/).map((x, j) => j % 2 ? x : x.split(v).join(`{{${k}}}`)).join(''), s)
   const draft: Draft = { id: p.recording.id, apps: p.recording.apps ?? [], params, steps: [], notes: [], gaps: [] }
   const events = p.recording.events
   const until = Date.now() + CAPTION_MS
