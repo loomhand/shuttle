@@ -201,8 +201,27 @@ test('a macOS call that continues the chain of an app step that failed at its fi
   rmSync(`${process.env.SHUTTLE_FLOWS}/.pending.json`, { force: true })
   for (const step of [{ type: 'x', window: 'r89aN3' }, { key: 'return', window: 'r89aN3' }]) {
     const r = await plan({ steps: [step] })
-    assert.equal(r.escalate?.reason, ALONE, JSON.stringify(r))
+    assert.equal(r.escalate?.reason, TEXT, JSON.stringify(r))
   }
   assert.deepEqual(keys, [])
+})
+
+test('a type or key step that names its window sends nothing once a key before it opened an untitled macOS dialog of the app', { skip: process.platform !== 'darwin' }, async (t) => {
+  const other = { id: '9', title: '', role: 'window', pid: 5, active: false }
+  const doc = { id: '198', title: 'r89aN3', role: 'window', pid: 1966, active: true, app: 'R89Kit' }
+  const alert = { id: '201', title: '', role: 'dialog', pid: 1966, active: true, app: 'R89Kit' }
+  let open = false; const sent: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(open ? [alert, { ...doc, active: false }, other] : [doc, other])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: doc, nodes: [], truncated: false })
+    if (tool === 'desk_key' || tool === 'desk_type') { sent.push(args.keys ?? args.text); open = true }
+    return '{"ok":true}'
+  })
+  for (const step of [{ key: 'return', window: 'r89aN3' }, { type: 'x\n', window: 'r89aN3' }]) {
+    open = false; sent.length = 0
+    const r = await plan({ steps: [{ key: 'F5' }, step] })
+    assert.equal(r.escalate?.reason, TEXT, JSON.stringify(r))
+    assert.deepEqual(sent, ['F5'])
+  }
 })
 

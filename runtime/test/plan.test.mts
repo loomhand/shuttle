@@ -15,6 +15,112 @@ test('a plan with a malformed step or an unfilled param makes no desk call', asy
   assert.deepEqual(calls, [])
 })
 
+test('a foreground type or key step that names a window brings it to the front first, and sends nothing when no such window opens', async (t) => {
+  const ws = [{ id: '1', title: 'Terminal', role: 'window', pid: 3, active: true }, { id: '2', title: 'notes.txt - Editor', role: 'window', pid: 4, active: false }]
+  const calls: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify([...ws].sort((a, b) => Number(b.active) - Number(a.active)))
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws.find((w) => w.title === args.window), nodes: [], truncated: false })
+    if (tool === 'desk_focus') { calls.push(['focus', args.window, args.pid]); for (const w of ws) w.active = w.title === args.window; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_type' || tool === 'desk_key') calls.push([tool, args.text ?? args.keys])
+    return '{"ok":true}'
+  })
+  for (const [step, call] of [[{ type: 'hi', window: 'Editor' }, ['desk_type', 'hi']], [{ key: 'ctrl+b', window: 'Editor' }, ['desk_key', 'ctrl+b']]] as const) {
+    ws.forEach((w, i) => { w.active = i === 0 }); calls.length = 0
+    const r = await main({ steps: [step] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual(calls, [['focus', 'notes.txt - Editor', 4], call])
+    const again = await main({ steps: [step] })
+    assert.equal(again.ok, true, JSON.stringify(again))
+    assert.deepEqual(calls.slice(2), [call])
+    const none = await main({ steps: [{ ...step, window: 'Paint' }] })
+    assert.match(String(none.escalate?.reason), /expected window "Paint" did not appear/)
+    assert.equal(calls.length, 3)
+  }
+})
+
+test('a step that names its window waits for a slow raise, and sends nothing when another window or none is in front after it', async (t) => {
+  const ws = [{ id: '1', title: 'Terminal', role: 'window', pid: 3, active: true }, { id: '2', title: 'notes.txt - Editor', role: 'window', pid: 4, active: false }]
+  const typed: unknown[] = []; let lag = 0; let due = 0
+  await daemon(t, ({ tool, args }) => {
+    if (due && Date.now() >= due) { due = 0; ws.forEach((w, i) => { w.active = i === 1 }) }
+    if (tool === 'desk_windows') return JSON.stringify(ws)
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws.find((w) => w.title === args.window), nodes: [], truncated: false })
+    if (tool === 'desk_focus') { due = Date.now() + lag; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_type') typed.push([args.text, ws.find((w) => w.active)?.id])
+    return '{"ok":true}'
+  })
+  lag = 100
+  const slow = await main({ steps: [{ type: 'hi', window: 'Editor' }] })
+  assert.equal(slow.ok, true, JSON.stringify(slow))
+  assert.deepEqual(typed, [['hi', '2']])
+  ws.forEach((w, i) => { w.active = i === 0 }); lag = 60_000
+  const never = await main({ steps: [{ type: 'hi', window: 'Editor' }] })
+  assert.equal(never.escalate?.reason, '"Terminal" is in front of "notes.txt - Editor", the window this step names; nothing was sent', JSON.stringify(never))
+  assert.equal(typed.length, 1)
+  ws.forEach((w) => { w.active = false })
+  const none = await main({ steps: [{ type: 'hi', window: 'Editor' }] })
+  assert.equal(none.escalate?.reason, 'no window is in front after "notes.txt - Editor", the window this step names, was brought there; nothing was sent', JSON.stringify(none))
+  assert.equal(typed.length, 1)
+})
+
+test('a step that names its window sends nothing when another window came to the front while the model judged the one in front', async (t) => {
+  const win = (id: string, title: string, active: boolean) => ({ id, title, role: 'window', pid: 4, active })
+  let ws = [win('1', 'Editor', true)]; const keys: unknown[] = []
+  await daemon(t, async ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(ws)
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [], truncated: false })
+    if (tool === 'model_decide') {
+      await new Promise((r) => setTimeout(r, 50))
+      ws = [win('3', 'Delete everything', true), win('2', 'Draft', false)]
+      return JSON.stringify({ answers: { is: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } })
+    }
+    if (tool === 'desk_key') { keys.push(args.keys); ws = [win('2', 'Draft', true)] }
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ key: 'ctrl+n' }, { key: 'return', window: 'Compose' }] })
+  assert.equal(r.escalate?.reason, '"Delete everything" is in front of "Draft", the window this step names; nothing was sent', JSON.stringify(r))
+  assert.deepEqual(keys, ['ctrl+n'])
+})
+
+test('a step that names its window goes into a window of that name a key before it opened, and sends nothing to an alert of that name or an untitled dialog over it', async (t) => {
+  const win = (id: string, title: string, active: boolean, role = 'window', owner?: string) => ({ id, title, role, pid: 4, active, ...(owner ? { owner } : {}) })
+  for (const [title, role, goes] of [['Untitled 2 - Editor', 'window', true], ['Untitled 1 - Editor', 'dialog', true], ['Editor', 'alert', false], ['', 'dialog', false]] as const) {
+    const opened = win('2', title, true, role, role === 'window' ? undefined : '1')
+    let ws = [win('1', 'Untitled 1 - Editor', true)]; let due = 0; const typed: unknown[] = []
+    await daemon(t, ({ tool, args }) => {
+      if (due && Date.now() >= due) { due = 0; ws = [opened, win('1', 'Untitled 1 - Editor', false)] }
+      if (tool === 'desk_windows') return JSON.stringify(ws)
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [{ ref: 0, id: 'r/0', parent: -1, depth: 0, role: ws[0]?.role, name: title, states: ['showing'] }], truncated: false })
+      if (tool === 'desk_key') due = Date.now() + 60
+      if (tool === 'desk_type') typed.push([args.text, ws[0]?.id])
+      return '{"ok":true}'
+    })
+    const r = await main({ steps: [{ key: 'ctrl+n' }, { type: 'hi', window: 'Editor' }] })
+    assert.deepEqual(typed, goes ? [['hi', '2']] : [], `${title} ${role} ${JSON.stringify(r)}`)
+    if (!goes) assert.match(String(r.escalate?.reason), /is in front of "Untitled 1 - Editor".*nothing was sent$/)
+  }
+})
+
+test('a step with no window after one that names its window stays in that window under an untitled popup', async (t) => {
+  const win = (id: string, title: string, active: boolean) => ({ id, title, role: 'window', pid: 4, active })
+  const ws = [win('1', 'Alpha', true), win('2', 'Beta', false)]
+  const read: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(ws)
+    if (tool === 'desk_snapshot') {
+      read.push(args.window)
+      return JSON.stringify({ window: ws.find((w) => w.title === args.window), nodes: [{ ref: 1, id: `${args.window}/1`, parent: 0, depth: 1, role: 'button', name: 'Go', states: ['showing'], bounds: [10, 10, 20, 20] }], truncated: false })
+    }
+    if (tool === 'desk_focus') { for (const w of ws) w.active = w.title === args.window; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_type') { for (const w of ws) w.active = false; ws.unshift(win('3', '', true)) }
+    return '{"ok":true,"how":"click"}'
+  })
+  const r = await main({ steps: [{ click: 'Go', window: 'Alpha' }, { type: 'x', window: 'Beta' }, { click: 'Go' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(read.filter((x) => x !== undefined).at(-1), 'Beta', JSON.stringify(read))
+})
+
 test('a check that does not flip traces the state it found, not the one it wanted', async (t) => {
   const win = { id: '1', title: 'Preferences', role: 'dialog', pid: process.pid, active: true }
   const box = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'checkbox', name: 'Wrap lines', states: ['showing'], bounds: [10, 10, 20, 20] }

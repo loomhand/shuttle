@@ -41,6 +41,24 @@ test('a background plan types into its app window behind the front one, names it
   for (const tool of ['desk_focus', 'desk_shot', 'desk_launch']) assert.ok(!d.calls.some((c) => c.tool === tool), tool)
 })
 
+test('a background type or key step that names another window of the app goes to that window and fronts nothing', async (t) => {
+  const d = desktop([user(), notepad(), { id: '2', title: 'Budget - Notepad', role: 'window', pid: 4, active: false }])
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad', title: 'Untitled' }, { type: 'hi', window: 'Budget' }, { key: 'ctrl+s', window: 'Untitled' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(sent(d.calls, 'desk_type'), [{ text: 'hi', window: 'Budget - Notepad', pid: 4 }])
+  assert.deepEqual(sent(d.calls, 'desk_key'), [{ keys: 'ctrl+s', window: 'Untitled - Notepad', pid: 4 }])
+  assert.ok(!d.calls.some((c) => c.tool === 'desk_focus'))
+})
+
+test('a background type or key step that names the window under an owned dialog goes to that window, not to the dialog', async (t) => {
+  const d = desktop([user(), notepad(), { id: 'f', title: 'Find', role: 'dialog', pid: 4, active: false, owner: '1' }])
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad', title: 'Untitled' }, { type: 'x', window: 'Untitled' }, { key: 'ctrl+b', window: 'Untitled' }] })
+  assert.deepEqual(sent(d.calls, 'desk_type'), [{ text: 'x', window: 'Untitled - Notepad', pid: 4 }], JSON.stringify(r))
+  assert.deepEqual(sent(d.calls, 'desk_key'), [{ keys: 'ctrl+b', window: 'Untitled - Notepad', pid: 4 }])
+})
+
 test('a dialog the OS says the plan window owns becomes the target, and a window of the same app it does not own never does', async (t) => {
   const ws = [user(), notepad()]
   const d = desktop(ws, ({ tool }) => {
