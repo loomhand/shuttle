@@ -1568,9 +1568,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     /// The driver's note on background input whose effect it could not confirm, with its escalation; for a window nobody sees, ours instead.
     fn unverified(&self, out: &Value, to: Option<(i64, i64)>, typed: bool) -> Option<String> {
         let c = &out["structuredContent"];
-        let effect = c["effect"]
-            .as_str()
-            .filter(|e| self.bg() && *e != "confirmed")?;
+        let effect = c["effect"].as_str().filter(|e| {
+            self.bg() && (*e != "confirmed" || text_of(out).contains(auto::MAC_MENU_OPEN))
+        })?;
         if let Some(u) = to.and_then(|t| lock(&self.unseen).get(&t).copied()) {
             let then = if typed { UNSEEN_TYPED } else { UNSEEN_SENT };
             return Some(format!("{effect}; {}: {then}", u.why()));
@@ -7228,6 +7228,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_confirmed_background_key_that_left_a_menu_open_says_so() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(
+            || Ok(Apps),
+            MenuLeftOpen(Behind(Arc::clone(&calls))),
+            Os::Mac,
+        )
+        .background(true);
+        let out: Value = serde_json::from_str(
+            &desk
+                .run("desk_key", json!({"keys": "cmd+s", "pid": 4}))
+                .await
+                .unwrap()
+                .text,
+        )
+        .unwrap();
+        assert_eq!(out["effect"], "confirmed", "{out}");
+        assert!(
+            out["unverified"]
+                .as_str()
+                .is_some_and(|u| u.contains("may still be open: press escape")),
+            "{out}"
+        );
+    }
+
+    #[tokio::test]
     async fn every_input_result_carries_the_driver_effect_and_only_background_input_an_unverified_note()
      {
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -12564,6 +12590,21 @@ pub(crate) mod tests {
                 windows.push(json!({"pid": 4, "window_id": 5, "layer": 8, "z_index": 3, "title": "", "app_name": "Notepad", "bounds": {"x": 300.0, "y": 200.0, "width": 300.0, "height": 150.0}}));
             }
             Ok(out)
+        }
+    }
+
+    struct MenuLeftOpen(Behind);
+
+    impl Input for MenuLeftOpen {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            let out = self.0.call(tool, args).await?;
+            Ok(match tool {
+                "hotkey" | "press_key" => json!({
+                    "content": [{"type": "text", "text": "The File menu this call opened may still be open: press escape on the window before other input. Saved."}],
+                    "structuredContent": {"effect": "confirmed"}
+                }),
+                _ => out,
+            })
         }
     }
 

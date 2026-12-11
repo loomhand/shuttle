@@ -17,6 +17,7 @@ pub(crate) const VERBS: [&str; 7] = [
     "desk_press",
     "desk_act",
 ];
+pub(crate) const MAC_MENU_OPEN: &str = "may still be open: press escape";
 
 const SHUTTLE: [&str; 7] = [
     BACKGROUND_TARGET,
@@ -35,7 +36,6 @@ const MAC_HIDDEN: &str = "is minimized or its application is hidden";
 const MAC_OFF_SPACE: &str = "is not among the process's current AXWindows";
 const MAC_OCCLUDED: &str = "Background pointer press refused at screen";
 const MAC_MENU_BEHIND: &str = "invoke_menu does not activate a background app";
-const MAC_MENU_OPEN: &str = "may still be open: press escape";
 const MAC_CONSENT_PENDING: &str = "automation_consent_pending";
 
 /// Whether error `e` of background `tool` on `os` came before anything was delivered, so the foreground may run it once.

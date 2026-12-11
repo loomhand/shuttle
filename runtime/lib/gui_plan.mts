@@ -123,6 +123,7 @@ const TREE_CUT = '\n(this accessibility read stopped before the end of the windo
 const SHELL_TARGET = /\b(dock|panel|taskbar|desktop)\b/i
 const ANDROID_PACKAGE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
 const PLACEHOLDER = /(\{\{\w+(?::base)?\}\})/
+const MENU_OPEN = 'may still be open: press escape'
 const CHOOSER_BY_OS: Partial<Record<NodeJS.Platform, RegExp>> = { linux: /File Chooser Widget/, win32: /^\s*- (combobox|textbox) "File name:?"/m, darwin: /^\s*- text "Save As:"/m }
 const CHOOSER = CHOOSER_BY_OS[OS] ?? /(?!)/
 const SELECT_ALL = OS === 'darwin' ? 'cmd+a' : 'ctrl+a'
@@ -359,7 +360,7 @@ async function perform(p: Params): Promise<Result> {
 }
 
 function noted(recs: Rec[]) {
-  const notes = recs.filter((r) => r?.unverified && !r.confirmed).map((r) => ({ step: r.i, note: r.unverified }))
+  const notes = recs.filter((r) => r?.unverified && (!r.confirmed || r.unverified.includes(MENU_OPEN))).map((r) => ({ step: r.i, note: r.unverified }))
   const caveats = recs.filter((r) => r?.caveat && !r.confirmed).map((r) => ({ step: r.i, note: r.caveat }))
   return { ...(notes.length ? { unverified: notes } : {}), ...(caveats.length ? { caveats } : {}) }
 }
