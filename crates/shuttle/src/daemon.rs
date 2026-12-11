@@ -733,8 +733,16 @@ mod tests {
         let d = daemon(Slow, Guard::default());
         assert!(d.owner_only("safety_stop") && d.owner_only("safety_resume"));
         assert!(d.owner_only("record_start") && d.owner_only("record_stop"));
+        assert!(d.owner_only("record_note"));
         assert!(!d.owner_only("usage"));
         assert!(!d.owner_only("desk_click") && !d.owner_only("script_run"));
+    }
+
+    #[test]
+    fn the_kill_hotkey_stops_every_call() {
+        let d = daemon(Slow, Guard::default());
+        d.hotkey(53);
+        assert!(d.halted());
     }
 
     #[tokio::test]
