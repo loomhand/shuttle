@@ -108,7 +108,6 @@ const COLOR_EMPTY: u32 = u32::MAX;
 const MAX_WAIT_SECS: f64 = 10.0;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_SESSION: &str = "computer";
-const SKIPPED: &str = "had no keycode";
 
 const WM_WAIT: Duration = Duration::from_secs(10);
 const WM_POLL: Duration = Duration::from_millis(100);
@@ -825,7 +824,7 @@ impl Computer {
             req["text"] = (*run).into();
             req["literal"] = true.into();
             match self.call(target, "type_text", req).await {
-                Ok(v) if v["isError"] == true || text_of(&v).contains(SKIPPED) => {
+                Ok(v) if v["isError"] == true => {
                     typed += landed(run, &v);
                     failure = Some(named("type_text", &text_of(&v)));
                 }
