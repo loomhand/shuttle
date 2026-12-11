@@ -233,8 +233,14 @@ impl Android {
                     "right" => (-w / SCROLL_FRACTION, 0),
                     other => return Err(format!("unknown direction {other}")),
                 };
-                for _ in 0..args.amount.unwrap_or(1).clamp(1, MAX_SCROLL) {
-                    self.swipe((x, y), (x + dx, y + dy), SWIPE_MS).await?;
+                let amount = args.amount.unwrap_or(1).clamp(1, MAX_SCROLL);
+                for i in 0..amount {
+                    self.swipe((x, y), (x + dx, y + dy), SWIPE_MS)
+                        .await
+                        .map_err(|e| match i {
+                            0 => e,
+                            _ => format!("{e}; {i} of {amount} swipes were sent before it"),
+                        })?;
                 }
                 "scrolled".to_owned()
             }
@@ -4008,6 +4014,24 @@ mod tests {
             log(&fake, "adbinput").matches("swipe").count(),
             MAX_SCROLL as usize
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_scroll_that_fails_midway_says_how_many_swipes_were_sent() {
+        let fake = Fake::new();
+        fake.windows("");
+        fake.put("after-swipe.fail", "");
+        let err = fake
+            .android
+            .act(serde_json::json!({"action": "scroll", "amount": 3}))
+            .await
+            .unwrap_err();
+        assert!(
+            err.ends_with("; 1 of 3 swipes were sent before it"),
+            "{err}"
+        );
+        assert_eq!(log(&fake, "adbinput").matches("swipe").count(), 1);
     }
 
     #[tokio::test]
