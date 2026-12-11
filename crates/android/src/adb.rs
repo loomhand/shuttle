@@ -1468,6 +1468,17 @@ mod tests {
     }
 
     #[test]
+    fn adb_takes_the_configured_serial() {
+        let mut android = android_at("/bin/true");
+        android.device.serial = Some("emulator-5554".to_owned());
+        let cmd = android.command();
+        assert_eq!(
+            cmd.as_std().get_args().collect::<Vec<_>>(),
+            ["-s", "emulator-5554"]
+        );
+    }
+
+    #[test]
     fn desktop_key_names_map_to_android_keycodes() {
         assert_eq!(keycodes("Return").unwrap(), [66]);
         assert_eq!(keycodes("shift+end").unwrap(), [59, 123]);
@@ -4039,6 +4050,65 @@ mod tests {
             log(&fake, "adbinput").matches("swipe").count(),
             MAX_SCROLL as usize
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_act_gesture_sends_its_own_input() {
+        let fake = Fake::new();
+        fake.windows("");
+        for (args, report, sent) in [
+            (
+                serde_json::json!({"action": "long_press", "x": 10, "y": 20}),
+                "long-pressed 10,20",
+                Some("swipe 10 20 10 20 800"),
+            ),
+            (
+                serde_json::json!({"action": "drag", "x": 10, "y": 20, "to_x": 30, "to_y": 40}),
+                "swiped 10,20 to 30,40",
+                Some("swipe 10 20 30 40 300"),
+            ),
+            (
+                serde_json::json!({"action": "scroll", "direction": "up", "x": 100, "y": 200}),
+                "scrolled",
+                Some("swipe 100 200 100 626 300"),
+            ),
+            (
+                serde_json::json!({"action": "scroll", "direction": "left", "x": 100, "y": 200}),
+                "scrolled",
+                Some("swipe 100 200 340 200 300"),
+            ),
+            (
+                serde_json::json!({"action": "scroll", "direction": "right", "x": 400, "y": 200}),
+                "scrolled",
+                Some("swipe 400 200 160 200 300"),
+            ),
+            (
+                serde_json::json!({"action": "scroll"}),
+                "scrolled",
+                Some("swipe 360 640 360 214 300"),
+            ),
+            (
+                serde_json::json!({"action": "key", "key": "ctrl+a"}),
+                "pressed ctrl+a",
+                Some("keycombination 113 29"),
+            ),
+            (
+                serde_json::json!({"action": "launch_app", "app": "com.example/.Main"}),
+                "launched com.example/.Main",
+                None,
+            ),
+        ] {
+            let before = log(&fake, "adbinput").lines().count();
+            let out = fake.android.act(args).await.unwrap();
+            assert_eq!(out.text, report);
+            let input = log(&fake, "adbinput");
+            let new: Vec<&str> = input.lines().skip(before).collect();
+            match sent {
+                Some(sent) => assert_eq!(new, [format!("shell input {sent}")], "{report}"),
+                None => assert!(new.is_empty(), "{report}: {new:?}"),
+            }
+        }
     }
 
     #[cfg(unix)]
