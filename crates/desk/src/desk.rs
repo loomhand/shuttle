@@ -1155,15 +1155,12 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         if self.os == Os::Mac && to.is_none() {
             hid_plus(&mut req);
         }
-        let (raised, active) = self.raised_window(a.window.as_deref(), a.pid).await?;
-        let front = match raised {
+        let raised = self.raised_window(a.window.as_deref(), a.pid).await?;
+        let (front, brought) = match raised {
             Some(w) if self.os == Os::Mac && times > 1 => self.raise_watched(w).await?,
-            _ => {
-                self.raise(raised).await?;
-                None
-            }
+            _ => (None, self.raise(raised).await?),
         };
-        self.check_grab(raised, active).await?;
+        self.check_grab(raised, &brought).await?;
         let mut note = None;
         let mut budget = ANSWER_WAIT;
         for left in (0..times).rev() {
@@ -1213,7 +1210,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             ),
             _ => None,
         };
-        let (raised, active) = self.raised_window(a.window.as_deref(), a.pid).await?;
+        let raised = self.raised_window(a.window.as_deref(), a.pid).await?;
         let chromium = match to.and_then(|(pid, _)| u32::try_from(pid).ok()) {
             Some(pid) if self.os == Os::Mac => self
                 .access
@@ -1255,15 +1252,16 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                         None => blind = true,
                     }
                 }
+                let mut brought = Value::Null;
                 if i == 0
                     && let Some(w) = watched
                 {
-                    front = self.raise_watched(w).await?;
+                    (front, brought) = self.raise_watched(w).await?;
                 } else if !checked {
-                    self.raise(raised).await?;
+                    brought = self.raise(raised).await?;
                 }
                 if i == 0 {
-                    self.check_grab(raised, active).await?;
+                    self.check_grab(raised, &brought).await?;
                 }
                 let line = line.trim_end_matches('\r');
                 if i > 0 {
@@ -1512,10 +1510,11 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok((focused, field, secret))
     }
 
-    async fn check_grab(&self, raised: Option<(i64, i64)>, active: bool) -> Result<(), String> {
+    async fn check_grab(&self, raised: Option<(i64, i64)>, brought: &Value) -> Result<(), String> {
         let (Some(w), Os::Linux) = (raised, self.os) else {
             return Ok(());
         };
+        let active = brought["structuredContent"]["prior_active"].as_i64() == Some(w.1);
         let grab = self.grab;
         tokio::task::spawn_blocking(move || grab(w, active))
             .await
@@ -2238,19 +2237,13 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         &self,
         window: Option<&str>,
         pid: Option<u32>,
-    ) -> Result<(Option<(i64, i64)>, bool), String> {
+    ) -> Result<Option<(i64, i64)>, String> {
         if self.bg() || (window.is_none() && pid.is_none()) {
-            return Ok((None, false));
+            return Ok(None);
         }
         let (_, w) = self.input_window(window, pid, None).await?;
         let (pid, id, _) = window_key(&w)?;
-        let active = self.os == Os::Linux
-            && self
-                .access
-                .run(CALL_LIMIT, (), |b| Ok(b.foreground()))
-                .await
-                .is_ok_and(|f| f == Some(id));
-        Ok((Some((pid, id)), active))
+        Ok(Some((pid, id)))
     }
 
     async fn front(
@@ -2372,17 +2365,17 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         self.bring(w).await
     }
 
-    async fn raise_watched(&self, w: (i64, i64)) -> Result<Option<String>, String> {
+    async fn raise_watched(&self, w: (i64, i64)) -> Result<(Option<String>, Value), String> {
         if self.os == Os::Mac
             && let Some(front) = self.front_frame(w).await
         {
-            return Ok(Some(front));
+            return Ok((Some(front), Value::Null));
         }
-        self.bring(w).await?;
+        let brought = self.bring(w).await?;
         if let Some(front) = self.front_frame(w).await {
-            return Ok(Some(front));
+            return Ok((Some(front), brought));
         }
-        Ok(self.front_frame(w).await)
+        Ok((self.front_frame(w).await, brought))
     }
 
     async fn bring(&self, (pid, window_id): (i64, i64)) -> Result<Value, String> {
@@ -4598,6 +4591,13 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
+        let typed = desk
+            .run(
+                "desk_type",
+                json!({"text": "q\nr", "window": "Untitled - Notepad"}),
+            )
+            .await;
+        assert_eq!(typed.unwrap_err(), "the typer ran");
         assert_eq!(
             order(&calls),
             [
@@ -4606,7 +4606,8 @@ pub(crate) mod tests {
                 "bring_to_front -",
                 "press_key desktop",
                 "bring_to_front -",
-                "press_key desktop"
+                "press_key desktop",
+                "bring_to_front -"
             ]
         );
     }
@@ -12615,6 +12616,7 @@ pub(crate) mod tests {
                     }
                 }),
                 "press_key" => json!({"structuredContent": {"effect": "confirmed"}}),
+                "bring_to_front" => json!({"structuredContent": {"prior_active": 1}}),
                 _ => json!({}),
             })
         }
