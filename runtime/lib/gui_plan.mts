@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 import * as desk from './desk.mts'
 import type { Win } from './desk.mts'
-import { pool } from './draft.mts'
+import { outside, PLACEHOLDER, pool } from './draft.mts'
 import { cut, find as match, ring, unpng } from './png.mts'
 
 export type Result = {
@@ -122,7 +122,6 @@ const TEXT_CUT = '\n(the outline shows only the start of the window: desk snapsh
 const TREE_CUT = '\n(this accessibility read stopped before the end of the window: the elements past the cut are missing here; narrowing the view, e.g. by scrolling or opening a pane, brings them in)'
 const SHELL_TARGET = /\b(dock|panel|taskbar|desktop)\b/i
 const ANDROID_PACKAGE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/
-const PLACEHOLDER = /(\{\{\w+(?::base)?\}\})/
 const CHOOSER_BY_OS: Partial<Record<NodeJS.Platform, RegExp>> = { linux: /File Chooser Widget/, win32: /^\s*- (combobox|textbox) "File name:?"/m, darwin: /^\s*- text "Save As:"/m }
 const CHOOSER = CHOOSER_BY_OS[OS] ?? /(?!)/
 const SELECT_ALL = OS === 'darwin' ? 'cmd+a' : 'ctrl+a'
@@ -1838,10 +1837,6 @@ function templated(steps: Step[], params: Record<string, string>) {
     t[k] = v
   }
   return { steps: out, params: unsecret(out, p) }
-}
-
-function outside(v: string, x: string, to: string) {
-  return v.split(PLACEHOLDER).map((s, j) => j % 2 === 0 ? s.replaceAll(x, to) : s).join('')
 }
 
 function unsecret(steps: Step[], params: Record<string, string>) {
