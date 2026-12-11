@@ -28,7 +28,7 @@ pub use crate::screen::{Placement, block_hashes, clip, visible};
 
 const OVERLAY_NAME: &[u8] = b"Cua.AgentCursorOverlay";
 const ALL_MASTERS: u16 = 1;
-const TITLE_CHUNKS: u32 = 16;
+const TITLE_UNITS: u32 = 1024;
 const FRAME_MARGIN: i32 = 64;
 
 /// One X connection and one shared segment the size of the root window.
@@ -930,18 +930,16 @@ impl Grabber {
             (self.net_wm_name, self.utf8),
             (u32::from(AtomEnum::WM_NAME), u32::from(AtomEnum::STRING)),
         ] {
-            let value = whole(|offset| {
-                self.conn
-                    .get_property(false, w, atom, kind, offset, 64)
-                    .ok()
-                    .and_then(|c| c.reply().ok())
-                    .map(|r| (r.value, r.bytes_after))
-            })?;
-            if !value.is_empty() {
-                return Some(
-                    String::from_utf8(value)
-                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
-                );
+            let read = self
+                .conn
+                .get_property(false, w, atom, kind, 0, TITLE_UNITS)
+                .ok()
+                .and_then(|c| c.reply().ok());
+            if let Some(r) = read.filter(|r| !r.value.is_empty() || r.bytes_after > 0) {
+                return (r.bytes_after == 0).then(|| {
+                    String::from_utf8(r.value)
+                        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+                });
             }
         }
         Some(String::new())
@@ -1251,20 +1249,6 @@ pub(crate) fn placement(
     })
 }
 
-fn whole(mut read: impl FnMut(u32) -> Option<(Vec<u8>, u32)>) -> Option<Vec<u8>> {
-    let mut value = Vec::new();
-    for _ in 0..TITLE_CHUNKS {
-        let Some((chunk, after)) = u32::try_from(value.len() / 4).ok().and_then(&mut read) else {
-            return Some(value);
-        };
-        value.extend_from_slice(&chunk);
-        if after == 0 || chunk.is_empty() {
-            return Some(value);
-        }
-    }
-    None
-}
-
 /// The reply to a request about a window; `None` when the window closed after it was listed (BadWindow).
 fn alive<T>(reply: Result<T, ReplyError>, what: &str) -> Result<Option<T>, String> {
     match reply {
@@ -1301,36 +1285,6 @@ mod tests {
     #[test]
     fn bgrx_pixels_become_rgb_and_a_trailing_partial_pixel_drops() {
         assert_eq!(bgrx_rgb(&[1, 2, 3, 0, 4, 5, 6, 9, 7]), [3, 2, 1, 6, 5, 4]);
-    }
-
-    #[test]
-    fn a_window_name_longer_than_one_read_comes_back_whole() {
-        let title: Vec<u8> = (0..600u32).map(|i| b'a' + (i % 26) as u8).collect();
-        let mut offsets = Vec::new();
-        let got = whole(|offset| {
-            offsets.push(offset);
-            property(&title, offset)
-        });
-        assert_eq!(got, Some(title));
-        assert_eq!(offsets, [0, 64, 128]);
-        assert_eq!(
-            whole(|_| Some((b"short".to_vec(), 0))),
-            Some(b"short".to_vec())
-        );
-        assert_eq!(whole(|_| None), Some(Vec::new()));
-    }
-
-    #[test]
-    fn a_window_name_over_4_kib_is_unavailable_rather_than_cut() {
-        let title = vec![b'a'; 4097];
-        let mut reads = 0;
-        let got = whole(|offset| {
-            reads += 1;
-            property(&title, offset)
-        });
-        assert_eq!((got, reads), (None, 16));
-        let fits = vec![b'a'; 4096];
-        assert_eq!(whole(|offset| property(&fits, offset)), Some(fits));
     }
 
     #[test]
@@ -2188,12 +2142,6 @@ mod tests {
             input: rect,
             pid,
         }
-    }
-
-    fn property(value: &[u8], offset: u32) -> Option<(Vec<u8>, u32)> {
-        let from = (offset as usize * 4).min(value.len());
-        let to = (from + 256).min(value.len());
-        Some((value[from..to].to_vec(), (value.len() - to) as u32))
     }
 
     fn x11_error(error_kind: ErrorKind) -> ReplyError {
