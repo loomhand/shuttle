@@ -132,10 +132,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_released_holder_on_a_device_loses_its_element_list_and_no_other() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let adb = dir.path().join("adb");
-        std::fs::write(
+        crate::script(
             &adb,
             r#"#!/bin/sh
 case "$*" in
@@ -157,7 +156,6 @@ esac
 "#,
         )
         .unwrap();
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
         let desks = Desks::<shuttle_desk::server::NoDesk>::Android(Box::new(
             device(
                 AndroidSettings {
