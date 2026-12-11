@@ -2300,20 +2300,26 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             Some(all) => on_screen_of(self.os, all),
             None => self.on_screen().await?,
         };
-        let Some(cover) = self.top_in(shown, point) else {
-            return Ok(false);
-        };
-        if key(&cover) == (Some(to.0), Some(to.1)) || self.own_popup(&cover, to.0).await? {
-            return Ok(false);
+        let mine = (Some(to.0), Some(to.1));
+        let cover = self.top_in(shown, point);
+        match &cover {
+            Some(c) if key(c) == mine || self.own_popup(c, to.0).await? => return Ok(false),
+            None if self.os == Os::Mac => return Ok(false),
+            _ => {}
         }
         self.raise(Some(to)).await?;
         let end = Instant::now() + RAISE_WAIT;
-        while self
-            .top_at(point)
-            .await?
-            .is_some_and(|w| key(&w) == key(&cover))
-        {
+        while match (self.top_at(point).await?, &cover) {
+            (top, Some(c)) => top.is_some_and(|t| key(&t) == key(c)),
+            (top, None) => !top.is_some_and(|t| key(&t) == mine),
+        } {
             if Instant::now() >= end {
+                let title = w["title"].as_str().unwrap_or_default();
+                let Some(cover) = &cover else {
+                    return Err(format!(
+                        "{title:?} is still not on screen after it was brought to the front, so nothing was sent"
+                    ));
+                };
                 let (px, py) = (x as i32, y as i32);
                 if self.os == Os::Windows
                     && self
@@ -2327,9 +2333,8 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     return Ok(true);
                 }
                 return Err(format!(
-                    "the window {:?} still covers the point after {:?} came to the front; nothing was sent",
-                    cover["title"].as_str().unwrap_or_default(),
-                    w["title"].as_str().unwrap_or_default()
+                    "the window {:?} still covers the point after {title:?} came to the front; nothing was sent",
+                    cover["title"].as_str().unwrap_or_default()
                 ));
             }
             tokio::time::sleep(WAIT_POLL).await;
@@ -7771,17 +7776,49 @@ pub(crate) mod tests {
             ),
             Os::Windows,
         );
-        let _ = desk
+        let out = desk
             .run(
                 "desk_click",
                 json!({"x": 600.0, "y": 250.0, "window": "Inbox", "pid": 8}),
             )
             .await;
+        assert!(out.is_err(), "{out:?}");
         assert!(
             sent(&calls, "bring_to_front").is_empty(),
             "{:?}",
             order(&calls)
         );
+    }
+
+    #[tokio::test]
+    async fn a_foreground_click_in_a_named_window_off_the_screen_raises_it_or_sends_nothing() {
+        for comes in [true, false] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(
+                || Ok(Apps),
+                OffScreen(Behind(Arc::clone(&calls)), AtomicBool::new(false), comes),
+                Os::Windows,
+            );
+            let out = desk
+                .run(
+                    "desk_click",
+                    json!({"x": 450.0, "y": 250.0, "window": "Inbox", "pid": 8}),
+                )
+                .await;
+            assert_eq!(out.is_ok(), comes, "{out:?}");
+            assert_eq!(
+                sent(&calls, "bring_to_front").len(),
+                1,
+                "{:?}",
+                order(&calls)
+            );
+            assert_eq!(
+                sent(&calls, "click").len(),
+                usize::from(comes),
+                "{:?}",
+                order(&calls)
+            );
+        }
     }
 
     #[tokio::test]
@@ -8475,12 +8512,13 @@ pub(crate) mod tests {
             ),
             Os::Windows,
         );
-        let _ = desk
+        let out = desk
             .run(
                 "desk_click",
                 json!({"x": 300.0, "y": 550.0, "window": "Inbox", "pid": 8}),
             )
             .await;
+        assert!(out.is_err(), "{out:?}");
         assert!(
             sent(&calls, "bring_to_front").is_empty(),
             "{:?}",
@@ -11747,7 +11785,10 @@ pub(crate) mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(err, "\"Folded\" is not on screen, so nothing was scrolled");
+        assert_eq!(
+            err,
+            "\"Folded\" is still not on screen after it was brought to the front, so nothing was sent"
+        );
         assert!(sent(&folded, "scroll").is_empty());
         let allowed =
             Desk::new(|| Ok(Apps), Wheel(calls.clone()), Os::Windows).allow(&["notepad".into()]);
@@ -12528,6 +12569,25 @@ pub(crate) mod tests {
                 "click" => json!({"structuredContent": {"effect": "unverifiable"}}),
                 _ => json!({}),
             })
+        }
+    }
+
+    struct OffScreen(Behind, AtomicBool, bool);
+
+    impl Input for OffScreen {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            let only = args["on_screen_only"] == true;
+            let mut out = self.0.call(tool, args).await?;
+            if tool == "bring_to_front" {
+                self.1.store(true, Ordering::SeqCst);
+            }
+            let hidden = !(self.2 && self.1.load(Ordering::SeqCst));
+            if let (true, true, Value::Array(windows)) =
+                (only, hidden, &mut out["structuredContent"]["windows"])
+            {
+                windows.retain(|w| w["pid"] != 8);
+            }
+            Ok(out)
         }
     }
 
