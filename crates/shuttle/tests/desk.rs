@@ -37,3 +37,28 @@ fn a_desk_call_says_no_daemon_answers_only_when_none_took_the_connection() {
         "{dropped}"
     );
 }
+
+#[test]
+fn stop_and_resume_send_the_safety_calls_they_name() {
+    for cmd in ["stop", "resume"] {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("desk.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let daemon = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut len = [0u8; 4];
+            conn.read_exact(&mut len).unwrap();
+            let mut call = vec![0u8; u32::from_be_bytes(len) as usize];
+            conn.read_exact(&mut call).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&call).unwrap()
+        });
+        Command::new(env!("CARGO_BIN_EXE_shuttle"))
+            .arg(cmd)
+            .env("SHUTTLE_SOCKET", &socket)
+            .output()
+            .unwrap();
+        let call = daemon.join().unwrap();
+        assert_eq!(call["tool"], format!("safety_{cmd}"), "{call}");
+        assert_eq!(call["agent_id"], "user", "{call}");
+    }
+}
