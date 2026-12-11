@@ -280,6 +280,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_that_hides_its_identity_is_not_the_owner() {
+        use std::os::windows::io::AsRawHandle;
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::windows::named_pipe::ClientOptions;
+
+        let name = format!(
+            r"\\.\pipe\shuttle-test-client-anonymous-{}",
+            std::process::id()
+        );
+        let security = Security::new(None).unwrap();
+        // SAFETY: `security` outlives the call and holds a valid SECURITY_ATTRIBUTES.
+        let mut server = unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(true)
+                .create_with_security_attributes_raw(&name, security.attributes())
+        }
+        .unwrap();
+        let mut client = ClientOptions::new()
+            .security_qos_flags(0)
+            .open(&name)
+            .unwrap();
+        server.connect().await.unwrap();
+        client.write_all(b"x").await.unwrap();
+        server.read_exact(&mut [0; 1]).await.unwrap();
+        assert!(!client_is_owner(HANDLE(server.as_raw_handle())));
+    }
+
+    #[tokio::test]
     async fn the_daemon_pipe_belongs_to_this_user_and_a_client_expecting_another_refuses_it() {
         use std::os::windows::io::AsRawHandle;
 
