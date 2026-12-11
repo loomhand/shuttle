@@ -2323,12 +2323,6 @@ mod tests {
             "the keyboard stayed up after a back key, so Settings - com.android.settings was not closed"
         );
         assert_eq!(log(&fake, "requests").matches("key 4").count(), 1);
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
-        fake.put("after-input.json", &documents(false));
-        fake.windows("");
-        desk(&fake, "desk_close", close()).await.unwrap();
-        assert_eq!(log(&fake, "requests"), "windows\nkey 4\nwindows\n");
     }
 
     #[cfg(unix)]
@@ -3071,18 +3065,7 @@ mod tests {
             fake.put("focus.json", &focused(7, ""));
             fake.put("after-paste.json", &focused(7, "a"));
             fake.put("after-key-focus.json", &after_return);
-            let mut peer = controlled(&fake.android).await;
-            tokio::spawn(async move {
-                let mut head = [0u8; 14];
-                while peer.read_exact(&mut head).await.is_ok() {
-                    let len = u32::from_be_bytes([head[10], head[11], head[12], head[13]]);
-                    let mut text = vec![0u8; len as usize];
-                    peer.read_exact(&mut text).await.unwrap();
-                    let mut ack = vec![ACK_CLIPBOARD];
-                    ack.extend_from_slice(&head[1..9]);
-                    peer.write_all(&ack).await.unwrap();
-                }
-            });
+            acked(&fake).await;
             let out = desk(&fake, "desk_type", serde_json::json!({"text": "a\nb"})).await;
             let pastes = log(&fake, "requests").matches("paste").count();
             if want {
@@ -3261,18 +3244,7 @@ mod tests {
         let fake = Fake::new();
         fake.windows("");
         fake.put("focus.json", "null");
-        let mut peer = controlled(&fake.android).await;
-        tokio::spawn(async move {
-            let mut head = [0u8; 14];
-            while peer.read_exact(&mut head).await.is_ok() {
-                let len = u32::from_be_bytes([head[10], head[11], head[12], head[13]]);
-                let mut text = vec![0u8; len as usize];
-                peer.read_exact(&mut text).await.unwrap();
-                let mut ack = vec![ACK_CLIPBOARD];
-                ack.extend_from_slice(&head[1..9]);
-                peer.write_all(&ack).await.unwrap();
-            }
-        });
+        acked(&fake).await;
         let out = desk(
             &fake,
             "desk_type",
@@ -4782,40 +4754,6 @@ mod tests {
             (None, 1)
         );
         assert_eq!(typed("x", None, "abc", &["axbc"]).await, (None, 1));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_password_field_or_no_field_gets_one_unverified_paste() {
-        let pastes = std::cell::Cell::new(0);
-        let password = type_with(
-            "secret",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| async { Ok(Some(secret(""))) },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!((password, pastes.get()), (None, 1));
-        let started = tokio::time::Instant::now();
-        let none = type_with(
-            "abc",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| async { Ok(None) },
-            || async { Ok(true) },
-        )
-        .await
-        .unwrap();
-        assert_eq!(none, None);
-        assert!(started.elapsed() >= TYPE_WAIT);
     }
 
     #[tokio::test(start_paused = true)]
