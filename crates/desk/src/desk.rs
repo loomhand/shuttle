@@ -7814,8 +7814,8 @@ pub(crate) mod tests {
         let owned = || {
             let mut f = notepad();
             f.untitled = true;
-            f.top = Some(9);
-            f.listed = Some(9);
+            f.top = Some(8);
+            f.listed = Some(8);
             Ok(f)
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -7831,10 +7831,7 @@ pub(crate) mod tests {
             ),
         ] {
             let err = desk.run(tool, args).await.unwrap_err();
-            assert!(
-                err.ends_with("covers the point; nothing was sent"),
-                "{tool}: {err}"
-            );
+            assert_eq!(err, "Mail covers the point; nothing was sent", "{tool}");
         }
         for tool in ["scroll", "drag", "bring_to_front"] {
             assert!(sent(&calls, tool).is_empty(), "{tool}: {:?}", order(&calls));
@@ -12608,10 +12605,17 @@ pub(crate) mod tests {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
                 "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
-                "list_windows" => json!({"structuredContent": {"windows": [
-                    {"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled - Notepad", "app_name": "Notepad", "bounds": {"x": 100.0, "y": 50.0, "width": 800.0, "height": 600.0}},
-                    {"pid": 8, "window_id": 2, "layer": 0, "z_index": 2, "title": "Inbox", "app_name": "Mail", "bounds": {"x": 500.0, "y": 0.0, "width": 500.0, "height": 500.0}}
-                ]}}),
+                "list_windows" => {
+                    let windows = [
+                        json!({"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled - Notepad", "app_name": "Notepad", "bounds": {"x": 100.0, "y": 50.0, "width": 800.0, "height": 600.0}}),
+                        json!({"pid": 8, "window_id": 2, "layer": 0, "z_index": 2, "title": "Inbox", "app_name": "Mail", "bounds": {"x": 500.0, "y": 0.0, "width": 500.0, "height": 500.0}}),
+                    ];
+                    let windows: Vec<Value> = windows
+                        .into_iter()
+                        .filter(|w| pid.is_none_or(|p| w["pid"] == p))
+                        .collect();
+                    json!({"structuredContent": {"windows": windows}})
+                }
                 "get_window_state" if pid == Some(8) => json!({"structuredContent": {
                     "screenshot_width": 500, "screenshot_height": 500,
                     "window_bounds": {"width": 500.0, "height": 500.0},
