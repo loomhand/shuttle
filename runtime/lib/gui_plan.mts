@@ -1827,9 +1827,10 @@ function templated(steps: Step[], params: Record<string, string>) {
     }
     return t
   })
+  const byLength = Object.entries(p).sort((a, b) => b[1].length - a[1].length)
   for (const t of out) for (const k of ['wait', 'expect', 'verify', 'window', 'after', 'url'] as const) {
     let v = t[k]; if (!v) continue
-    for (const [n, x] of Object.entries(p).sort((a, b) => b[1].length - a[1].length)) {
+    for (const [n, x] of byLength) {
       const base = win32.basename(x)
       const whole: string = x.length > 2 ? outside(v, x, `{{${n}}}`) : v
       v = whole !== v ? whole : /[\\/]/.test(x) && base.length > 2 ? outside(v, base, `{{${n}:base}}`) : v
