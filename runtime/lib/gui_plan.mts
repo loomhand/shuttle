@@ -1157,7 +1157,8 @@ async function act(n: Node) {
 async function choose(nodes: Node[], n: Node, rec: { via?: string }, open = false, w: Win | null = null) {
   const mods = n.shortcut.split('+').slice(0, -1)
   if (OS !== 'darwin' && n.shortcut && (mods.some((x) => x !== 'shift') || /^f\d+$/.test(n.shortcut)) && await timed('act', async () => {
-    if (open) for (const _ of menus(nodes, n.parent)) await desk.key('Escape', at(w))
+    const ms = open ? menus(nodes, n.parent) : []
+    for (const m of ms.length ? [n, ...ms.slice(0, -1)] : []) if (m.shown) await desk.key('Escape', at(w))
     try { const k = await desk.key(n.shortcut, at(w)); if (BG && k.unverified) unheard ??= k.unverified; noop ||= nooped(k); rec.via = 'shortcut'; return true } catch (e: unknown) { if (e instanceof Error && (MAY_HAVE_RUN.some((x) => e.message.includes(x)) || e.message.startsWith('declined by the user'))) throw e; return false }
   })) return
   rec.via = await act(n)

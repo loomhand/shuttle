@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Linux and Windows: a `gui_plan` click on a menu entry run by its shortcut sends Escape only for menus that are open.** It sent one Escape for every menu above the entry, open or closed, before the shortcut, so with the menus closed the Escape reached the window: in LibreOffice Calc a click on `Select All` after typing into a cell cancelled the typed text, and the plan answered ok. A menu now counts as open when its entry on the path shows on the screen. Cost: none.
 - **Android: `desk at` answers for the point it is asked about when a window covers part of a row.** A floating keyboard over one side of a list row was judged at the row's middle column, so a point under the keyboard answered with the row under it, and a point on the open side found nothing when the middle was covered. Cost: none.
 - **`gui_plan`: a saved flow templates the longest typed value or file name first.** With a source and a target of the same file name, as `/work/incoming/report.pdf` and `/tmp/report.pdf`, an expect step that named the target kept `/tmp/` with the source's file name, so a replay into another folder checked the old one. Cost: none.
 - **Linux: the settle sampler drops its samples once after another input held the turn.** The turn it had seen was not updated on that drop, so the next sample dropped them again and the first sample after the hold was lost. Cost: none.
