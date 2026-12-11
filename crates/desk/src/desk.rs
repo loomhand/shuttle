@@ -1882,10 +1882,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let mut req =
             json!({"direction": a.direction, "amount": a.amount.unwrap_or(SCROLL_AMOUNT)});
         if self.bg() {
-            let (to, w) = match (a.window.as_deref(), a.x) {
-                (Some(window), Some(_)) => self.shot_window(window, a.pid).await?,
-                _ => self.background_window(a.window.as_deref(), a.pid).await?,
-            };
+            let (to, w) = self.background_window(a.window.as_deref(), a.pid).await?;
             let _session = self.session.lock().await;
             if let (Some(x), Some(y)) = (a.x, a.y) {
                 let point = match a.window {
@@ -2025,10 +2022,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             self.check_on_screen(&[from, to], "drag").await?;
         }
         if self.bg() {
-            let (target, w) = match a.window.as_deref() {
-                Some(window) => self.shot_window(window, a.pid).await?,
-                None => self.background_window(None, a.pid).await?,
-            };
+            let (target, w) = self.background_window(a.window.as_deref(), a.pid).await?;
             let _session = self.session.lock().await;
             if a.window.is_some() {
                 from = self.desk_point(&w, from).await?;
@@ -2485,17 +2479,6 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             .zip(w["window_id"].as_i64())
             .ok_or(BACKGROUND_TARGET)?;
         Ok((to, w))
-    }
-
-    /// The window input with `window` goes to; a title that matches two listed windows equally is refused.
-    async fn shot_window(
-        &self,
-        window: &str,
-        pid: Option<u32>,
-    ) -> Result<((i64, i64), Value), String> {
-        let (_, w) = self.input_window(Some(window), pid, None).await?;
-        let (pid, id, _) = window_key(&w)?;
-        Ok(((pid, id), w))
     }
 
     /// The desk point `(x, y)` in the screenshot pixels of driver window `w`, which the driver reads first as for a click.
