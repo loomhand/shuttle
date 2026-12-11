@@ -1050,11 +1050,11 @@ mod tests {
                 "{asked}"
             );
         }
-        let hidden = q(
+        let escaped = q(
             "desk_key",
             json!({"app": "\u{202e}".repeat(60), "keys": "cmd+q"}),
         );
-        assert!(hidden.ends_with("…?"), "{hidden}");
+        assert!(escaped.ends_with("…?"), "{escaped}");
         for (tool, mut args) in [
             ("desk_click", json!({"x": 1, "y": 2, "modifiers": ["cmd"]})),
             ("desk_drag", json!({"x": 1, "y": 2, "to_x": 3, "to_y": 4})),
