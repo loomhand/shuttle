@@ -714,7 +714,6 @@ impl Grabber {
         })
     }
 
-    /// The window `w` is transient for, if any.
     fn transient_for(&self, w: Window) -> Option<Window> {
         self.first(w, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW)
             .filter(|w| *w != 0)
