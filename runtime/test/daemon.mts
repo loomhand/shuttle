@@ -3,6 +3,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 
+import type { El } from '../lib/desk.mts'
 import { png } from '../lib/png.mts'
 
 export type Call = { tool: string; args: Record<string, unknown> }
@@ -13,13 +14,13 @@ export const BUILD = 'typesafe/jev-1.14-20261014'
 export const endpoint = (dir: string): string => process.platform === 'win32' ? `\\\\.\\pipe\\${dir.replace(/[\\/:]/g, '-')}` : `${dir}/daemon.sock`
 export const user = (): W => ({ id: 'c', title: 'Calculator', role: 'window', pid: 9, active: true })
 export const notepad = (): W => ({ id: '1', title: 'Untitled - Notepad', role: 'window', pid: 4, active: false })
-export const root = (role: string, name: string) => ({ ref: 0, id: '1/1', parent: -1, depth: 0, role, name, states: ['showing'] })
+export const root = (role: string, name: string): El => ({ ref: 0, id: '1/1', parent: -1, depth: 0, role, name, states: ['showing'] })
 
 export async function daemon(t: { after(fn: () => void): void }, answer: (c: Call) => Reply | Promise<Reply>): Promise<void> {
   const server = createServer((s) => {
     let buf = Buffer.alloc(0)
     s.on('error', () => {})
-    s.on('data', async (d: Buffer) => {
+    const take = async (d: Buffer) => {
       buf = Buffer.concat([buf, d])
       if (buf.length < 4 || buf.length < 4 + buf.readUInt32BE(0)) return
       const c = JSON.parse(buf.subarray(4).toString()) as Call
@@ -29,7 +30,8 @@ export async function daemon(t: { after(fn: () => void): void }, answer: (c: Cal
       const head = Buffer.alloc(4)
       head.writeUInt32BE(body.length)
       s.end(Buffer.concat([head, body]))
-    })
+    }
+    s.on('data', (d: Buffer) => { void take(d) })
   })
   const dir = mkdtempSync(`${tmpdir()}/daemon-`)
   await new Promise<void>((r) => server.listen(endpoint(dir), r))
