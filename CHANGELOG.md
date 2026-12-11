@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`gui_plan`: saving a flow keeps its placeholders and templates every copy of a value.** Saving turned a typed or set value into `{{param}}` in `wait`, `expect`, `window`, `after` and `url`, but replaced only the first copy, so a replay with other params still checked the old value where it appeared again; and it also replaced inside a placeholder the plan already had, so a value `file` turned `{{filename}}` into `{{{{text}}name}}` and the replay checked text that never matches. It now replaces every copy outside the placeholders. Flows saved before keep their text; save them again. Cost: none at run time.
+
 ## 0.1.67 - 2026-12-11
 
 - **macOS: `act` with `select` answers ok only when the element then reads as selected.** It set the element's selected state and answered ok whenever the accessibility call succeeded, so a web menu item, such as a React menu's `Edit`, answered ok and nothing happened. It now reads the state back for up to 300 ms, since a web page applies the selection after the call, and answers `ok: false` when the element does not read as selected; a menu item takes `action` or `click`. `press` on a tree item (an outline row) that does not take the selection now goes on to click it or run its action, where it answered ok; a tab or radio button runs its press action as before. Cost: one attribute read when the element reads as selected at once; up to 300 ms on an element that does not take the selection.
