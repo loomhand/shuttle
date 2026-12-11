@@ -19,7 +19,6 @@ pub const CHOOSER_WINDOWS: &str =
 
 const MAX_FRAME: usize = 64 << 20;
 
-/// A tool invocation.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Call {
     #[serde(default)]
@@ -40,7 +39,6 @@ pub struct Output {
 }
 
 impl Output {
-    /// A successful text result.
     pub fn text(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -48,7 +46,6 @@ impl Output {
         }
     }
 
-    /// A failed result carrying `text` as the reason.
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),

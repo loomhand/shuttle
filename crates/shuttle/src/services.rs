@@ -76,7 +76,6 @@ impl Services {
     }
 }
 
-// only the used bytes are zeroized, so a short call does not wipe the whole buffer
 struct Buf {
     bytes: Vec<u8>,
     used: usize,

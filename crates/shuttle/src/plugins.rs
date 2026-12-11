@@ -164,7 +164,6 @@ pub fn configured(config: &Result<Config, String>, path: &Path, builtins: &[&str
     load(&dir, builtins)
 }
 
-/// Whether `name` has a plugin tool's form: `^[a-z][a-z0-9_]*_run$`.
 fn is_name(name: &str) -> bool {
     name.ends_with(SUFFIX) && is_word(name)
 }

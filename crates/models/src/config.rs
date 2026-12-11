@@ -156,7 +156,6 @@ impl Default for Roles {
     }
 }
 
-/// The safety controls.
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Safety {
