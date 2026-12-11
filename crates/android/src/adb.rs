@@ -1713,6 +1713,20 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn at_finds_no_element_under_the_navigation_bar() {
+        let fake = Fake::new();
+        fake.windows("");
+        fake.dump("dump.xml", "7");
+        let row = log(&fake, "dump.xml").replace("[100,200][300,300]", "[0,1150][720,1250]");
+        fake.put("dump.xml", &row);
+        let at = |y: i32| desk(&fake, "desk_at", serde_json::json!({"x": 360, "y": y}));
+        assert_eq!(at(1160).await.unwrap()["found"]["name"], "OK");
+        let under = at(1220).await.unwrap();
+        assert_eq!(under["found"], Value::Null, "{under}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn an_element_that_shows_itself_is_tapped_without_a_swipe() {
         let fake = Fake::new();
         fake.windows("");

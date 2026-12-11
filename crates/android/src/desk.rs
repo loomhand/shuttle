@@ -1066,8 +1066,9 @@ async fn at(android: &Android, a: AtArgs) -> Result<String, String> {
     let frame = picked(android, None, a.window.as_deref(), a.pid).await?;
     let nodes = dumped(android, &frame).await?;
     let inside = |n: &Node| {
-        let [x, y, w, h] = n.bounds;
-        a.x >= x && a.x < x + w && a.y >= y && a.y < y + h
+        frame
+            .reach(n)
+            .is_some_and(|[x, y, w, h]| a.x >= x && a.x < x + w && a.y >= y && a.y < y + h)
     };
     let Some((i, hit)) = nodes
         .iter()
