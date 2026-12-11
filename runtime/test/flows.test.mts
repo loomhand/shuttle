@@ -31,6 +31,15 @@ test('a saved flow templates the text an expect step checks', async (t) => {
   assert.equal(flow('notepad').steps[2]?.expect, 'the title shows {{text}} and the page shows {{text}}')
 })
 
+test('a saved flow templates the text a verify step reads', async (t) => {
+  await daemon(t, ({ tool }: { tool: string }) => tool === 'desk_snapshot'
+    ? JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'agent_usage test', states: ['showing'], bounds: [10, 10, 100, 20] }] })
+    : answer(() => [notepad])({ tool }))
+  const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'agent_usage test' }, { verify: 'agent_usage test', timeout_ms: 300 }] })
+  assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
+  assert.equal(flow('notepad').steps[2]?.verify, '{{text}}')
+})
+
 test('a saved flow leaves a placeholder alone when a param value is part of its name', async (t) => {
   const base = answer(() => [notepad])
   await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))

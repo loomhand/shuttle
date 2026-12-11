@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **`gui_plan`: saving a flow keeps its placeholders and templates every copy of a value.** Saving turned a typed or set value into `{{param}}` in `wait`, `expect`, `window`, `after` and `url`, but replaced only the first copy, so a replay with other params still checked the old value where it appeared again; and it also replaced inside a placeholder the plan already had, so a value `file` turned `{{filename}}` into `{{{{text}}name}}` and the replay checked text that never matches. It now replaces every copy outside the placeholders. Flows saved before keep their text; save them again. Cost: none at run time.
+- **`gui_plan`: saving a flow templates `verify` too.** A `verify` step that read the text an earlier step typed or set kept that text as written, so a replay with other params looked for the old text and failed there. It now gets the same `{{param}}` as the other fields. Cost: none at run time.
 - **macOS: a background save that left a menu open says so.** When a key such as `cmd+s` went through the app's menu, saved, and the driver could not confirm that the menu closed, its reply said the menu may still be open and Escape should be pressed on the window first; `desk` dropped that note because the save was confirmed, and `gui_plan` dropped it again when a later step confirmed the save. Both now return it in `unverified`. Cost: one string search per confirmed background reply.
 
 ## 0.1.67 - 2026-12-11
