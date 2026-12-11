@@ -659,6 +659,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             let (Ok(id), Some(pid)) = (f.id.parse::<i64>(), f.pid) else {
                 return Ok(None);
             };
+            self.check_grab(Some((pid.into(), id))).await?;
             if self.raise(Some((pid.into(), id))).await.is_err() {
                 return Ok(None);
             }
@@ -1152,7 +1153,6 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             hid_plus(&mut req);
         }
         let raised = self.raised_window(a.window.as_deref(), a.pid).await?;
-        self.check_grab(raised).await?;
         let front = match raised {
             Some(w) if self.os == Os::Mac && times > 1 => self.raise_watched(w).await?,
             _ => {
@@ -1226,7 +1226,6 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             .next()
             .is_some_and(|l| l.trim_end_matches('\r').is_empty());
         let watched = raised.filter(|_| lines > 2 || (lines == 2 && !ended));
-        self.check_grab(raised).await?;
         let mut front: Option<String> = None;
         let mut moved = None;
         let mut budget = ANSWER_WAIT;
@@ -2374,6 +2373,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     }
 
     async fn bring(&self, (pid, window_id): (i64, i64)) -> Result<Value, String> {
+        self.check_grab(Some((pid, window_id))).await?;
         let e = match self
             .call(
                 "bring_to_front",
@@ -4580,6 +4580,13 @@ pub(crate) mod tests {
         ] {
             assert_eq!(desk.run(tool, args).await.unwrap_err(), "grabbed");
         }
+        let active = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux)
+            .with_grab(|_| Err("another app's popup".to_owned()));
+        let args = json!({"keys": "a", "window": "Untitled - Notepad"});
+        assert_eq!(
+            active.run("desk_key", args).await.unwrap_err(),
+            "another app's popup"
+        );
         desk.run("desk_key", json!({"keys": "a"})).await.unwrap();
         desk.run(
             "desk_key",
@@ -4602,6 +4609,30 @@ pub(crate) mod tests {
                 "press_key desktop",
                 "bring_to_front -"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn on_linux_a_focus_another_app_s_grab_would_take_raises_nothing() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk =
+            Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux).with_grab(|w| match w {
+                (8, 2) => Err("grabbed".to_owned()),
+                _ => Ok(()),
+            });
+        assert_eq!(
+            desk.run("desk_focus", json!({"window": "Inbox"}))
+                .await
+                .unwrap_err(),
+            "grabbed"
+        );
+        desk.run("desk_focus", json!({"window": "Untitled - Notepad"}))
+            .await
+            .unwrap();
+        assert_eq!(order(&calls), ["bring_to_front -"]);
+        assert_eq!(
+            sent(&calls, "bring_to_front"),
+            vec![json!({"pid": 4, "window_id": 1})]
         );
     }
 
@@ -6864,6 +6895,70 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(sent(&calls, "launch_app").len(), 2);
         assert_eq!(sent(&calls, "bring_to_front").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn on_linux_pointer_input_another_app_s_grab_would_take_raises_and_sends_nothing() {
+        let grab: GrabCheck = |w| match w {
+            (8, 2) => Err("grabbed".to_owned()),
+            _ => Ok(()),
+        };
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let covered = Desk::new(
+            || Ok(Apps),
+            Topmost(BehindCover(
+                Behind(Arc::clone(&calls)),
+                AtomicBool::new(false),
+                (4, "Untitled - Notepad"),
+            )),
+            Os::Linux,
+        )
+        .with_grab(grab);
+        let named = json!({"window": "Inbox", "pid": 8});
+        for (tool, mut args) in [
+            ("desk_click", json!({"x": 300.0, "y": 250.0})),
+            (
+                "desk_scroll",
+                json!({"direction": "down", "x": 300.0, "y": 250.0}),
+            ),
+            (
+                "desk_drag",
+                json!({"x": 200.0, "y": 100.0, "to_x": 400.0, "to_y": 150.0}),
+            ),
+        ] {
+            args.as_object_mut()
+                .unwrap()
+                .extend(named.as_object().unwrap().clone());
+            assert_eq!(
+                covered.run(tool, args).await.unwrap_err(),
+                "grabbed",
+                "{tool}"
+            );
+        }
+        let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux).with_grab(grab);
+        let args = json!({"window": "Inbox", "pid": 8, "direction": "down"});
+        assert_eq!(desk.run("desk_scroll", args).await.unwrap_err(), "grabbed");
+        for tool in ["bring_to_front", "click", "scroll", "drag"] {
+            assert!(sent(&calls, tool).is_empty(), "{tool}: {:?}", order(&calls));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_linux_launch_of_a_running_app_another_app_s_grab_would_take_raises_nothing() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk =
+            Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux).with_grab(|w| match w {
+                (8, 2) => Err("grabbed".to_owned()),
+                _ => Ok(()),
+            });
+        assert_eq!(
+            desk.run("desk_launch", json!({"app": "mail"}))
+                .await
+                .unwrap_err(),
+            "grabbed"
+        );
+        assert!(sent(&calls, "bring_to_front").is_empty());
+        assert!(sent(&calls, "launch_app").is_empty());
     }
 
     #[tokio::test]
