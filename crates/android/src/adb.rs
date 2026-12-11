@@ -178,13 +178,13 @@ impl Android {
             }
             text.push_str(&e.line(i));
         }
+        let mut out = shot?;
         let saved = Saved {
             window: front.window().to_owned(),
             screen: front.screen(),
             points: elements.iter().map(Node::center).collect(),
         };
         self.saved().insert(args.session, saved);
-        let mut out = shot?;
         out.text = if text.is_empty() {
             "no UI elements".to_owned()
         } else {
@@ -2126,6 +2126,22 @@ mod tests {
         fake.dump("dump-first.xml", "9");
         let err = fake.android.state(serde_json::json!({})).await.unwrap_err();
         assert_eq!(err, "the screen is changing; call computer_state again");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_computer_state_without_a_screenshot_keeps_the_elements_of_the_last_one() {
+        let fake = Fake::new();
+        fake.windows("");
+        fake.dump("dump.xml", "7");
+        fake.android.state(serde_json::json!({})).await.unwrap();
+        list(&fake, "dump.xml", "[0,600][720,700]");
+        fake.put("screencap.fail", "");
+        fake.android.state(serde_json::json!({})).await.unwrap_err();
+        assert_eq!(
+            fake.android.saved().get("").map(|s| &s.points),
+            Some(&vec![(200, 250)])
+        );
     }
 
     #[cfg(unix)]
