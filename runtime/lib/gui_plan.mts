@@ -484,7 +484,7 @@ async function front(w: Win | null) {
 }
 function follow(w: Win, ws: Win[]) { target = w; doubt = null; targetSince = new Set(ws.map((x) => x.id)) }
 function follows(c: Chain | null, title: string | null, pid: number | null): c is Chain { return !!c && Date.now() - c.at < CHAIN_AGE && ((!!title && c.window === title) || (c.pid !== null && c.pid === pid)) }
-function rejoin(c: Chain | null, ws: Win[]) { const was = c && Date.now() - c.at < CHAIN_AGE ? ws.find((w) => w.title === c.window && w.pid === c.pid) : undefined; if (was) follow(was, ws) }
+function rejoin(c: Chain | null, ws: Win[]) { const [was, twin] = c && Date.now() - c.at < CHAIN_AGE ? ws.filter((w) => w.title === c.window && w.pid === c.pid) : []; if (was && !twin) follow(was, ws) }
 // a macOS sheet has no window of its own, so its input goes to the window it hangs on
 function at(w: Win | null): desk.Target {
   if (!BG) return FG

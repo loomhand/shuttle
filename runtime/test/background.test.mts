@@ -459,6 +459,21 @@ test('a macOS background plan with no app step after another app\'s plan left it
   assert.ok(!d.calls.some((c) => ['desk_press', 'desk_click', 'desk_key', 'desk_type'].includes(c.tool)), JSON.stringify(d.calls.map((c) => c.tool)))
 })
 
+test('a background call that continues a chain takes no window when two windows of its process have the title the chain left', async (t) => {
+  const twin: W = { ...notepad(), id: '7' }
+  const ws = [user(), notepad()]
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [root('window', 'Untitled - Notepad'), ...(args.id === twin.id ? [{ ref: 1, id: '7/1', parent: 0, depth: 1, role: 'button', name: 'Bold', states: ['showing'] }] : [])], truncated: false })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  assert.equal((await main({ steps: [{ app: 'Notepad' }] })).ok, true)
+  ws.splice(1, 0, twin)
+  const r = await main({ steps: [{ verify: 'Bold' }] })
+  assert.match(String(r.escalate?.reason), /^background gui_plan has no target window/, JSON.stringify(r))
+  assert.ok(!d.calls.some((c) => c.tool === 'desk_snapshot' && c.args.id === twin.id), JSON.stringify(d.calls))
+})
+
 test('a macOS background call that continues the chain of an app step that failed at its first step sends nothing to an untitled dialog of the app', { skip: process.platform !== 'darwin' }, async (t) => {
   const alert: W = { id: '201', title: '', role: 'dialog', pid: 4, active: true, app: 'R89Kit' }
   const doc: W = { id: '198', title: 'r89aN3', role: 'window', pid: 4, active: false, app: 'R89Kit' }
