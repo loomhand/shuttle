@@ -323,6 +323,60 @@ test('an app step with a url launches an app whose name only begins with the nam
   assert.equal(calls.filter((c) => c === 'desk_launch').length, 1, calls.join(' '))
 })
 
+test('on macOS an app step with a url takes the page in the app its launch answers the pid of, not in a front app whose name merely contains that app\'s name', { skip: process.platform !== 'darwin' }, async (t) => {
+  const preview = { id: '1', title: 'Example Domain', role: 'window', pid: 913, active: true, app: 'Safari Technology Preview' }
+  const safari = { id: '2', title: 'Example Domain', role: 'window', pid: 812, active: false, app: 'Safari' }
+  const focused: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify([preview, safari])
+    if (tool === 'desk_launch') return JSON.stringify({ ok: true, launched: 'Safari', background: true, pid: 812 })
+    if (tool === 'desk_focus') { focused.push([args.window, args.pid]); for (const w of [preview, safari]) w.active = w.pid === args.pid; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: preview, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: 'Example Domain', states: ['showing'] }, { ref: 1, id: '1/7', parent: 0, depth: 1, role: 'document', name: '', states: ['showing'] }], truncated: false })
+    if (tool === 'desk_read') return JSON.stringify({ ref: 1, id: '1/7', parent: 0, depth: 1, role: 'document', name: '', states: ['showing'], url: 'https://example.com/' })
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ app: 'Safari', url: 'https://example.com/' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(focused, [['Example Domain', 812]])
+})
+
+test('on macOS an app step waits for a window of the process its launch answers, and takes none that another app opens meanwhile', { skip: process.platform !== 'darwin' }, async (t) => {
+  const ws: { id: string; title: string; role: string; pid: number; active: boolean; app: string }[] = []
+  const focused: unknown[] = []; let reads = 0
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') {
+      if (reads && ++reads === 4) ws.push({ id: '2', title: 'Start', role: 'window', pid: 8, active: false, app: 'Helper' })
+      return JSON.stringify(ws)
+    }
+    if (tool === 'desk_launch') { reads = 1; ws.push({ id: '1', title: 'Update available', role: 'window', pid: 7, active: true, app: 'Updater' }); return JSON.stringify({ ok: true, launched: 'Launched', background: true, pid: 8 }) }
+    if (tool === 'desk_focus') { focused.push([args.window, args.pid]); for (const w of ws) w.active = w.pid === args.pid; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [], truncated: false })
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ app: 'Notes' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(focused, [['Start', 8]])
+})
+
+test('on macOS an app step whose launched process shows no window takes one of a process started meanwhile whose app name contains the named one, and with a url only one of exactly that name', { skip: process.platform !== 'darwin' }, async (t) => {
+  let app = ''; let launched = false; const focused: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    const ws = launched ? [{ id: '1', title: 'News', role: 'window', pid: 7, active: true, app: 'Updater' }, { id: '2', title: 'News', role: 'window', pid: 51, active: focused.length > 0, app }] : []
+    if (tool === 'desk_windows') return JSON.stringify(ws)
+    if (tool === 'desk_launch') { launched = true; return JSON.stringify({ ok: true, launched: 'Launched', background: true, pid: 50 }) }
+    if (tool === 'desk_focus') { focused.push([args.window, args.pid]); return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[1], nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: 'News', states: ['showing'] }, { ref: 1, id: '1/7', parent: 0, depth: 1, role: 'document', name: '', states: ['showing'] }], truncated: false })
+    if (tool === 'desk_read') return JSON.stringify({ ref: 1, id: '1/7', parent: 0, depth: 1, role: 'document', name: '', states: ['showing'], url: 'https://example.com/' })
+    return '{"ok":true}'
+  })
+  for (const [name, step] of [['Docker Desktop', { app: 'Docker' }], ['Firefox', { app: 'Firefox', url: 'https://example.com/' }]] as const) {
+    app = name; launched = false; focused.length = 0
+    const r = await main({ steps: [step] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual(focused, [['News', 51]], name)
+  }
+})
+
 test('an app step with a title takes the titled window of its own app, the exact title first, before a window of that title in another app', async (t) => {
   const pages = { id: '1', title: 'Untitled', role: 'window', pid: 7, active: true, app: 'Pages' }
   const second = { id: '2', title: 'Untitled 2', role: 'window', pid: 8, active: false, app: 'TextEdit' }

@@ -1014,10 +1014,12 @@ async function focusMiss(want: Focus, w: Win | null): Promise<string | null> {
 
 async function openPage(app: string, url: string, rec: Rec) {
   const t0 = Date.now(); const name = norm(app)
-  await desk.launch(app, [url])
+  const { pid } = await desk.launch(app, [url])
+  const byPid = OS === 'darwin' && pid != null
+  const of = (x: Win) => (byPid && x.pid === pid) || [x.app, x.bundle].some((a) => !!a && (norm(a) === name || (!byPid && (norm(a).includes(name) || name.includes(norm(a))))))
   for (const end = Date.now() + PAGE_MS; ; await sleep(250)) {
     const ws = await desk.windows()
-    for (const w of ws.filter((x) => [x.app, x.bundle].some((a) => !!a && (norm(a).includes(name) || name.includes(norm(a))))).sort((a, b) => +b.active - +a.active)) {
+    for (const w of ws.filter(of).sort((a, b) => +b.active - +a.active)) {
       let at = ''; try { at = (await page(w)).url } catch {}
       if (!samePage(at, url)) continue
       tick('launch', t0); known.add(w.title); rec.window = lastSeen = w.title
@@ -1443,7 +1445,12 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const theirs = (w: Win) => OS === 'darwin' && (!!w.app || !!w.bundle) && !(loose && !s.title) && rank(w) >= (loose ? 4 : 2) && !(started?.pid != null && w.pid === started.pid)
     const mine = (ws: Win[]) => s.title ? ws.filter((w) => titled(w) && !theirs(w)).sort((a, b) => rank(a) - rank(b)) : [...ws.filter(named).sort((a, b) => rank(a) - rank(b)), ...ws.filter((w) => own(w) && !theirs(w))]
     let started: Awaited<ReturnType<typeof desk.launch>> | undefined; let read = ws
-    const has = async () => { const ws = read = await desk.windows(); return mine(ws)[0] ?? (s.title ? undefined : started?.running ? ws.find((w) => w.title === started?.title && w.pid === started?.pid) : launched ? ws.find((w) => w.title && !before.has(w.id) && (!pids.has(w.pid) || (!!w.app && terms(w.app).some((x) => terms(app).includes(x))))) : undefined) }
+    const opened = (ws: Win[]) => {
+      const late = ws.filter((w) => w.title && !before.has(w.id)); const pid = started?.pid
+      if (OS === 'darwin' && pid != null) return late.find((w) => w.pid === pid) ?? late.find((w) => !pids.has(w.pid) && near(w))
+      return late.find((w) => !pids.has(w.pid) || (!!w.app && terms(w.app).some((x) => terms(app).includes(x))))
+    }
+    const has = async () => { const ws = read = await desk.windows(); return mine(ws)[0] ?? (s.title ? undefined : started?.running ? ws.find((w) => w.title === started?.title && w.pid === started?.pid) : launched ? opened(ws) : undefined) }
     const owned = mine(ws); let w = (BG ? owned.find((x) => !!x.title.trim()) : undefined) ?? owned[0] ?? (s.url ? ws.find((x) => x.stale && [x.app, x.bundle].some((a) => !!a && ` ${words(app)}`.endsWith(` ${words(a)}`))) : undefined)
     const hung = w ? (w.stale ? w : null) : ws.find((x) => x.stale && stuck(x) && !(s.title && rank(x) >= 4)) ?? await desk.unanswered().catch(() => null)
     if (hung && (hung === w || stuck(hung))) throw new Surprise(unresponsive(s.app, hung), { window: hung.title, windows: titles(ws) })
