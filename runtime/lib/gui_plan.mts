@@ -787,9 +787,27 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
     await sleep(30)
   }
 }
-function behindAlert(w: Win, ws: Win[], named = aimed) {
+async function inputWindow(s: Step, rec: Rec, list: () => Promise<Win[]>): Promise<{ w: Win | null; ws: Win[] }> {
+  await refocused()
+  if (!s.window) { const ws = await list(); const w = frontOf(ws); if (w) behindAlert(w, ws); return { w, ws } }
+  const want = s.window; const t0 = Date.now(); const to = await windowFor(want, 3000, s.seen)
+  if (to.title.trim()) lastSeen = to.title
+  stepWs = { ws: picked, at: t0 }
+  let ws = await list()
+  const named = (f: Win) => f.id === to.id || (f.pid === to.pid && awaited(f.title, want, s.seen))
+  const fits = (f: Win) => named(f) || (f.pid === to.pid && !f.title.trim())
+  if (!BG) ws = await until((x) => { const f = frontOf(x); return !!f && fits(f) }, FOCUS_MOVE, ws)
+  const f = BG ? to : frontOf(ws)
+  const w = f && named(f) ? f : to
+  behindAlert(w, ws)
+  if (!f) throw new Surprise(`no window is in front after "${to.title}", the window this step names, was brought there; nothing was sent`, await seen())
+  if (f.id !== to.id && (!fits(f) || (f.title.trim() ? isAlert : isDialog)(await outline(f)))) throw new Surprise(`"${f.title || f.app || f.role}" is in front of "${to.title}", the window this step names; nothing was sent`, await seen())
+  rec.seen = w.title; if (w.title.trim()) lastSeen = w.title
+  return { w: ws.find((x) => x.id === w.id && x.pid === w.pid) ?? w, ws }
+}
+function behindAlert(w: Win, ws: Win[]) {
   for (const x of ws) if (alertIn(x, w)) throw new Surprise(alertText(x, w))
-  if (named && atStart.has(w.id) && lone(w)) throw new Surprise(alertText(w, lastSeen ? ws.find((x) => x.title === lastSeen && x.pid === w.pid) : undefined))
+  if (aimed && atStart.has(w.id) && lone(w)) throw new Surprise(alertText(w, lastSeen ? ws.find((x) => x.title === lastSeen && x.pid === w.pid) : undefined))
 }
 function alertText(w: Win, under?: Win) { return `an untitled dialog of "${w.app ?? under?.title ?? 'its app'}" ${under ? `is in front of "${under.title}" and ` : ''}takes all of its app's input until it closes, and a plan never presses a button of such a dialog: ${ALERT_WAYS}; nothing was sent` }
 function lone(w: Win) { return OS === 'darwin' && w.role === 'dialog' && !w.title.trim() && w.owner === undefined }
@@ -1447,9 +1465,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     known.add(w.title); rec.window = lastSeen = w.title; await windowFor(w.title); return
   }
   if (s.type !== undefined) {
-    await refocused()
-    const nl = s.type.endsWith('\n'); const ws = await current(nl ? OPENING : SETTLE); const w = frontOf(ws); const t0 = Date.now()
-    if (w) behindAlert(w, ws, aimed || !!s.window)
+    const nl = s.type.endsWith('\n'); const { w, ws } = await inputWindow(s, rec, () => current(nl ? OPENING : SETTLE)); const t0 = Date.now()
     if (BG && !w) throw new Surprise('background gui_plan has no target window to type into: start the plan with an app step, or name the window with a wait step')
     if (s.web && w) await onPage(s.web, w)
     if (s.focus && s.focus !== 'unverified') await typingInto(s.focus, w)
@@ -1504,9 +1520,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     return
   }
   if (s.key) {
-    await refocused()
-    const ws = await listNow(); const w = frontOf(ws)
-    if (w) behindAlert(w, ws, aimed || !!s.window)
+    const { w } = await inputWindow(s, rec, listNow)
     if (BG && !w) throw new Surprise('background gui_plan has no target window for the key: start the plan with an app step, or name the window with a wait step')
     const o = /^(enter|return)$/i.test(s.key) && w ? (await filled(w, kept)).text : ''
     if (w && blocked(o)) throw new Surprise(unanswered(w.title), await seen())
