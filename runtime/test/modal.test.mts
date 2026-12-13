@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 
-import { daemon, onDevice } from './daemon.mts'
+import { daemon, onDevice, root } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 test('a step in a window whose app holds a modal dialog the screen does not show escalates with its title and types nothing', async (t) => {
@@ -37,6 +37,104 @@ test('a step in a window whose app holds a modal dialog the screen does not show
   const other = await main({ steps: [{ type: 'hello' }] })
   assert.equal(other.ok, true, JSON.stringify(other))
   assert.ok(calls.includes('desk_type'), calls.join(' '))
+})
+
+test('a step that names a window its own modal dialog blocks sends nothing while that dialog is open, and an unnamed one goes to the dialog', async (t) => {
+  const doc = { id: '1.13/117', title: 'Untitled 1 - Mousepad', role: 'window', pid: 833, active: false }
+  const dialog = { id: '1.13/339', title: 'Save As', role: 'dialog', pid: 833, active: false, blocks: doc.title }
+  const question = { id: '1.13/400', title: 'Question', role: 'alert', pid: 833, active: false, blocks: dialog.title }
+  const second = { id: '1.13/200', title: 'Notes - Mousepad', role: 'window', pid: 833, active: false }
+  const terminal = { id: '1.18/40', title: 'Terminal', role: 'window', pid: 1555, active: true }
+  const start = { id: '1.20/1', title: 'LibreOffice', role: 'window', pid: 900, active: false, blocks: 'LibreOffice' }
+  const box = { ...start, id: '1.20/2', role: 'dialog' }
+  const all = [doc, dialog, second, terminal, start, box]
+  let opening = false; let front = Infinity; let closing = false; let both = false; let gone = Infinity; const read: unknown[] = []; const sent: string[] = []
+  const raise = (title: string) => { for (const w of all) w.active = title === (w === box ? w.id : w.title) }
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows' && opening) { if (Date.now() > front) raise('Save As'); front = Math.min(front, Date.now() + 100) }
+    const ended = Date.now() >= gone
+    if (both && ended) raise('Terminal')
+    else if (ended) raise(Date.now() < gone + 200 ? '' : doc.title)
+    if (tool === 'desk_windows') return JSON.stringify(all.filter((w) => !ended || (w !== dialog && !(both && w === doc))))
+    if (tool === 'desk_focus') { raise(String(args.window)); if (closing) gone = Date.now() + 150; return JSON.stringify({ title: args.window }) }
+    if (tool === 'desk_snapshot') read.push(args.window)
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: all.find((w) => w.active), nodes: [root('window', 'Front'), { ref: 1, id: 'f', parent: 0, depth: 1, role: 'button', name: 'File', states: ['showing'], bounds: [1, 1, 80, 30] }], truncated: false })
+    if (['desk_type', 'desk_key', 'desk_press', 'desk_click'].includes(tool)) sent.push(tool)
+    return '{"ok":true}'
+  })
+  const run = async (front: string, step: object) => { raise(front); sent.length = read.length = 0; return main({ steps: [step] }) }
+  const reason = 'modal dialog "Save As" is open, and "Untitled 1 - Mousepad" takes no input until it closes: finish it, or close it with {close: true, window: "Save As"}'
+  for (const step of [{ type: 'q', window: doc.title }, { key: 'a', window: doc.title }, { click: 'File', window: doc.title }]) {
+    const r = await run('Terminal', step)
+    assert.deepEqual([r.ok, r.escalate?.reason, sent], [false, reason, []], JSON.stringify([step, r]))
+  }
+  for (const [step, tool] of [[{ type: 'q' }, 'desk_type'], [{ click: 'File' }, 'desk_press']] as const) {
+    const r = await run(doc.title, step)
+    assert.deepEqual([r.ok, sent, read[0]], [true, [tool], 'Save As'], JSON.stringify([step, r]))
+  }
+  for (const [front, step] of [['Save As', { type: 'q' }], ['Terminal', { type: 'q', window: 'Save As' }], ['Terminal', { type: 'q', window: second.title }], ['Terminal', { type: 'q' }], [box.id, { type: 'q' }], [box.id, { type: 'q', window: box.title }]] as const) {
+    const r = await run(front, step)
+    assert.deepEqual([r.ok, sent], [true, ['desk_type']], JSON.stringify([step, r]))
+  }
+  assert.equal((await run(doc.title, { wait: doc.title })).ok, true)
+  assert.notEqual((await run('Terminal', { close: true, window: 'Save As' })).escalate?.reason, reason)
+  all.push(question)
+  for (const [front, step] of [[doc.title, { key: 'Return' }], [doc.title, { type: 'q' }], [doc.title, { click: 'File' }], ['Terminal', { type: 'q', window: doc.title }]] as const) {
+    const r = await run(front, step)
+    assert.deepEqual([r.ok, r.escalate?.reason, sent], [false, 'modal dialog "Question" is open, and "Save As" takes no input until it closes: finish it, or close it with {close: true, window: "Question"}', []], JSON.stringify([step, r]))
+  }
+  all.pop(); opening = true
+  for (const [step, tool] of [[{ type: 'q' }, 'desk_type'], [{ click: 'File' }, 'desk_press']] as const) {
+    front = Infinity
+    const r = await run(doc.title, step)
+    assert.deepEqual([r.ok, sent, dialog.active], [true, [tool], true], JSON.stringify([step, r]))
+  }
+  opening = false; closing = true
+  const late = await run('Terminal', { type: 'q', window: doc.title })
+  assert.deepEqual([late.ok, sent, gone < Infinity], [true, ['desk_type'], true], JSON.stringify(late))
+  both = true; gone = Infinity
+  const left = await run('Terminal', { type: 'q', window: doc.title })
+  assert.deepEqual([left.ok, left.escalate?.reason, sent], [false, '"Terminal" is in front of "Untitled 1 - Mousepad", the window this step names; nothing was sent', []], JSON.stringify(left))
+})
+
+test('a window that renames itself while a step waits behind its modal dialog still counts as blocked', async (t) => {
+  const tab = { id: '1.30/1', title: 'Inbox (1)', role: 'window', pid: 640, active: false }
+  const dialog = { id: '1.30/2', title: 'Open File', role: 'dialog', pid: 640, active: false, blocks: tab.title }
+  const terminal = { id: '1.18/40', title: 'Terminal', role: 'window', pid: 1555, active: true }
+  let renamed = Infinity; const sent: string[] = []
+  await daemon(t, ({ tool }) => {
+    if (Date.now() >= renamed) tab.title = dialog.blocks = 'Inbox (2)'
+    if (tool === 'desk_focus') { tab.active = true; terminal.active = false; renamed = Date.now() + 100 }
+    if (tool === 'desk_windows') return JSON.stringify([tab, dialog, terminal])
+    if (['desk_type', 'desk_key', 'desk_press', 'desk_click'].includes(tool)) sent.push(tool)
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ type: 'q', window: tab.title }] })
+  assert.deepEqual([r.ok, r.escalate?.reason, sent], [false, 'modal dialog "Open File" is open, and "Inbox (2)" takes no input until it closes: finish it, or close it with {close: true, window: "Open File"}', []], JSON.stringify(r))
+})
+
+test('a question that comes to the front while an unnamed step waits behind it stops the step, and nothing answers it', async (t) => {
+  const doc = { id: '1.13/117', title: 'Save As', role: 'dialog', pid: 833, active: true }
+  const question = { id: '1.13/400', title: 'Question', role: 'alert', pid: 833, active: false, blocks: doc.title }
+  let asked = Infinity; let behind = false; const sent: string[] = []
+  await daemon(t, ({ tool }) => {
+    question.active = !behind && Date.now() - asked > 100; doc.active = !question.active
+    const wins = asked < Infinity ? [doc, question] : [doc]; const w = wins.find((x) => x.active)
+    if (tool === 'desk_windows') return JSON.stringify(wins)
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: w, nodes: [root(w?.role ?? '', w?.title ?? ''), { ref: 1, id: 'b', parent: 0, depth: 1, role: 'button', name: 'Replace', states: ['showing'], bounds: [1, 1, 80, 30] }], truncated: false })
+    if (['desk_type', 'desk_key', 'desk_press', 'desk_click'].includes(tool)) { sent.push(tool); asked = Math.min(asked, Date.now()) }
+    return '{"ok":true}'
+  })
+  for (const step of [{ key: 'Return' }, { click: 'Replace' }]) {
+    asked = Infinity; sent.length = 0
+    const r = await main({ steps: [{ type: '/tmp/a.txt' }, step] })
+    assert.deepEqual([r.ok, r.escalate?.reason, sent], [false, 'alert "Question" is in front', ['desk_type']], JSON.stringify([step, r]))
+  }
+  for (const stays of [true, false]) {
+    behind = stays; asked = Date.now(); sent.length = 0
+    const r = await main({ steps: [{ key: 'Return' }] })
+    assert.deepEqual([r.ok, r.escalate?.reason, sent], [false, 'alert "Question" is in front', []], JSON.stringify([stays, r]))
+  }
 })
 
 test('a hidden modal dialog with no title names the ways out that close it on this system', async (t) => {

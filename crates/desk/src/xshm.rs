@@ -355,7 +355,7 @@ impl Grabber {
         })
     }
 
-    /// The modal dialogs the screen does not show: hidden, centred off the screen, or under another window at their centre.
+    /// The modal dialogs, with the place of each the screen does not show: hidden, centred off the screen, or under another window at its centre.
     pub fn modals(&self) -> Result<Vec<Modal>, String> {
         let clients = self.clients()?;
         let states = clients
@@ -376,12 +376,9 @@ impl Grabber {
                 continue;
             }
             let place = if atoms.contains(&self.state_hidden) {
-                "hidden".to_owned()
+                Some("hidden".to_owned())
             } else {
-                match self.unseen(c)? {
-                    Some(place) => place,
-                    None => continue,
-                }
+                self.unseen(c)?
             };
             let owner = self
                 .transient_for(c)

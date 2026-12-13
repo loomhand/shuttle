@@ -247,9 +247,7 @@ async function perform(p: Params): Promise<Result> {
       if (m) throw new Surprise(modalBlocks(m), await seen())
       const r = reads(s)
       const pre = f && (!known.has(f.title) || !f.title.trim()) && !vetted.has(`${f.id} ${f.pid} ${f.title}`) && !(i === (p.start ?? 0) && startAlert) && !(s.window && norm(f.title).includes(norm(s.window))) && !(s.wait && f.role !== 'alert' && awaited(f.title, s.wait, s.seen)) ? await look(f, r, f === start ? startKept : undefined) : null
-      const o = pre?.text ?? ''
-      if (f && blocked(o)) throw new Surprise(unanswered(f.title), await seen())
-      if (f && (isAlert(o) || (pre && f.role === 'alert'))) throw new Surprise(`alert "${f.title}" is in front`, await seen())
+      if (f && pre) await calm(f, pre.text)
       if (f && pre) vetted.add(`${f.id} ${f.pid} ${f.title}`)
       const kept = f && pre?.snap && pre.nodes && f.title !== pressed?.title ? { ...r, id: f.id, snap: pre.snap, nodes: pre.nodes } : undefined
       const prev = plan[i - 1]
@@ -600,7 +598,22 @@ async function hiddenModal(ws: Win[], f: Win | null) {
   await sleep(200)
   return of(await desk.windows()) ?? null
 }
-function modalBlocks(m: Win) { return `modal dialog "${m.title}" is open but ${m.modal}, and ${m.blocks ? `"${m.blocks}"` : 'its app'} takes no input until it closes: finish it, or ${m.title.trim() ? `close it with {close: true, window: "${m.title}"}` : OS === 'darwin' ? ALERT_WAYS : `close it with {close: true}, or ${ALERT_DESK}`}` }
+async function pastModal(w: Win, ws: Win[], named: boolean): Promise<{ w: Win; ws: Win[] }> {
+  const over = (f: Win, list: Win[]) => list.find((x) => !!x.blocks && x.blocks === f.title && x.pid === f.pid && x.title !== f.title)
+  if (!over(w, ws)) return { w, ws }
+  await sleep(200)
+  const now = await desk.windows(); const front = (named ? now.find((x) => x.id === w.id && x.pid === w.pid) : frontOf(now)) ?? w
+  const m = over(front, now); const on = m && over(m, now)
+  if (m && (named || m.modal || on)) throw new Surprise(modalBlocks(on ?? m), await seen())
+  const f = m ?? front
+  if (f.id !== w.id) await calm(f, await outline(f))
+  return { w: f, ws: now }
+}
+async function calm(f: Win, o: string) {
+  if (blocked(o)) throw new Surprise(unanswered(f.title), await seen())
+  if (isAlert(o) || f.role === 'alert') throw new Surprise(`alert "${f.title}" is in front`, await seen())
+}
+function modalBlocks(m: Win) { return `modal dialog "${m.title}" is open${m.modal ? ` but ${m.modal}` : ''}, and ${m.blocks ? `"${m.blocks}"` : 'its app'} takes no input until it closes: finish it, or ${m.title.trim() ? `close it with {close: true, window: "${m.title}"}` : OS === 'darwin' ? ALERT_WAYS : `close it with {close: true}, or ${ALERT_DESK}`}` }
 function blocked(o: string) { return /AT-SPI peer \S+ is not responding|no accessibility answer within/.test(o) }
 async function unblocked(e: unknown, w: Win) { if (blocked(String(e))) throw new Surprise(unanswered(w.title), await seen()) }
 function isChooser(o: string) { return isDialog(o) && CHOOSER.test(o) }
@@ -789,17 +802,20 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
 }
 async function inputWindow(s: Step, rec: Rec, list: () => Promise<Win[]>): Promise<{ w: Win | null; ws: Win[] }> {
   await refocused()
-  if (!s.window) { const ws = await list(); const w = frontOf(ws); if (w) behindAlert(w, ws); return { w, ws } }
+  if (!s.window) { const ws = await list(); const w = frontOf(ws); if (!w) return { w, ws }; behindAlert(w, ws); return pastModal(w, ws, false) }
   const want = s.window; const t0 = Date.now(); const to = await windowFor(want, 3000, s.seen)
   if (to.title.trim()) lastSeen = to.title
   stepWs = { ws: picked, at: t0 }
   let ws = await list()
   const named = (f: Win) => f.id === to.id || (f.pid === to.pid && awaited(f.title, want, s.seen))
   const fits = (f: Win) => named(f) || (f.pid === to.pid && !f.title.trim())
-  if (!BG) ws = await until((x) => { const f = frontOf(x); return !!f && fits(f) }, FOCUS_MOVE, ws)
-  const f = BG ? to : frontOf(ws)
-  const w = f && named(f) ? f : to
-  behindAlert(w, ws)
+  const inFront = async () => {
+    if (!BG) ws = await until((x) => { const f = frontOf(x); return !!f && fits(f) }, FOCUS_MOVE, ws)
+    const f = BG ? to : frontOf(ws); return { f, w: f && named(f) ? f : to }
+  }
+  let { f, w } = await inFront()
+  behindAlert(w, ws); const past = await pastModal(w, ws, true)
+  if (past.ws !== ws) { ws = past.ws; ({ f, w } = await inFront()) }
   if (!f) throw new Surprise(`no window is in front after "${to.title}", the window this step names, was brought there; nothing was sent`, await seen())
   if (f.id !== to.id && (!fits(f) || (f.title.trim() ? isAlert : isDialog)(await outline(f)))) throw new Surprise(`"${f.title || f.app || f.role}" is in front of "${to.title}", the window this step names; nothing was sent`, await seen())
   rec.seen = w.title; if (w.title.trim()) lastSeen = w.title
@@ -1563,8 +1579,8 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     tick('act', t0); if (!await closed(title, pid, id)) throw new Surprise(`"${title}" is still open after ${ANDROID ? '' : 'Escape and '}a close`, await seen())
     return
   }
-  const w = await windowFor(s.window, 3000, s.seen, kept)
-  if (s.click || s.check || s.set || s.menu) behindAlert(w, picked)
+  let w = await windowFor(s.window, 3000, s.seen, kept)
+  if (s.click || s.check || s.set || s.menu) { behindAlert(w, picked); ({ w, ws: picked } = await pastModal(w, picked, !!s.window)) }
   rec.seen = w.title; if (w.title.trim()) lastSeen = w.title
   let t0 = Date.now(); let tree: Tree
   const r = reads(s)
