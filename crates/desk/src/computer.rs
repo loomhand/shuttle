@@ -299,7 +299,7 @@ impl Computer {
             );
         }
         for m in self.shm(|g| g.modals()).unwrap_or_default() {
-            head.push_str(&modal_line(&m));
+            head.extend(modal_line(&m));
         }
         text.insert_str(0, &head);
         if let Some((pid, window_id, state)) = elements {
@@ -2269,19 +2269,19 @@ fn off_screen(a: &ActArgs, (width, height): (usize, usize), scale: f64) -> Optio
     ))
 }
 
-/// One computer_state line on modal dialog `m`, which blocks the window it belongs to.
-fn modal_line(m: &Modal) -> String {
+/// One computer_state line on modal dialog `m` when the screen does not show it.
+fn modal_line(m: &Modal) -> Option<String> {
+    let place = m.place.as_ref()?;
     let pid = m.pid.map_or_else(String::new, |p| format!(" (pid={p})"));
     let owner = if m.owner.is_empty() {
         "its app".to_owned()
     } else {
         format!("\"{}\"", quote(&m.owner, NAME_CHARS))
     };
-    format!(
-        "! modal dialog \"{}\"{pid} is open but {}: {owner} takes no input until it closes. Bring it to the front with launch_app of its app, then finish it or press Escape to cancel it.\n",
-        quote(&m.title, NAME_CHARS),
-        m.place
-    )
+    Some(format!(
+        "! modal dialog \"{}\"{pid} is open but {place}: {owner} takes no input until it closes. Bring it to the front with launch_app of its app, then finish it or press Escape to cancel it.\n",
+        quote(&m.title, NAME_CHARS)
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -5724,22 +5724,27 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_modal_dialog_names_the_window_it_blocks() {
+    fn a_hidden_modal_dialog_names_the_window_it_blocks_and_a_shown_one_adds_no_line() {
         let modal = |owner: &str, pid: Option<u32>| Modal {
             title: "Save As".to_owned(),
             pid,
             owner: owner.to_owned(),
-            place: "hidden".to_owned(),
+            place: Some("hidden".to_owned()),
         };
         assert_eq!(
-            modal_line(&modal("Untitled 1 - Mousepad", Some(833))),
+            modal_line(&modal("Untitled 1 - Mousepad", Some(833))).unwrap(),
             "! modal dialog \"Save As\" (pid=833) is open but hidden: \"Untitled 1 - Mousepad\" takes no input until it closes. Bring it to the front with launch_app of its app, then finish it or press Escape to cancel it.\n"
         );
         assert!(
-            modal_line(&modal("", None)).starts_with(
+            modal_line(&modal("", None)).unwrap().starts_with(
                 "! modal dialog \"Save As\" is open but hidden: its app takes no input"
             )
         );
+        let shown = Modal {
+            place: None,
+            ..modal("Untitled 1 - Mousepad", Some(833))
+        };
+        assert_eq!(modal_line(&shown), None);
     }
 
     #[test]

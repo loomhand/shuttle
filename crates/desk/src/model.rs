@@ -65,7 +65,7 @@ pub struct Frame {
     /// Where a Linux modal dialog is that the screen does not show: `hidden`, `off the screen` or `behind "TITLE"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modal: Option<String>,
-    /// The title of the window such a dialog blocks.
+    /// The title of the window a Linux modal dialog blocks, shown or not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocks: Option<String>,
     /// A window of the desktop shell's processes on Linux: a panel, a dock or the desktop.
@@ -252,14 +252,14 @@ pub struct Capture {
     pub rgb: Vec<u8>,
 }
 
-/// A modal dialog the screen does not show, and the window it blocks.
+/// A modal dialog and the window it blocks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Modal {
     pub title: String,
     pub pid: Option<u32>,
     /// The title of the window it blocks, which it is transient for.
     pub owner: String,
-    pub place: String,
+    pub place: Option<String>,
 }
 
 /// An element action that is no pointer click.
@@ -375,7 +375,7 @@ pub trait Access {
     fn capture(&mut self, _rect: [f64; 4], _overlay: bool) -> Result<Option<Capture>, String> {
         Ok(None)
     }
-    /// The modal dialogs the screen does not show.
+    /// The modal dialogs and the windows they block.
     fn modals(&mut self) -> Vec<Modal> {
         Vec::new()
     }

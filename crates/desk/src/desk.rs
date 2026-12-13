@@ -29,7 +29,7 @@ use crate::driver::{
 };
 use crate::keys::{Os, hid_plus, key_names, keystroke, x_keysym};
 use crate::lock;
-use crate::model::{Access, Act, Capture, Extras, Frame, Node};
+use crate::model::{Access, Act, Capture, Extras, Frame, Modal, Node};
 use crate::press::{Press, hit_centre, plan_press};
 use crate::still::{Frame as StillFrame, Watch};
 use crate::worker::{Cancel, Worker};
@@ -685,13 +685,20 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 frames.retain(|f| allow.admits_frame(f));
                 frames.sort_by_key(|f| !f.active);
                 let modals = b.modals();
+                let named = |f: &Frame, m: &Modal| f.pid == m.pid && f.title == m.title;
+                let stray: Vec<&Modal> = modals
+                    .iter()
+                    .filter(|m| m.title.is_empty() || !frames.iter().any(|f| named(f, m)))
+                    .collect();
                 let shells = b.shells();
                 for f in &mut frames {
                     f.shell = f.pid.is_some_and(|p| shells.contains(&p));
-                    if let Some(m) = modals.iter().find(|m| m.title == f.title && m.pid == f.pid) {
-                        f.modal = Some(m.place.clone());
-                        f.blocks = Some(m.owner.clone());
-                    }
+                    let own = modals.iter().find(|m| named(f, m));
+                    let alert = |m: &&Modal| f.role == "alert" && f.pid == m.pid;
+                    f.modal = own.and_then(|m| m.place.clone());
+                    f.blocks = own
+                        .or_else(|| stray.iter().copied().find(alert))
+                        .map(|m| m.owner.clone());
                 }
                 Ok(frames)
             })
@@ -3876,6 +3883,94 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(shell, [("4/1", false), ("8/1", true), ("9/1", true)]);
         assert!(listed[0].get("shell").is_none(), "{out}");
+    }
+
+    #[tokio::test]
+    async fn the_window_list_names_the_window_a_modal_dialog_blocks_also_when_the_screen_shows_it()
+    {
+        const DOC: &str = "Untitled 1 - Mousepad";
+        let desk = Desk::new(
+            || {
+                let modal = |title: &str, place: Option<&str>| Modal {
+                    title: title.to_owned(),
+                    pid: Some(4),
+                    owner: DOC.to_owned(),
+                    place: place.map(str::to_owned),
+                };
+                Ok(Stub {
+                    frames: vec![
+                        frame("4/1", DOC, 4, true, None),
+                        frame("4/2", "Save As", 4, false, None),
+                        frame("4/3", "Encoding", 4, false, None),
+                        frame("5/1", "Save As", 5, false, None),
+                    ],
+                    modals: vec![modal("Save As", None), modal("Encoding", Some("hidden"))],
+                    ..Stub::default()
+                })
+            },
+            Slow(Arc::default()),
+            Os::Linux,
+        );
+        let out = desk.run("desk_windows", json!({})).await.unwrap().text;
+        let listed: Vec<Value> = serde_json::from_str(&out).unwrap();
+        let marks: Vec<_> = listed
+            .iter()
+            .map(|w| (w["blocks"].as_str(), w["modal"].as_str()))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (None, None),
+                (Some(DOC), None),
+                (Some(DOC), Some("hidden")),
+                (None, None)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_alert_listed_under_another_title_blocks_the_owner_of_its_modal_dialog() {
+        let desk = Desk::new(
+            || {
+                let alert = |id: &str, title: &str, pid: u32| Frame {
+                    role: "alert",
+                    ..frame(id, title, pid, false, None)
+                };
+                let modal = |title: &str, owner: &str| Modal {
+                    title: title.to_owned(),
+                    pid: Some(4),
+                    owner: owner.to_owned(),
+                    place: Some("hidden".to_owned()),
+                };
+                Ok(Stub {
+                    frames: vec![
+                        frame("4/1", "Notes", 4, true, None),
+                        alert("4/2", "Question", 4),
+                        alert("4/3", "Encoding", 4),
+                        alert("5/1", "Question", 5),
+                    ],
+                    modals: vec![modal("Encoding", "Save As"), modal("Save Changes", "Notes")],
+                    ..Stub::default()
+                })
+            },
+            Slow(Arc::default()),
+            Os::Linux,
+        );
+        let out = desk.run("desk_windows", json!({})).await.unwrap().text;
+        let listed: Vec<Value> = serde_json::from_str(&out).unwrap();
+        let marks: Vec<_> = listed
+            .iter()
+            .map(|w| (w["blocks"].as_str(), w["modal"].as_str()))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (None, None),
+                (Some("Notes"), None),
+                (Some("Save As"), Some("hidden")),
+                (None, None)
+            ]
+        );
     }
 
     #[tokio::test]
@@ -12231,6 +12326,7 @@ pub(crate) mod tests {
         stalled: bool,
         budgets: Vec<Duration>,
         shells: Vec<u32>,
+        modals: Vec<Modal>,
         unanswered: Option<Frame>,
         sheet_opened: Option<fn() -> bool>,
         unread: Option<fn() -> bool>,
@@ -12351,6 +12447,10 @@ pub(crate) mod tests {
 
         fn shells(&mut self) -> Vec<u32> {
             self.shells.clone()
+        }
+
+        fn modals(&mut self) -> Vec<Modal> {
+            self.modals.clone()
         }
 
         fn unanswered(&mut self) -> Option<Frame> {
