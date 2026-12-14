@@ -764,7 +764,7 @@ function gtkToggle(pid: number, label: string): boolean | null {
   } catch { return null } finally { tick('state', t0) }
 }
 
-async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept?: Kept): Promise<Win> {
+async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept?: Kept, to?: Win): Promise<Win> {
   const t0 = Date.now()
   if (!want) {
     const ws = picked = await current(); let w = frontOf(ws)
@@ -775,10 +775,10 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
     if (w && !w.title.trim() && lastSeen && (kept?.id === w.id || !isAlert(await outline(w)))) { const pid = w.pid; const under = ws.find((x) => x.title === lastSeen && x.pid === pid); if (under && alertIn(w, under)) throw new Surprise(alertText(w, under)); w = under ?? w }
     tick('wait', t0); if (!w) throw new Surprise(NO_FRONT, {}, true); return w
   }
-  const end = Date.now() + ms; let asked: string | null = null; let many = 0
+  const end = Date.now() + ms; let asked: string | null = null; let many = 0; let again = false
   for (;;) {
-    const ws = picked = await desk.windows(); const w = frontOf(ws)
-    if (w && awaited(w.title, want, saw)) return found(w, t0)
+    const ws = picked = await desk.windows(); const w = frontOf(ws); const open = to?.pid != null && ws.some((x) => x.pid === to.pid)
+    if (w && (w.id === to?.id || (awaited(w.title, want, saw) && (!open || w.pid === to.pid)))) return found(w, t0)
     if (BG) {
       const t = target
       const hits = ws.filter((x) => awaited(x.title, want, saw)); const own = hits.filter((x) => x.pid === t?.pid)
@@ -786,9 +786,14 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
       const [bg, other] = exact.length ? exact : pool; many = exact.length || pool.length
       if (bg && !other) { follow(bg, ws); return found(bg, t0) }
     } else if ((!w || known.has(w.title)) && Date.now() - t0 > 150) {
-      const hits = ws.filter((x) => norm(x.title).includes(norm(want)) && (!!w || x.role !== 'alert'))
+      const theirs = open && !!w && w.pid !== to.pid
+      const hits = ws.filter((x) => (x.id === to?.id || norm(x.title).includes(norm(want))) && (!!w || x.role !== 'alert') && (!open || x.pid === to.pid))
       const [bg, other] = hits; many = hits.length
-      if (bg && !other) { if (!w || !alertIn(w, bg)) await desk.focus(bg.title, bg.pid, ANDROID ? bg.id : twinId(bg, ws)); return found(bg, t0) }
+      if (bg && !other && !(theirs && again)) {
+        if (!w || !alertIn(w, bg)) await desk.focus(bg.title, bg.pid, ANDROID ? bg.id : twinId(bg, ws))
+        if (!theirs) return found(bg, t0)
+        again = true
+      }
     }
     if (w && !known.has(w.title) && !prior.has(w.id) && w.title !== asked && Date.now() - t0 > 250) {
       asked = w.title
@@ -799,7 +804,7 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
       if (prob(d.is) >= 0.7) return found(w, t0)
       if (prob(d.is) < 0.3) { tick('wait', t0); throw new Surprise(`window "${w.title}" opened instead of "${want}"`, await seen()) }
     }
-    if (Date.now() > end) { tick('wait', t0); throw new Surprise(many > 1 ? `${many} windows match "${want}", and the step never guesses which one: name the window more exactly` : `expected window "${want}" did not appear`, await seen()) }
+    if (Date.now() > end) { tick('wait', t0); throw new Surprise(to ? `"${want}" was raised and did not come to the front within ${ms / 1000} s` : many > 1 ? `${many} windows match "${want}", and the step never guesses which one: name the window more exactly` : `expected window "${want}" did not appear`, await seen()) }
     await sleep(30)
   }
 }
@@ -1478,9 +1483,10 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const hung = w ? (w.stale ? w : null) : ws.find((x) => x.stale && stuck(x) && !(s.title && rank(x) >= 4)) ?? await desk.unanswered().catch(() => null)
     if (hung && (hung === w || stuck(hung))) throw new Surprise(unresponsive(s.app, hung), { window: hung.title, windows: titles(ws) })
     if (s.url) { await openPage(s.app, s.url, rec); return }
-    let listed: Awaited<ReturnType<typeof desk.focus>> | null = null
-    if (!w && word && !BG) for (const pid of running(name)) if ((listed = await desk.focus(s.app, pid).catch(() => null))) break
+    let listed: Awaited<ReturnType<typeof desk.focus>> | null = null; let refused: unknown
+    if (!w && word && !BG) for (const pid of running(name)) if ((listed = await desk.focus(s.app, pid).catch((e: unknown) => { if (!String(e).includes('no window "')) refused ??= e; return null }))) break
     if (listed) { known.add(listed.title); rec.window = lastSeen = listed.title; return }
+    if (refused) throw refused
     if (!w) {
       const t0 = Date.now(); launched = true
       started = await desk.launch(s.app).catch((e: unknown) => { if (!NAME_REFUSED.some((m) => String(e).includes(m)) || !ws.some((x) => s.title ? titled(x) && rank(x) < 4 : near(x) || own(x))) throw e; loose = true; return undefined })
@@ -1492,7 +1498,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     }
     if (BG) { if (started?.running) userFront = w; follow(w, await desk.windows()); known.add(w.title); rec.window = lastSeen = w.title; return }
     if (background || !w.active) { const t1 = Date.now(); const f = await desk.focus(w.title, w.pid, twinId(w, read)); tick('focus', t1); if (f.path) rec.focused = `${f.path} front ${f.front ?? '-'}` }
-    known.add(w.title); rec.window = lastSeen = w.title; await windowFor(w.title); return
+    known.add(w.title); rec.window = lastSeen = w.title; await windowFor(w.title, undefined, undefined, undefined, w); return
   }
   if (s.type !== undefined) {
     const nl = s.type.endsWith('\n'); const { w, ws } = await inputWindow(s, rec, () => current(nl ? OPENING : SETTLE)); const t0 = Date.now()

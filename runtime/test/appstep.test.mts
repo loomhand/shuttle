@@ -258,6 +258,28 @@ test('an app step by a command name escalates when the front window that answers
   assert.ok(!calls.includes('desk_launch'), calls.join(' '))
 })
 
+test('an app step whose running app refuses the raise ends with that refusal and launches no second instance', { skip: process.platform !== 'linux' }, async (t) => {
+  const launched: unknown[] = []
+  let refusal = ''; let free: number | undefined
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return '[]'
+    if (tool === 'desk_focus' && args.pid === free) return JSON.stringify({ ok: true, title: 'node', pid: free })
+    if (tool === 'desk_focus') return { text: args.pid === process.pid ? refusal : 'no window "node"; windows: []', error: true }
+    if (tool === 'desk_launch') { launched.push(args.app); return { text: 'launched', error: true } }
+    return '{"ok":true}'
+  })
+  for (refusal of ['nothing was sent: another window holds the keyboard, as a password prompt does', '2 windows match the title "node", so nothing was sent: pass the window\'s id from desk windows']) {
+    const r = await main({ steps: [{ app: 'node' }] })
+    assert.equal(r.ok, false, JSON.stringify(r))
+    assert.ok(r.escalate?.reason?.includes(refusal), JSON.stringify(r))
+  }
+  const second = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']); t.after(() => second.kill())
+  free = second.pid
+  const r = await main({ steps: [{ app: 'node' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(launched, [])
+})
+
 test('an app step with a url escalates on a stale window whose app the page launch knows by a shorter name', async (t) => {
   const chrome = { id: '1.4/2', title: 'Docs - Chrome', role: 'window', pid: 812, active: true, app: 'Chrome', stale: true }
   const calls: string[] = []
@@ -317,7 +339,7 @@ test('on macOS an app step waits for a window of the process its launch answers,
 test('on macOS an app step whose launched process shows no window takes one of a process started meanwhile whose app name contains the named one, and with a url only one of exactly that name', { skip: process.platform !== 'darwin' }, async (t) => {
   let app = ''; let launched = false; const focused: unknown[] = []
   await daemon(t, ({ tool, args }) => {
-    const ws = launched ? [{ id: '1', title: 'News', role: 'window', pid: 7, active: true, app: 'Updater' }, { id: '2', title: 'News', role: 'window', pid: 51, active: focused.length > 0, app }] : []
+    const ws = launched ? [{ id: '1', title: 'News', role: 'window', pid: 7, active: focused.length === 0, app: 'Updater' }, { id: '2', title: 'News', role: 'window', pid: 51, active: focused.length > 0, app }] : []
     if (tool === 'desk_windows') return JSON.stringify(ws)
     if (tool === 'desk_launch') { launched = true; return opened(50) }
     if (tool === 'desk_focus') { focused.push([args.window, args.pid]); return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
@@ -330,6 +352,52 @@ test('on macOS an app step whose launched process shows no window takes one of a
     const r = await main({ steps: [step] })
     assert.equal(r.ok, true, JSON.stringify(r))
     assert.deepEqual(focused, [['News', 51]], name)
+  }
+})
+
+test('an app step waits for its raise to land when the window in front is another application\'s of the same title, and the next step acts in its own', async (t) => {
+  const atril: Win = { id: '1', title: 'report.pdf', role: 'window', pid: 7, active: true, app: 'atril' }
+  const evince: Win = { id: '2', title: 'report.pdf', role: 'window', pid: 8, active: false, app: 'evince' }
+  let late = -1; const read: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows' && late > 0 && --late === 0) { atril.active = false; evince.active = true }
+    if (tool === 'desk_windows') return JSON.stringify([atril, evince])
+    if (tool === 'desk_focus') { late = 4; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    if (tool === 'desk_snapshot') { read.push(args.pid); return JSON.stringify({ window: evince, nodes: [{ ref: 0, id: '2/1', parent: -1, depth: 0, role: 'button', name: 'Find', states: ['showing'] }], truncated: false }) }
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ app: 'evince' }, { click: 'Find' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual([...new Set(read)], [8])
+})
+
+test('an app step never takes another application\'s window of the same title while the process it raised has one', async (t) => {
+  const cases: { renamed?: string; replaced?: string; lands: number; want: RegExp | null; raises: number[] }[] = [
+    { lands: 300, want: null, raises: [8, 8] },
+    { renamed: 'report.pdf - 2', lands: 300, want: null, raises: [8, 8] },
+    { renamed: 'notes.pdf', lands: 300, want: null, raises: [8, 8] },
+    { replaced: 'Sign in to report.pdf', lands: 100, want: null, raises: [8] },
+    { lands: Infinity, want: /"report\.pdf" was raised and did not come to the front within 3 s/, raises: [8, 8] }
+  ]
+  let atril: Win; let evince: Win; let raised: number; let raises: unknown[]; let at: typeof cases[number]
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') {
+      if (raised && Date.now() - raised > at.lands) {
+        if (at.replaced) return JSON.stringify([{ id: '3', title: at.replaced, role: 'window', pid: 9, active: true, app: 'signin' }])
+        atril.active = false; evince.active = true
+      }
+      return JSON.stringify([atril, evince])
+    }
+    if (tool === 'desk_focus') { raises.push(args.pid); raised ||= Date.now(); evince.title = at.renamed ?? evince.title; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    return '{"ok":true}'
+  })
+  for (at of cases) {
+    atril = { id: '1', title: 'report.pdf', role: 'window', pid: 7, active: true, app: 'atril' }
+    evince = { id: '2', title: 'report.pdf', role: 'window', pid: 8, active: false, app: 'evince' }
+    raised = 0; raises = []
+    const r = await main({ steps: [{ app: 'evince' }] })
+    if (at.want) assert.match(r.escalate?.reason ?? '', at.want); else assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual(raises, at.raises, JSON.stringify(at))
   }
 })
 
