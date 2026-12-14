@@ -1553,42 +1553,20 @@ mod tests {
             _ => "Find".to_owned(),
         };
         let at = (300, 300);
+        let hit =
+            |stack: &[Framed], at| over(stack, at, element, Some(7), "a.txt - Mousepad", names);
         for cover in [
             frame(11, [250, 250, 300, 200], Some(9)),
             frame(12, [250, 250, 300, 200], Some(7)),
         ] {
-            let got = over(
-                &[cover, mousepad],
-                at,
-                element,
-                Some(7),
-                "a.txt - Mousepad",
-                names,
-            );
+            let got = hit(&[cover, mousepad], at);
             assert_eq!(got.map(|f| f.id), Some(cover.id));
         }
         assert_eq!(
-            over(
-                &[mousepad, frame(11, [250, 250, 300, 200], Some(9))],
-                at,
-                element,
-                Some(7),
-                "a.txt - Mousepad",
-                names
-            ),
+            hit(&[mousepad, frame(11, [250, 250, 300, 200], Some(9))], at),
             None
         );
-        assert_eq!(
-            over(
-                &[mousepad],
-                (900, 900),
-                element,
-                Some(7),
-                "a.txt - Mousepad",
-                names
-            ),
-            None
-        );
+        assert_eq!(hit(&[mousepad], (900, 900)), None);
     }
 
     #[test]
@@ -1596,13 +1574,7 @@ mod tests {
         let a = frame(10, [100, 100, 600, 400], Some(7));
         let b = frame(11, [130, 130, 600, 400], Some(7));
         let element = Some([100, 128, 600, 372]);
-        let names = |w| {
-            if w == 10 {
-                "a".to_owned()
-            } else {
-                "b".to_owned()
-            }
-        };
+        let names = |w| (if w == 10 { "a" } else { "b" }).to_owned();
         let got = over(&[b, a], (300, 140), element, Some(7), "a", names);
         assert_eq!(got.map(|f| f.id), Some(11));
         let same = |_| "Untitled".to_owned();
@@ -1647,13 +1619,7 @@ mod tests {
 
     #[test]
     fn a_point_in_a_client_side_shadow_is_covered_only_where_the_shadows_input_shape_reaches() {
-        let names = |w| {
-            if w == 10 {
-                "a".to_owned()
-            } else {
-                "b".to_owned()
-            }
-        };
+        let names = |w| (if w == 10 { "a" } else { "b" }).to_owned();
         let a = frame(10, [100, 100, 600, 400], Some(7));
         let b = Framed {
             input: [700, 140, 400, 300],
@@ -1669,59 +1635,27 @@ mod tests {
                 reach
             }
         };
-        let got = super::over(
-            &[b, a],
-            (692, 200),
-            element,
-            Some(7),
-            "a",
-            names,
-            shape(true),
-        );
+        let run = |stack: &[Framed], at, bounds, reach| {
+            super::over(stack, at, bounds, Some(7), "a", names, shape(reach))
+        };
+        let got = run(&[b, a], (692, 200), element, true);
         assert_eq!(got.map(|f| f.id), Some(11));
-        let got = super::over(
-            &[b, a],
-            (692, 200),
-            element,
-            Some(7),
-            "a",
-            names,
-            shape(false),
-        );
+        let got = run(&[b, a], (692, 200), element, false);
         assert_eq!(got, None);
         assert_eq!(asked.get(), 2);
-        let got = super::over(
-            &[b, a],
-            (720, 200),
-            element,
-            Some(7),
-            "a",
-            names,
-            shape(false),
-        );
+        let got = run(&[b, a], (720, 200), element, false);
         assert_eq!(got.map(|f| f.id), Some(11));
         let c = frame(12, [680, 150, 200, 200], Some(8));
         let elsewhere = Some([100, 100, 500, 400]);
-        let got = super::over(
+        let got = run(
             &[b, c, frame(10, [100, 100, 500, 400], Some(7))],
             (692, 200),
             elsewhere,
-            Some(7),
-            "a",
-            names,
-            shape(false),
+            false,
         );
         assert_eq!(got.map(|f| f.id), Some(12));
         assert_eq!(asked.get(), 3);
-        let got = super::over(
-            &[b, a],
-            (400, 200),
-            element,
-            Some(7),
-            "a",
-            names,
-            shape(false),
-        );
+        let got = run(&[b, a], (400, 200), element, false);
         assert_eq!(got, None);
         assert_eq!(asked.get(), 3);
     }
@@ -1776,67 +1710,16 @@ mod tests {
         let namesake = frame(14, full, Some(9));
         let thunar = frame(11, full, Some(9));
         let at = (640, 400);
-        assert_eq!(
-            over(
-                &[mousepad, thunar],
-                at,
-                element,
-                Some(7),
-                "a.txt - Mousepad",
-                names
-            ),
-            None
-        );
-        assert_eq!(
-            over(
-                &[thunar, mousepad],
-                at,
-                element,
-                Some(7),
-                "a.txt - Mousepad",
-                names
-            )
-            .map(|f| f.id),
-            Some(11)
-        );
+        let hit = |stack: &[Framed]| over(stack, at, element, Some(7), "a.txt - Mousepad", names);
+        assert_eq!(hit(&[mousepad, thunar]), None);
+        assert_eq!(hit(&[thunar, mousepad]).map(|f| f.id), Some(11));
         let second = frame(12, full, Some(7));
-        assert_eq!(
-            over(
-                &[second, mousepad],
-                at,
-                element,
-                Some(7),
-                "a.txt - Mousepad",
-                names
-            )
-            .map(|f| f.id),
-            Some(12)
-        );
-        assert_eq!(
-            over(
-                &[mousepad, second],
-                at,
-                element,
-                Some(7),
-                "a.txt - Mousepad",
-                names
-            ),
-            None
-        );
-        assert_eq!(
-            over(
-                &[mousepad, namesake],
-                (640, 400),
-                element,
-                Some(7),
-                "a.txt - Mousepad",
-                names
-            ),
-            None
-        );
+        assert_eq!(hit(&[second, mousepad]).map(|f| f.id), Some(12));
+        assert_eq!(hit(&[mousepad, second]), None);
+        assert_eq!(hit(&[mousepad, namesake]), None);
         let twin = frame(13, full, Some(7));
         for stack in [[twin, mousepad], [mousepad, twin]] {
-            let got = over(&stack, at, element, Some(7), "a.txt - Mousepad", names);
+            let got = hit(&stack);
             assert_eq!(got.map(|f| f.id), Some(stack[0].id));
         }
     }
@@ -1844,48 +1727,20 @@ mod tests {
     #[test]
     fn a_window_whose_process_the_x_server_does_not_name_is_its_own_frame_by_place_then_title() {
         let full = [0, 27, 1280, 773];
-        let names = |w| {
-            if w == 10 {
-                "Notes".to_owned()
-            } else {
-                "tmp - Thunar".to_owned()
-            }
+        let names = |w| (if w == 10 { "Notes" } else { "tmp - Thunar" }).to_owned();
+        let hit = |stack: &[Framed], at, bounds, title| {
+            over(stack, at, Some(bounds), Some(7), title, names)
         };
         let flatpak = frame(10, [100, 100, 600, 400], None);
         assert_eq!(
-            over(
-                &[flatpak],
-                (300, 300),
-                Some([100, 100, 600, 400]),
-                Some(7),
-                "Notes",
-                names
-            ),
+            hit(&[flatpak], (300, 300), [100, 100, 600, 400], "Notes"),
             None
         );
         let flatpak = frame(10, full, Some(31));
         let thunar = frame(11, full, Some(9));
+        assert_eq!(hit(&[flatpak, thunar], (640, 400), full, "notes"), None);
         assert_eq!(
-            over(
-                &[flatpak, thunar],
-                (640, 400),
-                Some(full),
-                Some(7),
-                "notes",
-                names
-            ),
-            None
-        );
-        assert_eq!(
-            over(
-                &[thunar, flatpak],
-                (640, 400),
-                Some(full),
-                Some(7),
-                "Notes",
-                names
-            )
-            .map(|f| f.id),
+            hit(&[thunar, flatpak], (640, 400), full, "Notes").map(|f| f.id),
             Some(11)
         );
     }
@@ -1977,25 +1832,10 @@ mod tests {
             ..frame(21, full, Some(7))
         };
         let at = (640, 400);
-        assert_eq!(
-            over(
-                &[own, second],
-                at,
-                Some(full),
-                Some(7),
-                "a.txt - Mousepad",
-                names
-            ),
-            None
-        );
-        let got = over(
-            &[second, own],
-            at,
-            Some(full),
-            Some(7),
-            "a.txt - Mousepad",
-            names,
-        );
+        let hit =
+            |stack: &[Framed]| over(stack, at, Some(full), Some(7), "a.txt - Mousepad", names);
+        assert_eq!(hit(&[own, second]), None);
+        let got = hit(&[second, own]);
         assert_eq!(got.map(|f| (f.id, f.client)), Some((21, 31)));
     }
 

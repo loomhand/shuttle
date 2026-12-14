@@ -617,37 +617,6 @@ mod tests {
     }
 
     #[test]
-    fn a_resize_or_a_failed_read_opens_a_new_segment_and_a_current_one_is_kept() {
-        let screen = std::cell::Cell::new((1280, 800));
-        let opened = std::cell::Cell::new(0);
-        let fail = std::cell::Cell::new(false);
-        let open = || {
-            opened.set(opened.get() + 1);
-            Ok(Seg {
-                id: opened.get(),
-                size: screen.get(),
-            })
-        };
-        let current = |g: &Seg| g.size == screen.get();
-        let read = |g: &Seg| {
-            if fail.replace(false) {
-                Err("BadMatch".to_owned())
-            } else {
-                Ok(g.id)
-            }
-        };
-        let mut slot = None;
-        assert_eq!(reuse(&mut slot, open, current, read), Some(1));
-        assert_eq!(reuse(&mut slot, open, current, read), Some(1));
-        screen.set((1920, 1080));
-        assert_eq!(reuse(&mut slot, open, current, read), Some(2));
-        assert_eq!(reuse(&mut slot, open, current, read), Some(2));
-        fail.set(true);
-        assert_eq!(reuse(&mut slot, open, current, read), Some(3));
-        assert_eq!(opened.get(), 3);
-    }
-
-    #[test]
     fn a_lookup_past_its_deadline_is_dropped_and_the_runtime_answers_the_next_call() {
         let rt = Builder::new_current_thread().enable_all().build().unwrap();
         let started = std::time::Instant::now();
@@ -669,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_or_failed_segment_is_released_before_its_replacement_opens() {
+    fn a_current_segment_is_kept_and_a_stale_or_failed_one_goes_before_its_replacement_opens() {
         let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let opened = std::cell::Cell::new(0);
         let (stale, fail) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
@@ -687,6 +656,7 @@ mod tests {
             }
         };
         let mut slot = None;
+        assert_eq!(reuse(&mut slot, open, current, read), Some(1));
         assert_eq!(reuse(&mut slot, open, current, read), Some(1));
         stale.set(true);
         assert_eq!(reuse(&mut slot, open, current, read), Some(2));
@@ -739,13 +709,8 @@ mod tests {
     #[test]
     fn a_frame_takes_the_window_role_its_id_and_active_state() {
         let f = atspi::Frame {
-            obj: Obj::parse("1.17/5").unwrap(),
-            role: 23,
-            name: "Untitled - Mousepad".into(),
             states: 1 << 1,
-            pid: Some(42),
-            stale: false,
-            bounds: None,
+            ..gtk4("Untitled - Mousepad", Some(42))
         };
         let m = frame(f.clone());
         assert_eq!(
@@ -771,11 +736,8 @@ mod tests {
         let qt = frame(atspi::Frame {
             obj: Obj::parse("1.38/2147483650").unwrap(),
             role: 20,
-            name: "waits PyQt".into(),
             states: 1 << 1,
-            pid: Some(42),
-            stale: false,
-            bounds: None,
+            ..gtk4("waits PyQt", Some(42))
         });
         assert!(!qt.unlisted && qt.framed);
         assert_eq!((qt.title.as_str(), qt.active), ("waits PyQt", true));
@@ -784,13 +746,8 @@ mod tests {
     #[test]
     fn a_frame_keeps_its_screen_extents_as_bounds() {
         let f = atspi::Frame {
-            obj: Obj::parse("1.17/5").unwrap(),
-            role: 23,
-            name: "notes.txt - Mousepad".into(),
-            states: 0,
-            pid: Some(42),
-            stale: false,
             bounds: Some([150, 40, 640, 480]),
+            ..gtk4("notes.txt - Mousepad", Some(42))
         };
         assert_eq!(frame(f.clone()).bounds, Some([150, 40, 640, 480]));
         assert_eq!(frame(atspi::Frame { bounds: None, ..f }).bounds, None);
@@ -842,11 +799,6 @@ mod tests {
         let mut frames = vec![gtk4("Notes", Some(7))];
         place(&mut frames, &clients, |_| false);
         assert_eq!(frames[0].bounds, None);
-    }
-
-    struct Seg {
-        id: usize,
-        size: (u16, u16),
     }
 
     struct Logged(usize, std::rc::Rc<std::cell::RefCell<Vec<String>>>);

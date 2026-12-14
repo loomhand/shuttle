@@ -1554,11 +1554,7 @@ mod tests {
                 "menu" => 33,
                 _ => 43,
             };
-            raw.entry(Rc::clone(&obj)).or_insert(Raw {
-                role,
-                name: name.to_owned(),
-                ..Raw::default()
-            });
+            raw.entry(Rc::clone(&obj)).or_insert(r(role, name));
             if !parent.is_empty() {
                 kids.entry(Rc::new(Obj::parse(parent).unwrap()))
                     .or_default()
@@ -1566,16 +1562,7 @@ mod tests {
             }
         }
         let root = Rc::new(Obj::parse("1.73/3").unwrap());
-        let mut out = Vec::new();
-        flatten(
-            &root,
-            &raw,
-            &kids,
-            None,
-            &mut Vec::new(),
-            &mut HashSet::new(),
-            &mut out,
-        );
+        let out = flat(&root, &raw, &kids);
         let bars: Vec<String> = out
             .iter()
             .filter(|n| n.role == ROLE_MENU_BAR)
@@ -1587,12 +1574,6 @@ mod tests {
 
     #[test]
     fn two_menu_bars_with_the_same_menus_inside_a_page_are_both_kept() {
-        let o = |p: &str| Rc::new(Obj::at(":1.9", &format!("{PATH_PREFIX}/{p}")));
-        let r = |role: u32, name: &str| Raw {
-            role,
-            name: name.to_owned(),
-            ..Raw::default()
-        };
         let raw: HashMap<Rc<Obj>, Raw> = HashMap::from([
             (o("w"), r(23, "Editors - Browser")),
             (o("d"), r(ROLE_DOCUMENT_WEB, "Editors")),
@@ -1609,16 +1590,7 @@ mod tests {
             (o("b1"), vec![o("e1"), o("f1")]),
             (o("b2"), vec![o("e2"), o("f2")]),
         ]);
-        let mut out = Vec::new();
-        flatten(
-            &o("w"),
-            &raw,
-            &kids,
-            None,
-            &mut Vec::new(),
-            &mut HashSet::new(),
-            &mut out,
-        );
+        let out = flat(&o("w"), &raw, &kids);
         let bars: Vec<String> = out
             .iter()
             .filter(|n| n.role == ROLE_MENU_BAR)
@@ -1630,39 +1602,15 @@ mod tests {
 
     #[test]
     fn a_tree_of_exactly_the_node_limit_is_whole_and_one_more_node_cuts_it() {
-        let o = |p: &str| Rc::new(Obj::at(":1.9", &format!("{PATH_PREFIX}/{p}")));
         for (children, cut) in [(MAX_NODES - 1, false), (MAX_NODES, true)] {
             let items: Vec<Rc<Obj>> = (0..children).map(|i| o(&i.to_string())).collect();
             let mut raw: HashMap<Rc<Obj>, Raw> = items
                 .iter()
-                .map(|c| {
-                    let r = Raw {
-                        role: 33,
-                        name: c.id(),
-                        ..Raw::default()
-                    };
-                    (Rc::clone(c), r)
-                })
+                .map(|c| (Rc::clone(c), r(33, &c.id())))
                 .collect();
-            raw.insert(
-                o("w"),
-                Raw {
-                    role: 23,
-                    name: "Big".to_owned(),
-                    ..Raw::default()
-                },
-            );
+            raw.insert(o("w"), r(23, "Big"));
             let kids = HashMap::from([(o("w"), items)]);
-            let mut out = Vec::new();
-            flatten(
-                &o("w"),
-                &raw,
-                &kids,
-                None,
-                &mut Vec::new(),
-                &mut HashSet::new(),
-                &mut out,
-            );
+            let mut out = flat(&o("w"), &raw, &kids);
             assert_eq!(
                 (capped(&mut out), out.len()),
                 (cut, MAX_NODES),
@@ -1672,39 +1620,13 @@ mod tests {
     }
 
     #[test]
-    fn a_children_read_that_fails_cuts_the_tree_and_keeps_the_lists_that_answered() {
-        let o = |p: &str| Rc::new(Obj::at(":1.9", &format!("{PATH_PREFIX}/{p}")));
-        let (a, b) = (o("a"), o("b"));
-        let mut listed = HashMap::new();
-        let lists = [(a.clone(), Ok(vec![o("a1")])), (b.clone(), Ok(Vec::new()))];
-        assert!(!read_into(&mut listed, lists));
-        assert_eq!(listed.len(), 2);
-        let mut listed = HashMap::new();
-        let lists = [
-            (a.clone(), Ok(vec![o("a1")])),
-            (b.clone(), Err(not_responding(":1.9"))),
-        ];
-        assert!(read_into(&mut listed, lists));
-        assert_eq!(
-            (listed[&a].clone(), listed.contains_key(&b)),
-            (vec![o("a1")], false)
-        );
-    }
-
-    #[test]
     fn a_listed_child_whose_own_read_fails_cuts_the_tree_and_the_children_that_answered_stay() {
-        let o = |p: &str| Rc::new(Obj::at(":1.9", &format!("{PATH_PREFIX}/{p}")));
-        let r = |name: &str| Raw {
-            role: 33,
-            name: name.to_owned(),
-            ..Raw::default()
-        };
-        let mut raw = HashMap::from([(o("w"), r("Window"))]);
-        let fetched = [(o("c1"), Ok(r("One"))), (o("c2"), Ok(r("Two")))];
+        let mut raw = HashMap::from([(o("w"), r(33, "Window"))]);
+        let fetched = [(o("c1"), Ok(r(33, "One"))), (o("c2"), Ok(r(33, "Two")))];
         assert!(!read_into(&mut raw, fetched));
         assert_eq!(raw.len(), 3);
         let fetched = [
-            (o("c3"), Ok(r("Three"))),
+            (o("c3"), Ok(r(33, "Three"))),
             (o("c4"), Err(not_responding(":1.20"))),
         ];
         assert!(read_into(&mut raw, fetched));
@@ -1720,7 +1642,6 @@ mod tests {
 
     #[test]
     fn a_listed_child_that_no_longer_exists_is_left_out_without_cutting_the_tree() {
-        let o = |p: &str| Rc::new(Obj::at(":1.9", &format!("{PATH_PREFIX}/{p}")));
         let call = zbus::Message::method_call(ROOT, "GetRole")
             .unwrap()
             .build(&())
@@ -1734,14 +1655,9 @@ mod tests {
             );
             failed(&o("c2"), ACCESSIBLE, "GetRole", &reply)
         };
-        let r = Raw {
-            role: 33,
-            name: "One".to_owned(),
-            ..Raw::default()
-        };
         for name in STALE {
             let mut raw = HashMap::new();
-            let fetched = [(o("c1"), Ok(r.clone())), (o("c2"), Err(stale(name)))];
+            let fetched = [(o("c1"), Ok(r(33, "One"))), (o("c2"), Err(stale(name)))];
             assert!(!read_into(&mut raw, fetched), "{name}");
             assert_eq!(
                 (raw.contains_key(&o("c1")), raw.contains_key(&o("c2"))),
@@ -1783,10 +1699,7 @@ mod tests {
     #[test]
     fn a_late_app_keeps_its_last_frames_stale_also_once_it_counts_as_hung() {
         let window = |bus: &str| Frame {
-            obj: Obj {
-                bus: bus.into(),
-                path: format!("{PATH_PREFIX}/1"),
-            },
+            obj: Obj::at(bus, &format!("{PATH_PREFIX}/1")),
             role: 23,
             name: "Doc".into(),
             states: 0,
@@ -1817,10 +1730,7 @@ mod tests {
     #[test]
     fn an_app_a_call_timed_out_on_keeps_its_last_frames_stale_while_the_list_skips_it() {
         let calc = Frame {
-            obj: Obj {
-                bus: ":9.91".into(),
-                path: format!("{PATH_PREFIX}/3"),
-            },
+            obj: Obj::at(":9.91", &format!("{PATH_PREFIX}/3")),
             role: 23,
             name: "Untitled 1 \u{2014} LibreOffice Calc".into(),
             states: 1 << ACTIVE,
@@ -1933,26 +1843,14 @@ mod tests {
 
     #[test]
     fn an_id_round_trips_to_its_object() {
-        let gtk = Obj {
-            bus: ":1.12".into(),
-            path: "/org/a11y/atspi/accessible/379".into(),
-        };
+        let gtk = Obj::at(":1.12", "/org/a11y/atspi/accessible/379");
         assert_eq!(gtk.id(), "1.12/379");
         assert_eq!(Obj::parse("1.12/379").unwrap(), gtk);
-        let root = Obj {
-            bus: ":1.3".into(),
-            path: ROOT.into(),
-        };
+        let root = Obj::at(":1.3", ROOT);
         assert_eq!(Obj::parse(&root.id()).unwrap(), root);
-        let other = Obj {
-            bus: ":1.4".into(),
-            path: "/org/other/7".into(),
-        };
+        let other = Obj::at(":1.4", "/org/other/7");
         assert_eq!(Obj::parse(&other.id()).unwrap(), other);
-        let gtk4 = Obj {
-            bus: ":1.14".into(),
-            path: "/org/example/Probe/a11y/8c851f3c".into(),
-        };
+        let gtk4 = Obj::at(":1.14", "/org/example/Probe/a11y/8c851f3c");
         assert_eq!(Obj::parse(&gtk4.id()).unwrap(), gtk4);
         assert!(Obj::parse("nope").is_err());
     }
@@ -1998,17 +1896,6 @@ mod tests {
 
     #[test]
     fn a_nameless_generic_container_hands_its_place_to_its_children() {
-        let o = |p: &str| {
-            Rc::new(Obj {
-                bus: ":1.1".into(),
-                path: format!("{PATH_PREFIX}/{p}"),
-            })
-        };
-        let r = |role: u32, name: &str| Raw {
-            role,
-            name: name.into(),
-            ..Raw::default()
-        };
         let raw = HashMap::from([
             (o("f"), r(23, "W")),
             (o("p"), r(ROLE_PANEL, "")),
@@ -2021,16 +1908,7 @@ mod tests {
             (o("p"), vec![o("b")]),
             (o("g"), vec![o("c")]),
         ]);
-        let mut out = Vec::new();
-        flatten(
-            &o("f"),
-            &raw,
-            &kids,
-            None,
-            &mut Vec::new(),
-            &mut HashSet::new(),
-            &mut out,
-        );
+        let out = flat(&o("f"), &raw, &kids);
         let shown: Vec<(&str, Option<usize>, usize)> =
             out.iter().map(|n| (n.role(), n.parent, n.depth)).collect();
         assert_eq!(
@@ -2046,17 +1924,6 @@ mod tests {
 
     #[test]
     fn a_child_shared_by_two_parents_shows_under_both_and_a_cycle_ends() {
-        let o = |p: &str| {
-            Rc::new(Obj {
-                bus: ":1.1".into(),
-                path: format!("{PATH_PREFIX}/{p}"),
-            })
-        };
-        let r = |role: u32, name: &str| Raw {
-            role,
-            name: name.into(),
-            ..Raw::default()
-        };
         let raw = HashMap::from([
             (o("d"), r(16, "Save As")),
             (o("b"), r(62, "Create Folder")),
@@ -2066,16 +1933,7 @@ mod tests {
             (o("d"), vec![o("b"), o("p")]),
             (o("b"), vec![o("p"), o("d")]),
         ]);
-        let mut out = Vec::new();
-        flatten(
-            &o("d"),
-            &raw,
-            &kids,
-            None,
-            &mut Vec::new(),
-            &mut HashSet::new(),
-            &mut out,
-        );
+        let out = flat(&o("d"), &raw, &kids);
         let shown: Vec<(&str, Option<usize>)> =
             out.iter().map(|n| (n.name.as_str(), n.parent)).collect();
         assert_eq!(
@@ -2092,12 +1950,7 @@ mod tests {
     #[test]
     fn the_cache_is_trusted_unless_children_are_missing_or_unordered_and_small_managed_lists_are_walked()
      {
-        let o = |p: &str| {
-            Rc::new(Obj {
-                bus: ":1.1".into(),
-                path: p.into(),
-            })
-        };
+        let o = |p: &str| Rc::new(Obj::at(":1.1", p));
         let r = |count: i32, states: u64| Raw {
             count,
             states,
@@ -2299,5 +2152,27 @@ mod tests {
             ..Node::default()
         };
         assert_eq!(n.state_names(), vec!["checked", "showing", "disabled"]);
+    }
+
+    fn o(p: &str) -> Rc<Obj> {
+        Rc::new(Obj::at(":1.9", &format!("{PATH_PREFIX}/{p}")))
+    }
+
+    fn r(role: u32, name: &str) -> Raw {
+        Raw {
+            role,
+            name: name.to_owned(),
+            ..Raw::default()
+        }
+    }
+
+    fn flat(
+        root: &Rc<Obj>,
+        raw: &HashMap<Rc<Obj>, Raw>,
+        kids: &HashMap<Rc<Obj>, Vec<Rc<Obj>>>,
+    ) -> Vec<Node> {
+        let (mut path, mut bars, mut out) = (Vec::new(), HashSet::new(), Vec::new());
+        flatten(root, raw, kids, None, &mut path, &mut bars, &mut out);
+        out
     }
 }
