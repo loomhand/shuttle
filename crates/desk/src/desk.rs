@@ -30,7 +30,7 @@ use crate::driver::{
 use crate::keys::{Os, hid_plus, key_names, keystroke, x_keysym};
 use crate::lock;
 use crate::model::{APP_LAYERS, Access, Act, Capture, Extras, Frame, Modal, Node};
-use crate::press::{Press, cover_at, hit_centre, plan_press};
+use crate::press::{ACT_UNCONFIRMED, Press, cover_at, hit_centre, plan_press};
 use crate::still::{Frame as StillFrame, Watch};
 use crate::worker::{Cancel, Worker};
 
@@ -976,13 +976,19 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     async fn press(&self, id: String, turn: Option<Turn>) -> Result<String, String> {
         let (os, background) = (self.os, self.bg());
         let pressed = id.clone();
-        match self
+        let planned = self
             .access
             .run(TREE_LIMIT, turn.clone(), move |b| {
                 plan_press(b, &pressed, os, background)
             })
-            .await?
-        {
+            .await;
+        let press = match planned {
+            Err(e) if e == ACT_UNCONFIRMED => {
+                return Ok(json!({"ok": true, "how": "action", "unverified": e}).to_string());
+            }
+            planned => planned?,
+        };
+        match press {
             Press::Selected => Ok(json!({"ok": true, "how": "select"}).to_string()),
             Press::Acted(ok) => Ok(json!({"ok": ok, "how": "action"}).to_string()),
             Press::Click(x, y) => {
@@ -1022,11 +1028,14 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 ));
             }
         };
-        let ok = self
+        let took = self
             .access
             .run(CALL_LIMIT, turn, move |b| b.act(&a.id, act))
-            .await?;
-        Ok(json!({"ok": ok}).to_string())
+            .await;
+        match took {
+            Err(e) if e == ACT_UNCONFIRMED => Ok(ok_with(Some(e))),
+            took => Ok(json!({"ok": took?}).to_string()),
+        }
     }
 
     async fn at(&self, mut a: AtArgs) -> Result<String, String> {
@@ -10940,6 +10949,56 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_macos_action_that_may_have_taken_effect_is_followed_by_nothing() {
+        type Open = fn() -> Result<Fake, String>;
+        fn asking(role: &'static str) -> Result<Fake, String> {
+            let mut f = notepad();
+            f.add(
+                "asks",
+                Some("w"),
+                role,
+                &["showing"],
+                Some([260, 190, 80, 20]),
+            );
+            f.hits.insert((300, 200), "asks".into());
+            Ok(f)
+        }
+        let rows: [(Open, &str, Value, Result<Value, String>); 3] = [
+            (
+                || asking("button"),
+                "desk_press",
+                json!({"id": "asks"}),
+                Ok(json!({"ok": true, "how": "action", "unverified": ACT_UNCONFIRMED})),
+            ),
+            (
+                || asking("button"),
+                "desk_act",
+                json!({"id": "asks", "action": "action"}),
+                Ok(json!({"ok": true, "unverified": ACT_UNCONFIRMED})),
+            ),
+            (
+                || asking("menuitem"),
+                "desk_click",
+                json!({"x": 300.0, "y": 200.0}),
+                Err(ACT_UNCONFIRMED.to_owned()),
+            ),
+        ];
+        for (open, tool, args, want) in rows {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(open, Screen(Arc::clone(&calls)), Os::Mac);
+            let out = desk.run(tool, args).await;
+            assert_eq!(out.map(|r| serde_json::from_str(&r.text).unwrap()), want);
+            let acts = desk
+                .access
+                .run(CALL_LIMIT, (), |b| Ok(b.acts.clone()))
+                .await
+                .unwrap();
+            assert_eq!(acts, [("asks".to_owned(), Act::Action)], "{tool}");
+            assert!(!calls.lock().unwrap().iter().any(|(t, _)| t == "click"));
+        }
+    }
+
+    #[tokio::test]
     async fn an_app_allowlist_hides_and_refuses_the_windows_of_other_apps() {
         let desk =
             Desk::new(|| Ok(Apps), Screen(Arc::default()), Os::Mac).allow(&["NOTEPAD.EXE".into()]);
@@ -12090,6 +12149,9 @@ pub(crate) mod tests {
             }
             if id == "stuck" {
                 return Err(ACT_TIMED_OUT.into());
+            }
+            if id == "asks" {
+                return Err(ACT_UNCONFIRMED.into());
             }
             if self.nodes.get(id).is_some_and(|(n, _)| n.role == "menu") {
                 self.opened = true;

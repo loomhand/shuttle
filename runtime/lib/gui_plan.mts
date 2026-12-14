@@ -1192,7 +1192,7 @@ async function grounded(x: number, y: number, target: string, w: Win, v: View, r
   } finally { tick('check', t0) }
 }
 
-function unsettled(r: { unverified?: string }) { if (BG || (OS === 'darwin' && !AUTO)) unheard ??= r.unverified }
+function unsettled(r: { how?: string; unverified?: string }) { if (BG || (OS === 'darwin' && (!AUTO || r.how === 'action'))) unheard ??= r.unverified }
 
 async function act(n: Node) {
   return timed('act', async () => {

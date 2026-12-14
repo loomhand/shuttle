@@ -9,6 +9,7 @@ pub(crate) const MENU_POLL: Duration = Duration::from_millis(30);
 pub(crate) const MENU_POLLS: u32 = 10;
 pub(crate) const BACKGROUND_NO_POINT: &str = "background input: the element shows no point to click in its window, and on Windows its UI Automation action would bring the window to the front";
 pub(crate) const ACT_TIMED_OUT: &str = "the app did not answer the action within 2 s, as when the action opens a modal dialog; it may have taken effect: read the window before acting again";
+pub(crate) const ACT_UNCONFIRMED: &str = "the app answered the action with an error, but it may have taken effect, as when it opens an alert; it was not repeated: read the window before acting again";
 
 const PRESSABLE_ROLES: [&str; 4] = ["button", "checkbox", "switch", "link"];
 const SELECTED_ROLES: [&str; 5] = ["tab", "option", "radio", "listitem", "treeitem"];
@@ -137,7 +138,7 @@ fn open_menus<B: Access>(b: &mut B, chain: &[String]) -> bool {
 
 fn select<B: Access>(b: &mut B, id: &str) -> Result<bool, String> {
     match b.act(id, Act::Select) {
-        Err(e) if e != ACT_TIMED_OUT => Ok(false),
+        Err(e) if e != ACT_TIMED_OUT && e != ACT_UNCONFIRMED => Ok(false),
         r => r,
     }
 }
@@ -545,6 +546,22 @@ mod tests {
         let err = plan_press(&mut f, "slow", Os::Mac, true).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
         assert_eq!(f.acts, [("slow".to_owned(), Act::Action)]);
+    }
+
+    #[test]
+    fn an_action_that_may_have_taken_effect_is_followed_by_nothing() {
+        for (role, act) in [("button", Act::Action), ("radio", Act::Select)] {
+            for background in [false, true] {
+                let mut f = notepad();
+                f.shown("asks", Some("w"), role, [500, 100, 80, 20]);
+                f.hits.insert((540, 110), "asks".into());
+                assert_eq!(
+                    plan_press(&mut f, "asks", Os::Mac, background).unwrap_err(),
+                    ACT_UNCONFIRMED
+                );
+                assert_eq!(f.acts, [("asks".to_owned(), act)]);
+            }
+        }
     }
 
     #[test]

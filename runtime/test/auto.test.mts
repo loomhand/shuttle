@@ -130,7 +130,7 @@ test('after auto ran a step in the foreground, a dialog of the app in front fail
   assert.deepEqual(calls.filter((c) => c.tool === 'desk_type').map((c) => c.args), [{ text: 'name', delivery_mode: 'foreground' }])
 })
 
-test('an auto macOS menu step fronts the plan window and runs the entry in the foreground, where background refuses, and a click after it drops its note', { skip: process.platform !== 'darwin' }, async (t) => {
+test('an auto macOS menu step fronts the plan window and runs the entry in the foreground, where background refuses, and after it a click drops its note and an action keeps it', { skip: process.platform !== 'darwin' }, async (t) => {
   const nodes = [
     { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] },
     { ref: 1, id: 'mb', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing'] },
@@ -138,10 +138,10 @@ test('an auto macOS menu step fronts the plan window and runs the entry in the f
     { ref: 3, id: 'f', parent: 2, depth: 3, role: 'menuitem', name: 'Font', states: ['showing'], bounds: [10, 30, 80, 20] },
     { ref: 4, id: 'b', parent: 0, depth: 1, role: 'button', name: 'Bold', states: ['showing'], bounds: [10, 90, 80, 20] },
   ]
-  const plan = async (main: Plan, click?: string) => {
+  const plan = async (main: Plan, click?: string, how = 'click') => {
     const ws = [user(), notepad()]
     const { calls, reply } = desktop(ws, ({ tool, args }) => {
-      if (tool === 'desk_press' && args.id === 'b') return JSON.stringify({ ok: true, how: 'action', unverified: NOTE })
+      if (tool === 'desk_press' && args.id === 'b') return JSON.stringify({ ok: true, how, unverified: NOTE })
       if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[1], nodes, truncated: false })
       if (tool === 'desk_focus') { ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: true }; return JSON.stringify({ ok: true, title: ws[1].title, pid: 4 }) }
       return tool === 'desk_press' ? JSON.stringify({ ok: true, how: 'action' }) : undefined
@@ -159,6 +159,8 @@ test('an auto macOS menu step fronts the plan window and runs the entry in the f
   assert.equal(au.r.trace?.[1]?.input, 'foreground')
   const { r } = await plan(auto, 'Bold')
   assert.ok(r.ok && !r.unverified, JSON.stringify(r))
+  const acted = await plan(auto, 'Bold', 'action')
+  assert.deepEqual(acted.r.unverified, [{ step: 2, note: NOTE }], JSON.stringify(acted.r))
 })
 
 test('a field auto cannot read is never typed into again in the foreground', async (t) => {
