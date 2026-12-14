@@ -370,6 +370,9 @@ pub trait Access {
     fn web(&mut self, _pid: u32, _on: bool) -> Result<bool, String> {
         Err(WEB_SWITCH.to_owned())
     }
+    fn refuse_prompt(&mut self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Runs `act` on the element `id`.
     fn act(&mut self, id: &str, act: Act) -> Result<bool, String>;
     /// Asks the window to close as its close button does.

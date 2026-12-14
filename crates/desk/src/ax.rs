@@ -47,6 +47,15 @@ const EXCLUDE_DESKTOP: u32 = 1 << 4;
 const FLOATING_LEVEL: i64 = 3;
 const OVERLAY_LEVEL: i64 = 102;
 const MIN_PANEL_EDGE: f64 = 40.0;
+const PROMPT_OWNERS: [&str; 6] = [
+    "UserNotificationCenter",
+    "SecurityAgent",
+    "universalAccessAuthWarn",
+    "coreautha",
+    "CoreServicesUIAgent",
+    "CoreLocationAgent",
+];
+const OWNER_UNREAD: &str = "the process that owns the element could not be read, so shuttle did not act on it: take a new snapshot";
 const PATH_MAX: usize = 4096;
 const PATH_MAX_DEPTH: usize = 16;
 const NAME_CHARS: usize = 200;
@@ -667,8 +676,12 @@ impl Access for Ax {
             .map(|h| self.id_of(&h)))
     }
 
+    fn refuse_prompt(&mut self, id: &str) -> Result<(), String> {
+        no_prompt(self.element(id)?, owner_exe).map(drop)
+    }
+
     fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
-        let el = self.element(id)?;
+        let el = no_prompt(self.element(id)?, owner_exe)?;
         Ok(match act {
             Act::Action => pressed(&el) || perform(&el, "AXConfirm") || perform(&el, "AXPick"),
             Act::Select if string(attr(&el, "AXRole")) == "AXRadioButton" => {
@@ -680,7 +693,7 @@ impl Access for Ax {
     }
 
     fn close(&mut self, frame: &Frame) -> Result<(), String> {
-        let w = self.element(&frame.id)?;
+        let w = no_prompt(self.element(&frame.id)?, owner_exe)?;
         let button = attr(&w, "AXCloseButton").ok_or("the window has no close button")?;
         match perform_code(&button, "AXPress") {
             AX_SUCCESS => Ok(()),
@@ -846,6 +859,7 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    fn proc_name(pid: i32, buffer: *mut c_void, size: u32) -> i32;
     fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
 }
 
@@ -1283,6 +1297,16 @@ fn attr(el: &CFType, name: &'static str) -> Option<CFType> {
     Some(unsafe { CFType::wrap_under_create_rule(out) })
 }
 
+fn no_prompt(el: CFType, exe: impl Fn(i32) -> Option<PathBuf>) -> Result<CFType, String> {
+    let exe = pid(&el).and_then(exe).ok_or(OWNER_UNREAD)?;
+    match PROMPT_OWNERS.iter().find(|o| exe.ends_with(o)) {
+        Some(owner) => Err(format!(
+            "that element is in a system security or consent prompt ({owner}), so shuttle did not act on it. Answering it grants or refuses access on the user's behalf: leave it to the user."
+        )),
+        None => Ok(el),
+    }
+}
+
 fn perform(el: &CFType, action: &'static str) -> bool {
     perform_code(el, action) == AX_SUCCESS
 }
@@ -1408,9 +1432,21 @@ fn hash_of(el: &CFType) -> usize {
 }
 
 fn exe_path(pid: i32) -> Option<PathBuf> {
+    read_path(pid, proc_pidpath)
+}
+
+/// The executable of `pid`, or its bare process name once the file is gone, as after an app replaced itself.
+fn owner_exe(pid: i32) -> Option<PathBuf> {
+    exe_path(pid).or_else(|| read_path(pid, proc_name))
+}
+
+fn read_path(
+    pid: i32,
+    read: unsafe extern "C" fn(i32, *mut c_void, u32) -> i32,
+) -> Option<PathBuf> {
     let mut buf = [0u8; PATH_MAX];
-    // SAFETY: proc_pidpath writes at most `buf.len()` bytes into `buf` and returns the count written.
-    let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), PATH_MAX as u32) };
+    // SAFETY: `read`, a libproc call, writes at most `buf.len()` bytes into `buf` and returns the count written.
+    let n = unsafe { read(pid, buf.as_mut_ptr().cast(), PATH_MAX as u32) };
     let n = usize::try_from(n).ok().filter(|&n| n > 0)?;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n])))
 }
@@ -1750,7 +1786,9 @@ fn text(v: &CFType, chars: usize, tail: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::Os;
     use crate::model::MAX_IDS;
+    use crate::press::{hit_centre, plan_press};
 
     #[test]
     fn a_window_takes_the_bundle_of_its_app_only_from_that_bundle_s_main_executable() {
@@ -2097,6 +2135,73 @@ mod tests {
     fn the_front_app_is_read_off_the_main_thread_without_asking_an_app() {
         let front = std::thread::spawn(front_app).join().unwrap();
         assert!(front.is_none_or(|p| p > 0));
+    }
+
+    #[test]
+    fn an_action_is_refused_by_the_process_of_the_element_not_of_its_window() {
+        let (window, element, gone) = (application(901), application(902), application(903));
+        let (finder, panel) = (application(904), application(905));
+        let exe = |p| {
+            let path = match p {
+                901 => "/System/Applications/System Settings.app/Contents/MacOS/System Settings",
+                902 => {
+                    "/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"
+                }
+                904 => "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+                905 => {
+                    "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService"
+                }
+                _ => return None,
+            };
+            Some(path.into())
+        };
+        for allowed in [window, finder, panel] {
+            assert!(no_prompt(allowed, exe).is_ok());
+        }
+        let refused = no_prompt(element, exe).unwrap_err();
+        assert!(
+            refused.contains("consent prompt (SecurityAgent), so shuttle did not act on it"),
+            "{refused}"
+        );
+        assert_eq!(no_prompt(gone, exe).unwrap_err(), OWNER_UNREAD);
+    }
+
+    #[test]
+    fn a_process_whose_file_is_gone_is_judged_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, refused) in [("Cursor", false), ("universalAccessAuthWarn", true)] {
+            let file = dir.path().join(name);
+            std::fs::copy("/bin/sleep", &file).unwrap();
+            let mut child = std::process::Command::new(&file).arg("30").spawn().unwrap();
+            let pid = child.id().cast_signed();
+            std::fs::remove_file(&file).unwrap();
+            let (path, owner) = (exe_path(pid), owner_exe(pid));
+            let judged = no_prompt(application(pid), owner_exe);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert_eq!((path, owner), (None, Some(name.into())));
+            assert_eq!(judged.is_err(), refused, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_action_on_an_element_whose_process_cannot_be_read_is_refused() {
+        let mut ax = bare();
+        let id = ax.id_of(&application(1_000_000));
+        for act in [Act::Action, Act::Select, Act::Focus] {
+            assert_eq!(ax.act(&id, act).unwrap_err(), OWNER_UNREAD, "{act:?}");
+        }
+        let window = Frame {
+            id: id.clone(),
+            ..Frame::default()
+        };
+        assert_eq!(ax.close(&window).unwrap_err(), OWNER_UNREAD);
+        for background in [false, true] {
+            let press = plan_press(&mut ax, &id, Os::Mac, background);
+            assert_eq!(press.unwrap_err(), OWNER_UNREAD);
+            let click = hit_centre(&mut ax, &id, Os::Mac, background);
+            assert_eq!(click.unwrap_err(), OWNER_UNREAD);
+        }
     }
 
     #[test]

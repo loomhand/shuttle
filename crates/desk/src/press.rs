@@ -30,6 +30,7 @@ pub(crate) fn plan_press<B: Access>(
     os: Os,
     background: bool,
 ) -> Result<Press, String> {
+    b.refuse_prompt(id)?;
     let linux = os == Os::Linux;
     let uia_behind = background && os == Os::Windows;
     let mut node = b.node(id, Extras::BOUNDS, 0)?;
@@ -81,6 +82,7 @@ pub(crate) fn hit_centre<B: Access>(
     os: Os,
     background: bool,
 ) -> Result<Option<(i32, i32)>, String> {
+    b.refuse_prompt(id)?;
     let node = b.node(id, Extras::BOUNDS, 0)?;
     let chain = b.ancestors(id)?;
     match reachable(b, id, &node, &chain, os, background) {
@@ -529,6 +531,27 @@ mod tests {
                 ("stuck".to_owned(), Act::Select)
             ]
         );
+    }
+
+    #[test]
+    fn an_element_of_a_system_prompt_is_not_selected_clicked_or_run() {
+        let mut f = notepad();
+        f.shown("row", Some("w"), "option", [10, 200, 60, 30]);
+        f.hits.insert((40, 215), "row".into());
+        f.hits.insert((30, 40), "tab".into());
+        for id in ["ok", "row", "tab", "file", "save"] {
+            f.prompt = Some(id);
+            for behind in [false, true] {
+                f.behind = behind;
+                for background in [false, true] {
+                    let press = plan_press(&mut f, id, Os::Mac, background);
+                    assert_eq!(press, Err("prompt".into()), "{id}");
+                    let click = hit_centre(&mut f, id, Os::Mac, background);
+                    assert_eq!(click, Err("prompt".into()), "{id}");
+                }
+            }
+        }
+        assert!(f.acts.is_empty(), "{:?}", f.acts);
     }
 
     #[test]

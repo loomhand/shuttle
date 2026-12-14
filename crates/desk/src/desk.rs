@@ -11526,6 +11526,7 @@ pub(crate) mod tests {
         pub(crate) behind: bool,
         pub(crate) pid: Option<u32>,
         pub(crate) listings: usize,
+        pub(crate) prompt: Option<&'static str>,
     }
 
     impl Fake {
@@ -11643,8 +11644,16 @@ pub(crate) mod tests {
                 .cloned())
         }
 
+        fn refuse_prompt(&mut self, id: &str) -> Result<(), String> {
+            if self.prompt == Some(id) {
+                return Err("prompt".into());
+            }
+            Ok(())
+        }
+
         fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
             self.acts.push((id.into(), act));
+            self.refuse_prompt(id)?;
             if id == "dead" {
                 return Ok(false);
             }
