@@ -978,11 +978,7 @@ mod tests {
 
     #[test]
     fn a_plan_that_stopped_counts_the_steps_and_model_tokens_it_left() {
-        let mut entry = Entry::new(&Call {
-            agent_id: "mcp-claude-code-1".into(),
-            tool: "gui_plan".into(),
-            args: json!({"steps": []}),
-        });
+        let mut entry = plan(json!({"steps": []}));
         let left = json!({"done": 1, "usage": {"m": {"calls": 2, "input_tokens": 40, "output_tokens": 2}}});
         let noted = json!({"done": 1, "trace": [{"note": "x; what it left: y"}], "usage": {"m": {"input_tokens": 40, "output_tokens": 2}}});
         for text in [
@@ -1001,11 +997,7 @@ mod tests {
 
     #[test]
     fn a_plan_resumed_at_a_step_counts_only_the_steps_it_ran() {
-        let mut entry = Entry::new(&Call {
-            agent_id: "mcp-claude-code-1".into(),
-            tool: "gui_plan".into(),
-            args: json!({"steps": [], "start": 3}),
-        });
+        let mut entry = plan(json!({"steps": [], "start": 3}));
         for (done, steps) in [(5, 2), (0, 0)] {
             entry.finish(
                 &Output::text(json!({"ok": true, "done": done}).to_string()),
@@ -1017,11 +1009,7 @@ mod tests {
 
     #[test]
     fn a_plan_that_hands_a_step_back_counts_an_escalation_and_no_error() {
-        let mut entry = Entry::new(&Call {
-            agent_id: "mcp-claude-code-1".into(),
-            tool: "gui_plan".into(),
-            args: json!({"steps": []}),
-        });
+        let mut entry = plan(json!({"steps": []}));
         for (reply, escalated) in [
             (
                 json!({"ok": false, "done": 1, "escalate": {"step": 1, "reason": "x"}}),
@@ -1149,11 +1137,7 @@ mod tests {
             old.push(filler.clone());
         }
         write(&path, &old);
-        let mut plan = Entry::new(&Call {
-            agent_id: "mcp-claude-code-1".into(),
-            tool: "gui_plan".into(),
-            args: json!({"steps": []}),
-        });
+        let mut plan = plan(json!({"steps": []}));
         plan.at = now;
         plan.finish(
             &Output::text(
@@ -1301,6 +1285,14 @@ mod tests {
             assert_eq!(date(secs / DAY_SECS), day);
         }
         assert_eq!(epoch("2026-12-08T10:09:17.540Z"), Some(1_796_724_557));
+    }
+
+    fn plan(args: Value) -> Entry {
+        Entry::new(&Call {
+            agent_id: "mcp-claude-code-1".into(),
+            tool: "gui_plan".into(),
+            args,
+        })
     }
 
     fn window(days: i64, offset_min: i64) -> Window {
