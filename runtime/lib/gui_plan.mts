@@ -865,7 +865,8 @@ async function resolve(nodes: Node[], target: string, role?: string, within?: nu
   const pinned = byFp(nodes, fp, within)
   if (pinned) { tick('ax', t0); return pinned }
   const placed = nodes.some((n) => !!n.bounds)
-  const pool = candidates(nodes, role, within)
+  const once = new Set<string>()
+  const pool = candidates(nodes, role, within).filter(({ n }) => !once.has(n.id) && once.add(n.id))
   const want = norm(target)
   const covers = (n: Node) => {
     const nm = norm(n.name); if (!nm) return false

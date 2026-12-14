@@ -218,6 +218,23 @@ test('a jev pick looks at the screenshot first, so of two links of the same name
   assert.deepEqual(asked, [{ image: true }])
 })
 
+test('a button the tree lists twice under one id, as Evince lists its menu entries, is found by its name alone, and two buttons of that name still take a jev pick', async () => {
+  const tree = (second: string) => [
+    ...PORTAL,
+    { id: '1.1/2', parent: 0, role: 'button', name: 'File options' },
+    { id: '1.1/3', parent: 1, role: 'button', name: 'Rotate ⤵' },
+    { id: second, parent: 0, role: 'button', name: 'Rotate ⤵' },
+  ]
+  build = BUILD
+  looked = { r2: 0.97, none: 0.03 }
+  for (const [second, calls] of [['1.1/3', []], ['1.1/4', [{ image: true }]]] as const) {
+    const out = await plan('Rotate ⤵', tree(second), {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.deepEqual(pressed, ['1.1/3'])
+    assert.deepEqual(asked, calls)
+  }
+})
+
 test('a jev pick on the screenshot that fails falls back to the pick on the text', async () => {
   const tree = [
     { id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' },
