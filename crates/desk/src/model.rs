@@ -13,6 +13,7 @@ pub const MAX_DEPTH: usize = 64;
 pub const MAX_IDS: usize = 50_000;
 pub const VALUE_CHARS: usize = 200;
 pub const LAUNCH_GRACE: Duration = Duration::from_secs(10);
+pub const APP_LAYERS: [i64; 3] = [0, 3, 8];
 
 const ACTIVE_ROLES: [&str; 20] = [
     "button",
@@ -286,6 +287,20 @@ pub trait Access {
     fn evict(&mut self) {}
     fn floating() -> Vec<Value> {
         Vec::new()
+    }
+    /// Brings the app of `pid` to the front with the focus in its raised window `window`, which a palette does not take `for_click`; whether the app says within `within` that it is there.
+    fn bring(
+        &mut self,
+        _pid: u32,
+        _window: u32,
+        _for_click: bool,
+        _within: Duration,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Whether a raised window of `pid` counts as an app window.
+    fn lists_raised(_pid: u32) -> bool {
+        true
     }
     fn off_space(&mut self) -> Vec<Frame> {
         Vec::new()

@@ -29,7 +29,7 @@ use crate::driver::{
 };
 use crate::keys::{Os, hid_plus, key_names, keystroke, x_keysym};
 use crate::lock;
-use crate::model::{Access, Act, Capture, Extras, Frame, Modal, Node};
+use crate::model::{APP_LAYERS, Access, Act, Capture, Extras, Frame, Modal, Node};
 use crate::press::{Press, hit_centre, plan_press};
 use crate::still::{Frame as StillFrame, Watch};
 use crate::worker::{Cancel, Worker};
@@ -114,6 +114,10 @@ const NAME_REFUSED: [&str; 2] = [
 const NO_WINDOW_AT: &str = "no app window at the point; name one with window or pid";
 const NO_WINDOWSERVER_CONNECTION: &str = "SLPSPostEventRecordTo returned 1002";
 const WINDOW_NEVER_READ: &str = "window_never_read";
+const NOT_ORDINARY: &str = "not an ordinary layer-0 window";
+const RAISED_BEHIND: &str = "the window is one its app keeps on top of others, and its app did not come to the front, so nothing was sent";
+const BEHIND_SENT: &str = "the window's app did not come to the front before the input, which may only have brought it there: confirm its effect by a read-back";
+const RAISED_UNFOCUSED: &str = "the window is one its app keeps on top of others, and its app came to the front with the focus outside it, so nothing was sent: click a field in the window, then send the input with neither window nor pid";
 
 const COVERED: &str = "covers the point, so the click went in the background to the window under it and did not move the pointer: confirm its effect by a read-back";
 const LAUNCH_FLAGS: &str = "the app allowlist admits no launch argument that starts with - (or / on Windows), since a flag can make an allowed app start another program";
@@ -495,9 +499,10 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let Some(window) = window else {
             return Ok(!matches!(tool, "desk_press" | "desk_act"));
         };
-        self.focus(WindowArgs { window, pid, id }, None)
-            .await
-            .map(|_| true)
+        match self.focus(WindowArgs { window, pid, id }, None).await {
+            Err(e) if e != RAISED_UNFOCUSED => Err(e),
+            _ => Ok(true),
+        }
     }
 
     async fn dispatch(
@@ -1626,7 +1631,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 }
             };
         if let Some(w) = named.as_ref().filter(|_| !self.bg() && self.os != Os::Mac) {
-            self.front(w, (x, y), listed).await?;
+            self.front(w, (x, y), listed, a.window.is_some()).await?;
         }
         let mut req = json!({"x": x, "y": y});
         if let Some(button) = a.button {
@@ -1877,8 +1882,13 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let (x, y) = match (a.x, a.y) {
             (Some(x), Some(y)) => match self.pointed(a.window.as_deref(), a.pid, (x, y)).await? {
                 Some((w, point, listed)) => {
-                    if self.front(&w, point, listed).await? && self.os == Os::Windows {
+                    if self.front(&w, point, listed, a.window.is_some()).await?
+                        && self.os == Os::Windows
+                    {
                         tokio::time::sleep(WHEEL_SETTLE).await;
+                    }
+                    if layer(&w) != 0 {
+                        req["delivery_mode"] = "foreground".into();
                     }
                     point
                 }
@@ -1909,7 +1919,8 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                         && (s["previous_fg_hwnd"].is_null()
                             || s["previous_fg_hwnd"] != s["now_fg_hwnd"]);
                     let [bx, by, bw, bh] = bounds(&w);
-                    self.front(&w, (bx + bw / 2.0, by + bh / 2.0), None).await?;
+                    self.front(&w, (bx + bw / 2.0, by + bh / 2.0), None, true)
+                        .await?;
                     if behind {
                         tokio::time::sleep(WHEEL_SETTLE).await;
                     }
@@ -1941,6 +1952,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 let point = (x / scale, y / scale);
                 let under = self
                     .top_in(listed, point)
+                    .await?
                     .and_then(|w| Under::of(&w, point));
                 if under.is_none_or(|u| {
                     (Some(u.pid), Some(u.id))
@@ -2014,18 +2026,31 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             let out = self.call("drag", background(req, target)).await?;
             return Ok(ok_with(self.unverified(&out, Some(target), false)));
         }
+        let (mut raised, mut behind) = (false, None);
         if let Some((w, point, listed)) = self.pointed(a.window.as_deref(), a.pid, from).await? {
+            raised = layer(&w) != 0;
             if a.window.is_some() {
                 to = self.desk_point(&w, to).await?;
             }
             from = point;
-            self.front(&w, from, listed).await?;
+            self.front(&w, from, listed, a.window.is_some()).await?;
+            if raised {
+                let (pid, id, _) = window_key(&w)?;
+                let came = self.lead((pid, id)).await?;
+                if came.is_some() {
+                    self.front(&w, from, None, a.window.is_some()).await?;
+                }
+                behind = stayed_behind(came);
+            }
         }
         self.admit_point(from.0, from.1).await?;
         self.admit_point(to.0, to.1).await?;
-        let req = json!({"from_x": from.0, "from_y": from.1, "to_x": to.0, "to_y": to.1});
+        let mut req = json!({"from_x": from.0, "from_y": from.1, "to_x": to.0, "to_y": to.1});
+        if raised {
+            req["delivery_mode"] = "foreground".into();
+        }
         self.call("drag", desktop(req)).await?;
-        Ok(OK.to_owned())
+        Ok(ok_with(behind))
     }
 
     /// Waits until no block of the screen changes in a way that counts (see [`Watch`]) for `hold_ms`, at most `timeout_ms`.
@@ -2068,8 +2093,20 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         )
     }
 
-    async fn click_window(&self, req: Value, w: &Under) -> Result<Option<String>, String> {
+    async fn click_window(&self, mut req: Value, w: &Under) -> Result<Option<String>, String> {
         let _session = self.session.lock().await;
+        if w.raised && !self.bg() {
+            let (mut cover, mut came) = (self.cover(&req, w.pid).await?, None);
+            if cover.is_none() {
+                came = self.lead((w.pid, w.id)).await?;
+            }
+            if came.is_some() {
+                cover = self.cover(&req, w.pid).await?;
+            }
+            req["delivery_mode"] = "foreground".into();
+            self.uncovered_click(cover.as_deref(), req).await?;
+            return Ok(stayed_behind(came));
+        }
         let mut cover = None;
         if !self.bg() {
             self.raise(Some((w.pid, w.id))).await?;
@@ -2222,31 +2259,20 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         w: &Value,
         at: (f64, f64),
         listed: Option<Vec<Value>>,
+        titled: bool,
     ) -> Result<bool, String> {
-        let raised = self.raise_past(w, at, listed).await?;
+        let raised = self.raise_past(w, at, listed, titled).await?;
         if self.os != Os::Mac {
             return Ok(raised);
         }
         let (owner, _, _) = window_key(w)?;
-        let Some(c) = self
-            .cover(&json!({"x": at.0, "y": at.1}), owner)
-            .await?
-            .filter(|c| c != COVER_UNKNOWN)
-        else {
-            return Ok(raised);
-        };
-        let (x, y) = (at.0 as i32, at.1 as i32);
-        let listed = self
-            .access
-            .run(CALL_LIMIT, (), move |b| b.listed_owner_at(x, y))
-            .await;
-        if listed.ok().flatten().is_some_and(|p| i64::from(p) != owner) {
-            return Err(format!(
+        match self.cover(&json!({"x": at.0, "y": at.1}), owner).await? {
+            Some(c) if c != COVER_UNKNOWN => Err(format!(
                 "{}covers the point; nothing was sent",
                 c.trim_end_matches(COVERED)
-            ));
+            )),
+            _ => Ok(raised),
         }
-        Ok(raised)
     }
 
     /// Raises a normal (layer 0) window `w`, the target of pointer input named by `window` or `pid`, when the point lies in it and another window than one of [`Self::own_popup`] is on top there.
@@ -2255,6 +2281,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         w: &Value,
         (x, y): (f64, f64),
         listed: Option<Vec<Value>>,
+        titled: bool,
     ) -> Result<bool, String> {
         if layer(w) != 0 {
             return Ok(false);
@@ -2273,9 +2300,10 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             None => self.on_screen().await?,
         };
         let mine = (Some(to.0), Some(to.1));
-        let cover = self.top_in(shown, point);
+        let cover = self.top_in(shown, point).await?;
         match &cover {
             Some(c) if key(c) == mine || self.own_popup(c, to.0).await? => return Ok(false),
+            Some(c) if !titled && layer(c) != 0 && c["pid"] == to.0 => return Ok(false),
             None if self.os == Os::Mac => return Ok(false),
             _ => {}
         }
@@ -2326,6 +2354,33 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok(!lists_top_level(&self.listed().await?, w))
     }
 
+    /// Brings raised window `w` to the front for a click or drag, which may only activate an app in the back; whether its app came, none when the window already was in front.
+    async fn lead(&self, w: (i64, i64)) -> Result<Option<bool>, String> {
+        if self.front_frame(w).await.is_some() {
+            return Ok(None);
+        }
+        match self.call("bring_to_front", target_of(w)).await {
+            Err(e) if raised_app::<B>(&e, w) => self.bring_raised(w, true).await.map(Some),
+            done => done.map(|_| Some(true)),
+        }
+    }
+
+    /// Raises window `w` itself: the driver brings only normal (layer 0) windows to the front.
+    async fn bring_raised(
+        &self,
+        (pid, window_id): (i64, i64),
+        for_click: bool,
+    ) -> Result<bool, String> {
+        let (Ok(pid), Ok(id)) = (u32::try_from(pid), u32::try_from(window_id)) else {
+            return Ok(false);
+        };
+        self.access
+            .run(CALL_LIMIT, (), move |b| {
+                b.bring(pid, id, for_click, RAISE_WAIT)
+            })
+            .await
+    }
+
     async fn raise(&self, window: Option<(i64, i64)>) -> Result<Value, String> {
         let Some(w) = window else {
             self.check_grab(None).await?;
@@ -2350,16 +2405,23 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok(self.front_frame(w).await)
     }
 
-    async fn bring(&self, (pid, window_id): (i64, i64)) -> Result<Value, String> {
-        self.check_grab(Some((pid, window_id))).await?;
-        let e = match self
-            .call(
-                "bring_to_front",
-                json!({"pid": pid, "window_id": window_id}),
-            )
-            .await
-        {
+    async fn bring(&self, w: (i64, i64)) -> Result<Value, String> {
+        self.check_grab(Some(w)).await?;
+        let e = match self.call("bring_to_front", target_of(w)).await {
             Ok(v) => return Ok(v),
+            Err(e) if raised_app::<B>(&e, w) => {
+                if !self.bring_raised(w, false).await? {
+                    return Err(RAISED_BEHIND.to_owned());
+                }
+                let end = Instant::now() + RAISE_WAIT;
+                while self.front_frame(w).await.is_none() {
+                    if Instant::now() >= end {
+                        return Err(RAISED_UNFOCUSED.to_owned());
+                    }
+                    tokio::time::sleep(WAIT_POLL).await;
+                }
+                return Ok(Value::Null);
+            }
             Err(e) => e,
         };
         let front = match e
@@ -2501,22 +2563,45 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
 
     /// The topmost app window the driver lists at `point`, in points.
     async fn top_at(&self, point: (f64, f64)) -> Result<Option<Value>, String> {
-        Ok(self.top_in(self.on_screen().await?, point))
+        self.top_in(self.on_screen().await?, point).await
     }
 
-    fn top_in(&self, listed: Vec<Value>, point: (f64, f64)) -> Option<Value> {
-        let top = listed
-            .into_iter()
-            .filter(|w| layer(w) == 0)
-            .filter(|w| {
-                let [bx, by, bw, bh] = bounds(w);
-                point.0 >= bx && point.0 < bx + bw && point.1 >= by && point.1 < by + bh
-            })
-            .max_by_key(|w| w["z_index"].as_i64().unwrap_or(i64::MIN));
+    async fn top_in(
+        &self,
+        mut listed: Vec<Value>,
+        point: (f64, f64),
+    ) -> Result<Option<Value>, String> {
+        listed.retain(|w| {
+            let [bx, by, bw, bh] = bounds(w);
+            APP_LAYERS.contains(&layer(w))
+                && (bx..bx + bw).contains(&point.0)
+                && (by..by + bh).contains(&point.1)
+                && (layer(w) == 0
+                    || w["pid"]
+                        .as_u64()
+                        .and_then(|p| u32::try_from(p).ok())
+                        .is_some_and(|p| p != std::process::id() && B::lists_raised(p)))
+        });
+        listed.sort_by_key(stacking);
+        if let Some(top) = listed.last().filter(|w| layer(w) != 0)
+            && let Some(next) = listed.iter().rfind(|w| layer(w) == 0)
+            && top["pid"] != next["pid"]
+        {
+            let scale = self.scale().await?;
+            let (x, y) = ((point.0 * scale) as i32, (point.1 * scale) as i32);
+            let hit = self
+                .access
+                .run(CALL_LIMIT, (), move |b| b.owner_at(x, y))
+                .await;
+            if hit.ok().flatten().is_some_and(|p| next["pid"] == p) {
+                listed.retain(|w| layer(w) == 0);
+            }
+        }
+        let top = listed.pop();
         if let Some(w) = &top {
             self.classify(w);
         }
-        top
+        Ok(top)
     }
 
     async fn on_screen(&self) -> Result<Vec<Value>, String> {
@@ -2533,11 +2618,12 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     }
 
     async fn driver_windows(&self, req: Value) -> Result<Vec<Value>, String> {
-        let mut listed = self.call("list_windows", req).await?;
-        Ok(match listed["structuredContent"]["windows"].take() {
-            Value::Array(windows) => windows,
-            _ => Vec::new(),
-        })
+        let (listed, floating) = tokio::join!(self.call("list_windows", req), self.floating());
+        let mut windows = floating?;
+        if let Value::Array(listed) = listed?["structuredContent"]["windows"].take() {
+            windows.extend(listed);
+        }
+        Ok(windows)
     }
 
     async fn pixels(&self, w: &Under) -> Result<Option<(f64, f64)>, String> {
@@ -3028,11 +3114,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     }
 
     async fn mask_rects(&self) -> Result<Vec<([f64; 4], bool, Option<u32>)>, String> {
-        let (listed, floating) = tokio::join!(self.on_screen(), self.floating());
-        let mut windows = listed?;
-        windows.extend(floating?);
+        let mut windows = self.on_screen().await?;
         let frames = self.access.run(CALL_LIMIT, (), B::frames).await?;
-        windows.sort_by_key(|w| (layer(w), w["z_index"].as_i64().unwrap_or(i64::MIN)));
+        windows.sort_by_key(stacking);
         Ok(windows
             .into_iter()
             .map(|w| {
@@ -3059,6 +3143,7 @@ struct Under {
     id: i64,
     bounds: [f64; 4],
     point: (f64, f64),
+    raised: bool,
 }
 
 impl Under {
@@ -3068,6 +3153,7 @@ impl Under {
             id: w["window_id"].as_i64()?,
             bounds: bounds(w),
             point,
+            raised: layer(w) != 0,
         })
     }
 }
@@ -3567,6 +3653,18 @@ fn lists_top_level(frames: &[Frame], w: &Value) -> bool {
     })
 }
 
+fn raised_app<B: Access>(e: &str, (pid, _): (i64, i64)) -> bool {
+    e.contains(NOT_ORDINARY) && u32::try_from(pid).is_ok_and(B::lists_raised)
+}
+
+fn stayed_behind(came: Option<bool>) -> Option<String> {
+    (came == Some(false)).then(|| BEHIND_SENT.to_owned())
+}
+
+fn target_of((pid, window_id): (i64, i64)) -> Value {
+    json!({"pid": pid, "window_id": window_id})
+}
+
 fn window_key(w: &Value) -> Result<(i64, i64, [f64; 4]), String> {
     w["pid"]
         .as_i64()
@@ -3613,6 +3711,10 @@ fn image_scale(v: &Value, id: i64) -> Result<(f64, f64), String> {
 /// A driver window's layer, 0 when the driver gives none, as on Linux.
 fn layer(w: &Value) -> i64 {
     w["layer"].as_i64().unwrap_or(0)
+}
+
+fn stacking(w: &Value) -> (i64, i64) {
+    (layer(w), w["z_index"].as_i64().unwrap_or(i64::MIN))
 }
 
 fn on_screen_of(os: Os, mut all: Vec<Value>) -> Vec<Value> {
@@ -3789,6 +3891,7 @@ fn outline(nodes: &[Node], max_chars: usize) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::collections::VecDeque;
+    use std::sync::LazyLock;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
@@ -7890,7 +7993,8 @@ pub(crate) mod tests {
             ]))
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(alert, ModalPanel(Behind(Arc::clone(&calls))), Os::Mac);
+        let panel = ModalPanel(Behind(Arc::clone(&calls)), 4, PANEL);
+        let desk = Desk::new(alert, panel, Os::Mac);
         for (tool, args) in [
             (
                 "desk_scroll",
@@ -7919,7 +8023,8 @@ pub(crate) mod tests {
             Ok(f)
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(owned, ModalPanel(Behind(Arc::clone(&calls))), Os::Mac);
+        let panel = ModalPanel(Behind(Arc::clone(&calls)), 4, PANEL);
+        let desk = Desk::new(owned, panel, Os::Mac);
         for (tool, args) in [
             (
                 "desk_scroll",
@@ -7936,6 +8041,303 @@ pub(crate) mod tests {
         for tool in ["scroll", "drag", "bring_to_front"] {
             assert!(sent(&calls, tool).is_empty(), "{tool}: {:?}", order(&calls));
         }
+    }
+
+    #[tokio::test]
+    async fn a_foreground_click_over_a_floating_window_reaches_it_or_the_window_the_hit_test_names()
+    {
+        let clicked = |open: OpenPinned, at: Value| async move {
+            let (desk, calls) = refronts(open);
+            let out = desk.run("desk_click", at).await;
+            assert_eq!(whole_lists(&calls).len(), 1, "{:?}", order(&calls));
+            let front = sent(&calls, "bring_to_front");
+            (out, sent(&calls, "click"), front)
+        };
+        let alert = json!({"x": 400.0, "y": 250.0});
+        let (out, clicks, front) = clicked(|| Ok(Pinned::hit(20)), alert.clone()).await;
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(front, [json!({"pid": 20, "window_id": 30})]);
+        assert_eq!(
+            clicks,
+            [json!({"x": 400.0, "y": 250.0, "scope": "desktop", "delivery_mode": "foreground"})]
+        );
+        let (out, clicks, front) = clicked(|| Ok(Pinned::hit(4)), alert.clone()).await;
+        assert!(out.is_ok() && front.is_empty(), "{out:?} {front:?}");
+        assert_eq!((&clicks[0]["pid"], clicks.len()), (&json!(4), 1));
+        let (out, clicks, front) = clicked(|| Ok(Pinned::hit(8)), alert.clone()).await;
+        assert_eq!(out.unwrap_err(), COVERED_NO_CLICK);
+        assert!(
+            clicks.is_empty() && front.is_empty(),
+            "{clicks:?} {front:?}"
+        );
+        let (out, clicks, front) = clicked(|| Ok(Pinned::front()), alert).await;
+        assert!(out.is_ok() && front.is_empty(), "{out:?} {front:?}");
+        assert_eq!(clicks.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_point_under_a_raised_window_of_a_system_process_belongs_to_the_window_below() {
+        let (desk, calls) = refronts(|| Ok(Pinned::hit(SYSTEM_PID)));
+        let out = ran(&desk, "desk_click", json!({"x": 150.0, "y": 600.0})).await;
+        assert!(
+            out["unverified"].as_str().unwrap().contains(COVERED),
+            "{out}"
+        );
+        let clicks = sent(&calls, "click");
+        assert_eq!(
+            (&clicks[0]["pid"], &clicks[0]["delivery_mode"], clicks.len()),
+            (&json!(4), &json!("background"), 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn pointer_input_at_a_raised_window_waits_for_its_raise_and_says_when_its_app_stayed_behind()
+     {
+        static CALLS: LazyLock<Calls> = LazyLock::new(Calls::default);
+        let opens: [(OpenPinned, Option<&str>); 2] = [
+            (|| Ok(Pinned::hit(20).logged(&CALLS)), None),
+            (
+                || Ok(Pinned::staying_behind().logged(&CALLS)),
+                Some(BEHIND_SENT),
+            ),
+        ];
+        for (tool, args) in pointer_at_alert() {
+            let input = tool.trim_start_matches("desk_");
+            for (open, note) in opens {
+                let desk = Desk::new(open, Refronts(Behind(Arc::clone(&CALLS))), Os::Mac);
+                let out = ran(&desk, tool, args.clone()).await;
+                assert_eq!(out["unverified"].as_str(), note, "{tool}");
+                let mut seen = std::mem::take(&mut *CALLS.lock().unwrap());
+                seen.retain(|(t, _)| ["bring_to_front", "bring", input].contains(&t.as_str()));
+                let names: Vec<&str> = seen.iter().map(|(t, _)| t.as_str()).collect();
+                assert_eq!(names, ["bring_to_front", "bring", input], "{tool}");
+                assert_eq!(seen[0].1, json!({"pid": 20, "window_id": 30}), "{tool}");
+                let raised = json!({"pid": 20, "window_id": 30, "for_click": true});
+                assert_eq!(seen[1].1, raised, "{tool}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pointer_input_at_a_raised_window_that_leaves_the_point_during_its_raise_sends_nothing()
+    {
+        for (tool, args) in pointer_at_alert() {
+            let open = || {
+                Ok(Pinned {
+                    then: Some(8),
+                    ..Pinned::hit(20)
+                })
+            };
+            let (desk, calls) = refronts(open);
+            let err = desk.run(tool, args).await.unwrap_err();
+            assert!(err.contains("covers the point"), "{tool}: {err}");
+            assert_eq!(sent(&calls, "bring_to_front").len(), 1, "{tool}");
+            let input = tool.trim_start_matches("desk_");
+            assert!(sent(&calls, input).is_empty(), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_raised_window_of_a_system_process_is_never_brought_to_the_front() {
+        static CALLS: LazyLock<Calls> = LazyLock::new(Calls::default);
+        let desk = Desk::new(
+            || Ok(Pinned::hit(SYSTEM_PID).logged(&CALLS)),
+            Refronts(Behind(Arc::clone(&CALLS))),
+            Os::Mac,
+        );
+        for (tool, args) in [
+            ("desk_focus", json!({"window": "", "pid": SYSTEM_PID})),
+            ("desk_key", json!({"keys": "a", "pid": SYSTEM_PID})),
+            (
+                "desk_click",
+                json!({"x": 150.0, "y": 600.0, "pid": SYSTEM_PID}),
+            ),
+            (
+                "desk_drag",
+                json!({"x": 150.0, "y": 600.0, "to_x": 160.0, "to_y": 610.0, "pid": SYSTEM_PID}),
+            ),
+        ] {
+            let out = desk.run(tool, args).await;
+            assert!(out.is_err(), "{tool}: {out:?}");
+        }
+        for tool in ["bring", "press_key", "click", "drag"] {
+            assert!(sent(&CALLS, tool).is_empty(), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pointer_input_at_a_raised_window_whose_raise_is_refused_sends_nothing() {
+        static CALLS: LazyLock<Calls> = LazyLock::new(Calls::default);
+        for why in [crate::driver::USER_BUSY, "window_id 30 is stale or unknown"] {
+            for (tool, args) in pointer_at_alert() {
+                let driver = StaysBehind(Behind(Arc::clone(&CALLS)), why);
+                let desk = Desk::new(|| Ok(Pinned::hit(20).logged(&CALLS)), driver, Os::Mac);
+                let err = desk.run(tool, args).await.unwrap_err();
+                assert!(err.contains(why), "{tool}: {err}");
+                for sends in ["bring", tool.trim_start_matches("desk_")] {
+                    assert!(sent(&CALLS, sends).is_empty(), "{tool}: {sends}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scroll_over_a_titled_palette_of_the_named_app_is_sent_unless_the_call_names_a_window()
+     {
+        let (desk, calls) = refronts(|| Ok(Pinned::hit(4)));
+        let mut scroll = json!({"direction": "down", "x": 750.0, "y": 620.0, "pid": 4});
+        let out = desk.run("desk_scroll", scroll.clone()).await;
+        assert!(out.is_ok(), "{out:?}");
+        scroll["window"] = "Untitled - Notepad".into();
+        (scroll["x"], scroll["y"]) = (650.0.into(), 570.0.into());
+        let err = desk.run("desk_scroll", scroll).await.unwrap_err();
+        assert!(err.contains("\"Colors\" still covers the point"), "{err}");
+        assert_eq!(sent(&calls, "scroll").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_auto_click_refused_in_the_background_reaches_a_floating_window_that_takes_no_focus()
+    {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(
+            || Ok(Pinned::hit(20)),
+            NoBackground(Refronts(Behind(Arc::clone(&calls)))),
+            Os::Mac,
+        )
+        .background(true)
+        .auto(true);
+        let args = json!({"x": 400.0, "y": 250.0, "pid": 20});
+        for window in [None, Some("Hypervisor check failed")] {
+            let mut args = args.clone();
+            if window.is_some() {
+                args["window"] = window.into();
+                (args["x"], args["y"]) = (100.0.into(), 50.0.into());
+            }
+            let out = ran(&desk, "desk_click", args).await;
+            assert_eq!(out["input"], "foreground", "{window:?}: {out}");
+        }
+        let clicks = sent(&calls, "click");
+        assert_eq!(
+            clicks.iter().filter(|c| c["scope"] == "desktop").count(),
+            2,
+            "{clicks:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scroll_and_a_drag_named_by_pid_reach_a_floating_window() {
+        let (desk, calls) = refronts(|| Ok(Pinned::hit(20)));
+        for (tool, args) in [
+            (
+                "desk_scroll",
+                json!({"direction": "down", "x": 400.0, "y": 250.0, "pid": 20}),
+            ),
+            (
+                "desk_drag",
+                json!({"x": 400.0, "y": 250.0, "to_x": 450.0, "to_y": 300.0, "pid": 20}),
+            ),
+        ] {
+            let out = desk.run(tool, args).await;
+            assert!(out.is_ok(), "{tool}: {out:?}");
+        }
+        for tool in ["scroll", "drag"] {
+            let all = sent(&calls, tool);
+            assert_eq!(all.len(), 1, "{tool}");
+            assert_eq!(
+                (&all[0]["scope"], &all[0]["delivery_mode"]),
+                (&json!("desktop"), &json!("foreground")),
+                "{tool}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_allowlist_refuses_input_at_a_floating_window_of_another_app() {
+        let (desk, calls) = refronts(|| Ok(Pinned::hit(20)));
+        let desk = desk.allow(&["notepad".into()]);
+        for (tool, args) in [
+            ("desk_click", json!({"x": 400.0, "y": 250.0})),
+            (
+                "desk_scroll",
+                json!({"direction": "down", "x": 400.0, "y": 250.0}),
+            ),
+            (
+                "desk_drag",
+                json!({"x": 400.0, "y": 250.0, "to_x": 410.0, "to_y": 260.0}),
+            ),
+        ] {
+            assert!(refused(desk.run(tool, args).await), "{tool}");
+        }
+        for tool in ["click", "scroll", "drag", "bring_to_front"] {
+            assert!(sent(&calls, tool).is_empty(), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn input_by_pid_alone_prefers_the_document_to_a_floating_palette_of_its_app() {
+        let (desk, calls) = refronts(|| Ok(Pinned::front()));
+        let _ = desk
+            .run("desk_key", json!({"keys": "cmd+s", "pid": 4}))
+            .await;
+        assert_eq!(
+            sent(&calls, "bring_to_front"),
+            [json!({"pid": 4, "window_id": 1})]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_floating_window_is_focused_by_its_app_and_takes_no_text_unless_it_has_the_focus() {
+        let window = "Hypervisor check failed";
+        let opens: [(OpenPinned, Option<&str>); 3] = [
+            (|| Ok(Pinned::taking_focus()), None),
+            (|| Ok(Pinned::hit(20)), Some(RAISED_UNFOCUSED)),
+            (|| Ok(Pinned::staying_behind()), Some(RAISED_BEHIND)),
+        ];
+        for (open, refusal) in opens {
+            for (tool, args) in [
+                ("desk_focus", json!({"window": window})),
+                ("desk_type", json!({"text": "a", "window": window})),
+                ("desk_key", json!({"keys": "a", "window": window})),
+            ] {
+                let (desk, calls) = refronts(open);
+                let out = desk.run(tool, args).await;
+                assert_eq!(
+                    sent(&calls, "bring_to_front"),
+                    [json!({"pid": 20, "window_id": 30})],
+                    "{tool}"
+                );
+                let sends = ["type_text", "press_key"].map(|t| sent(&calls, t).len());
+                let want = [tool == "desk_type", tool == "desk_key"]
+                    .map(|t| usize::from(t && refusal.is_none()));
+                assert_eq!(sends, want, "{tool}: {out:?}");
+                assert_eq!(out.err().as_deref(), refusal, "{tool}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_click_under_the_question_shuttle_shows_the_user_never_reaches_it() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(
+            || Ok(Pinned::hit(std::process::id())),
+            ModalPanel(
+                Behind(Arc::clone(&calls)),
+                std::process::id(),
+                [120.0, 450.0, 300.0, 100.0],
+            ),
+            Os::Mac,
+        );
+        let out = desk
+            .run("desk_click", json!({"x": 200.0, "y": 500.0}))
+            .await
+            .unwrap();
+        assert!(out.text.contains(COVERED), "{out:?}");
+        let clicks = sent(&calls, "click");
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(
+            (&clicks[0]["pid"], &clicks[0]["delivery_mode"]),
+            (&json!(4), &json!("background"))
+        );
     }
 
     #[tokio::test]
@@ -7957,7 +8359,7 @@ pub(crate) mod tests {
                     continue;
                 }
                 let calls = Arc::new(Mutex::new(Vec::new()));
-                let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), os);
+                let desk = Desk::new(|| Ok(Pinned::hit(8)), Behind(Arc::clone(&calls)), os);
                 let out = desk.run(tool, args).await;
                 assert!(out.is_ok(), "{os:?} {tool}: {out:?}");
                 assert_eq!(whole_lists(&calls), [json!({})], "{os:?} {tool}");
@@ -8497,7 +8899,7 @@ pub(crate) mod tests {
             (f.top, f.listed) = (Some(top), Some(listed));
             Ok(f)
         }
-        for (top, sent_ok) in [(9, false), (8, true), (7, true)] {
+        for (top, sent_ok) in [(9, false), (8, true), (7, false)] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let fake = match top {
                 9 => || owned(9, 9),
@@ -8526,7 +8928,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn foreground_input_to_a_window_that_cannot_come_to_the_front_sends_nothing_on_macos() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(|| Ok(Apps), Unfronted(Behind(Arc::clone(&calls))), Os::Mac);
+        let driver = StaysBehind(Behind(Arc::clone(&calls)), "window 2 is not frontmost");
+        let desk = Desk::new(|| Ok(Apps), driver, Os::Mac);
         let err = desk
             .run("desk_type", json!({"text": "hi\nthere", "window": "Inbox"}))
             .await
@@ -12232,7 +12635,7 @@ pub(crate) mod tests {
         }
     }
 
-    struct ModalPanel(Behind);
+    struct ModalPanel(Behind, u32, [f64; 4]);
 
     impl Input for ModalPanel {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
@@ -12240,9 +12643,182 @@ pub(crate) mod tests {
             if tool == "list_windows"
                 && let Some(windows) = out["structuredContent"]["windows"].as_array_mut()
             {
-                windows.push(json!({"pid": 4, "window_id": 5, "layer": 8, "z_index": 3, "title": "", "app_name": "Notepad", "bounds": {"x": 300.0, "y": 200.0, "width": 300.0, "height": 150.0}}));
+                let [x, y, width, height] = self.2;
+                windows.push(json!({"pid": self.1, "window_id": 5, "layer": 8, "z_index": 3, "title": "", "app_name": "Notepad", "bounds": {"x": x, "y": y, "width": width, "height": height}}));
             }
             Ok(out)
+        }
+    }
+
+    struct Refronts(Behind);
+
+    impl Input for Refronts {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            let raised = (tool == "bring_to_front").then(|| args["window_id"].clone());
+            let out = self.0.call(tool, args).await?;
+            match raised {
+                Some(Value::Null) => {
+                    Err("No eligible top-level windows found for pid 20.".to_owned())
+                }
+                Some(id) if (30..=32).any(|raised| id == raised) => Err(format!(
+                    "bring_to_front: window_id {id} is layer 3, not an ordinary layer-0 window."
+                )),
+                _ => Ok(out),
+            }
+        }
+    }
+
+    struct NoBackground(Refronts);
+
+    impl Input for NoBackground {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            if tool == "click" && args["delivery_mode"] == "background" {
+                return Err("Background pointer press refused at screen (400, 250)".to_owned());
+            }
+            self.0.call(tool, args).await
+        }
+    }
+
+    struct StaysBehind(Behind, &'static str);
+
+    impl Input for StaysBehind {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            if tool == "bring_to_front" {
+                self.0.0.lock().unwrap().push((tool.to_owned(), args));
+                return Err(format!("{tool}: {}", self.1));
+            }
+            self.0.call(tool, args).await
+        }
+    }
+
+    const SYSTEM_PID: u32 = 30;
+    const PANEL: [f64; 4] = [300.0, 200.0, 300.0, 150.0];
+
+    type OpenPinned = fn() -> Result<Pinned, String>;
+    type Calls = Arc<Mutex<Vec<(String, Value)>>>;
+
+    fn pointer_at_alert() -> [(&'static str, Value); 2] {
+        [
+            ("desk_click", json!({"x": 400.0, "y": 250.0})),
+            (
+                "desk_drag",
+                json!({"x": 400.0, "y": 250.0, "to_x": 450.0, "to_y": 300.0, "pid": 20}),
+            ),
+        ]
+    }
+
+    fn refronts(open: OpenPinned) -> (Desk<Pinned, Refronts>, Calls) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(open, Refronts(Behind(Arc::clone(&calls))), Os::Mac);
+        (desk, calls)
+    }
+
+    #[derive(Default)]
+    struct Pinned {
+        hit: u32,
+        front: bool,
+        takes: bool,
+        behind: bool,
+        then: Option<u32>,
+        log: Calls,
+    }
+
+    impl Pinned {
+        fn hit(hit: u32) -> Self {
+            Self {
+                hit,
+                ..Self::default()
+            }
+        }
+
+        fn front() -> Self {
+            Self {
+                front: true,
+                ..Self::hit(20)
+            }
+        }
+
+        fn logged(self, calls: &Calls) -> Self {
+            Self {
+                log: Arc::clone(calls),
+                ..self
+            }
+        }
+
+        fn taking_focus() -> Self {
+            Self {
+                takes: true,
+                ..Self::hit(20)
+            }
+        }
+
+        fn staying_behind() -> Self {
+            Self {
+                behind: true,
+                ..Self::hit(20)
+            }
+        }
+    }
+
+    impl Access for Pinned {
+        as_apps!();
+
+        fn floating() -> Vec<Value> {
+            vec![
+                json!({"pid": 4, "window_id": 31, "layer": 3, "z_index": 0, "title": "Colors", "app_name": "Notepad", "bounds": {"x": 700.0, "y": 600.0, "width": 100.0, "height": 50.0}}),
+                json!({"pid": SYSTEM_PID, "window_id": 32, "layer": 3, "z_index": 2, "title": "", "app_name": "SecurityAgent", "bounds": {"x": 110.0, "y": 580.0, "width": 100.0, "height": 50.0}}),
+                json!({"pid": 20, "window_id": 30, "layer": 3, "z_index": 1, "title": "Hypervisor check failed", "app_name": "Docker Desktop", "bounds": {"x": 300.0, "y": 200.0, "width": 300.0, "height": 150.0}}),
+            ]
+        }
+
+        fn bring(
+            &mut self,
+            pid: u32,
+            window: u32,
+            for_click: bool,
+            _: Duration,
+        ) -> Result<bool, String> {
+            let args = json!({"pid": pid, "window_id": window, "for_click": for_click});
+            self.log.lock().unwrap().push(("bring".to_owned(), args));
+            self.front |= self.takes;
+            self.hit = self.then.unwrap_or(self.hit);
+            Ok(!self.behind)
+        }
+
+        fn lists_raised(pid: u32) -> bool {
+            pid != SYSTEM_PID
+        }
+
+        fn frames(&mut self) -> Result<Vec<Frame>, String> {
+            let numbered = |number, f| Frame {
+                number: Some(number),
+                ..f
+            };
+            Ok(vec![
+                numbered(
+                    1,
+                    frame("4/1", "Untitled - Notepad", 4, !self.front, Some("Notepad")),
+                ),
+                numbered(31, frame("4/2", "Colors", 4, false, Some("Notepad"))),
+                numbered(
+                    30,
+                    frame(
+                        "20/1",
+                        "Hypervisor check failed",
+                        20,
+                        self.front,
+                        Some("Docker Desktop"),
+                    ),
+                ),
+            ])
+        }
+
+        fn pid_at(&mut self, _: i32, _: i32) -> Result<Option<u32>, String> {
+            Ok(Some(self.hit))
+        }
+
+        fn listed_owner_at(&mut self, _: i32, _: i32) -> Result<Option<u32>, String> {
+            Ok(Some(self.hit))
         }
     }
 
@@ -12833,18 +13409,6 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(err.contains("own window is ambiguous"), "{title:?} {err}");
         assert!(sent(&calls, "click").is_empty(), "{title:?}");
-    }
-
-    struct Unfronted(Behind);
-
-    impl Input for Unfronted {
-        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-            if tool == "bring_to_front" {
-                self.0.0.lock().unwrap().push((tool.to_owned(), args));
-                return Err("bring_to_front: window 2 is not frontmost".to_owned());
-            }
-            self.0.call(tool, args).await
-        }
     }
 
     struct Slow(Arc<Mutex<Vec<String>>>);

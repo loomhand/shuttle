@@ -189,6 +189,25 @@ test('a foreground menu entry run by its shortcut that the driver suspects chang
   assert.deepEqual(r.caveats, [{ step: 0, note: 'the input was sent, and the driver saw nothing change where it expected a change; no later step read its effect' }], JSON.stringify(r))
 })
 
+test('a foreground macOS click whose reply says it could not be confirmed leaves a plan that no later step reads unconfirmed', { skip: process.platform !== 'darwin' }, async (t) => {
+  const win = { id: '1', title: 'Inspector', role: 'window', pid: 4, active: true }
+  const button = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'button', name: 'Show', states: ['showing'], bounds: [300, 250, 40, 20] }
+  const note = 'the app did not come to the front before the input'
+  await daemon(t, ({ tool }) => {
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, nodes: [{ ref: 0, id: '1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] }, button], truncated: false })
+    if (tool === 'desk_read') return JSON.stringify(button)
+    if (tool === 'desk_at') return JSON.stringify({ window: win, found: button, path: [], at: null })
+    if (tool === 'desk_press' || tool === 'desk_click') return JSON.stringify({ ok: true, how: 'click', unverified: note })
+    return '{"ok":true}'
+  })
+  for (const click of [{ click: 'Show' }, { click: 'Show', button: 'right' as const }]) {
+    const r = await plan({ steps: [click] })
+    assert.equal(r.ok, false, JSON.stringify(r))
+    assert.deepEqual(r.unverified, [{ step: 0, note }], JSON.stringify(r))
+  }
+})
+
 test('a dialog that opens half a second after the last step still stops the plan at its end', async (t) => {
   const doc = { id: '1', title: 'Untitled - Editor', role: 'window', pid: process.pid, active: true }
   const dialog = { id: '2', title: 'Confirm', role: 'dialog', pid: process.pid, active: true }

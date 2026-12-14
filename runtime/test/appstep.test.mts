@@ -401,6 +401,27 @@ test('an app step never takes another application\'s window of the same title wh
   }
 })
 
+test('an app step takes a floating window of its app that gets the focus, and ends with the refusal when it does not', async (t) => {
+  const refusal = 'its app came to the front with the focus outside it, so nothing was sent'
+  for (const focus of [true, false]) {
+    const calls: string[] = []
+    const editor: Win = { id: '1', title: 'notes.txt', role: 'window', pid: 7, active: true, app: 'TextEdit' }
+    const dialog: Win = { id: '2', title: 'Hypervisor check failed', role: 'dialog', pid: 8, active: false, app: 'Docker Desktop' }
+    await daemon(t, ({ tool, args }) => {
+      calls.push(tool)
+      if (tool === 'desk_windows') return JSON.stringify([dialog, editor])
+      if (tool !== 'desk_focus') return '{"ok":true}'
+      if (!focus) return { text: refusal, error: true }
+      editor.active = false; dialog.active = true
+      return JSON.stringify({ ok: true, title: args.window, pid: args.pid })
+    })
+    const r = await main({ steps: [{ app: 'Docker Desktop' }] })
+    assert.equal(r.ok, focus, JSON.stringify(r))
+    if (!focus) assert.ok(r.escalate?.reason?.includes(refusal), JSON.stringify(r))
+    assert.deepEqual(calls.filter((x) => x === 'desk_focus' || x === 'desk_launch'), ['desk_focus'])
+  }
+})
+
 test('an app step with a title takes the titled window of its own app, the exact title first, before a window of that title in another app', async (t) => {
   const pages = { id: '1', title: 'Untitled', role: 'window', pid: 7, active: true, app: 'Pages' }
   const second = { id: '2', title: 'Untitled 2', role: 'window', pid: 8, active: false, app: 'TextEdit' }

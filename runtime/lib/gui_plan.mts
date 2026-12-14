@@ -1192,11 +1192,13 @@ async function grounded(x: number, y: number, target: string, w: Win, v: View, r
   } finally { tick('check', t0) }
 }
 
+function unsettled(r: { unverified?: string }) { if (BG || (OS === 'darwin' && !AUTO)) unheard ??= r.unverified }
+
 async function act(n: Node) {
   return timed('act', async () => {
     const r = await desk.press(n.id); pressedId = n.id
     if (!r.ok) throw new Surprise(`"${n.name}" took no ${r.how}`, await seen())
-    if (BG && r.unverified) unheard ??= r.unverified
+    unsettled(r)
     noop ||= nooped(r)
     if (OS === 'linux' && (r.how === 'action' || r.how === 'select')) actioned = true
     return r.how
@@ -1744,7 +1746,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     if (BG && !AUTO) throw new Surprise(`no element of "${w.title}" matches "${target}", and finding it on the screen is out: ${NO_PIXELS}`, {}, true)
     if (BG) await front(w)
     const [x, y] = await spot(s.recorded, target, w, rec)
-    t0 = Date.now(); if (nooped(await desk.click(x, y, { ...pointer(s), ...at(w) }))) noop = true; tick('act', t0)
+    t0 = Date.now(); const sent = await desk.click(x, y, { ...pointer(s), ...at(w) }); unsettled(sent); if (nooped(sent)) noop = true; tick('act', t0)
     if (!s.recorded) rec.unsaved = true
     await settle(w.title); return
   }
@@ -1768,7 +1770,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const c = into === FG && (ANDROID || !hit.n.role.startsWith('menu')) ? await placed(x, y, w) : null
     if (c && (c.check === 'covered-hit' || c.check === 'foreign-hit' || (ANDROID && ![c.found, ...(c.path ?? [])].some((n) => n?.id === hit.n.id)))) throw new Surprise(`the centre of ${rec.ref} is on ${told(c)}, so the click was not sent`, await seen())
     t0 = Date.now(); const sent = await desk.click(x, y, { ...pointer(s), ...into }); pressedId = hit.n.id; tick('act', t0)
-    if (BG && sent.unverified) unheard ??= sent.unverified
+    unsettled(sent)
     noop ||= nooped(sent)
     await settle(w.title); return
   }

@@ -24,6 +24,7 @@ pub(crate) const TIMED_OUT: &str =
     "timed out, and it may still take effect: read the window before sending it again";
 pub(crate) const CLOSED: &str = "cua-driver closed the connection without an answer, as it does when it stops, so whether the call ran is not known: read the window before sending it again";
 pub(crate) const ACTUAL_FRONT: &str = "; actual foreground window ";
+pub(crate) const USER_BUSY: &str = "the user used the mouse or keyboard";
 pub(crate) const INPUT_TOOLS: [&str; 9] = [
     "click",
     "double_click",
@@ -155,7 +156,7 @@ impl Driver {
                 }
                 if std::time::Instant::now() >= end {
                     return Err(format!(
-                        "{tool}: the user used the mouse or keyboard {since:.1} s ago, still after a {:.1} s wait for a pause, and foreground input would take them over; nothing was sent: try again once they stop",
+                        "{tool}: {USER_BUSY} {since:.1} s ago, still after a {:.1} s wait for a pause, and foreground input would take them over; nothing was sent: try again once they stop",
                         IDLE_WAIT.as_secs_f64()
                     ));
                 }
