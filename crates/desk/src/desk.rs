@@ -187,7 +187,6 @@ const FIELD_ROLES: [&str; 2] = ["textbox", "searchbox"];
 const FOCUS_UNREAD: &str = "type refused, nothing was typed: the keyboard focus cannot be read in this window, so the text could go into another field than the one clicked; confirm the focused field in a screenshot, then call type again with focus: \"unverified\"";
 
 const LOCKED_TOOLS: [&str; 2] = ["type_text", "press_key"];
-const LOCKED_INPUT_UNSUPPORTED: &str = "nothing was sent: [desk] locked_input is on, but this cua-driver does not take locked_input; update shuttle, whose bundled driver does";
 const LOCKED_SCREEN: &str = "shuttle cannot reach the lock screen: [desk] locked_input reaches only the window that had the focus before the lock, never the lock screen's password field; unlock over Screen Sharing or at the machine";
 const FOCUS_UNKNOWN: &str = "focus unverified: accessibility shows no focused text field in the app, so which field took the text is unknown: confirm it in a screenshot before you press Return or Send";
 
@@ -1542,28 +1541,19 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             Some(to) => background(req, to),
             None => desktop(req),
         };
-        let locked = self.locked_input
+        if self.locked_input
             && self.os == Os::Mac
             && to.is_some()
             && self.bg()
-            && LOCKED_TOOLS.contains(&tool);
-        if locked {
+            && LOCKED_TOOLS.contains(&tool)
+        {
             req["locked_input"] = true.into();
         }
         let _session = match to {
             Some(_) if self.os == Os::Linux => Some(self.session.lock().await),
             _ => None,
         };
-        let out = self.call(tool, req).await.map_err(|e| {
-            if locked
-                && e.split_once("; accepted: ")
-                    .is_some_and(|(unknown, _)| unknown.contains("locked_input"))
-            {
-                format!("{tool}: {LOCKED_INPUT_UNSUPPORTED}")
-            } else {
-                e
-            }
-        })?;
+        let out = self.call(tool, req).await?;
         if note.is_none() {
             *note = self.unverified(&out, to, tool == "type_text");
         }
@@ -6892,19 +6882,6 @@ pub(crate) mod tests {
                     .all(|a| a.get("locked_input").is_none())
             );
         }
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let old = Desk::new(
-            || Ok(Apps),
-            NoLockedInput(Behind(Arc::clone(&calls))),
-            Os::Mac,
-        )
-        .background(true)
-        .locked_input(true);
-        let err = old
-            .run("desk_type", json!({"text": "a", "pid": 4}))
-            .await
-            .unwrap_err();
-        assert_eq!(err, format!("type_text: {LOCKED_INPUT_UNSUPPORTED}"));
         let refusing = Desk::new(
             || Ok(Apps),
             Refuses(
@@ -6921,7 +6898,6 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(err.contains(LOCKED_REFUSAL), "{err}");
-        assert!(!err.contains(LOCKED_INPUT_UNSUPPORTED), "{err}");
     }
 
     #[tokio::test]
@@ -13328,19 +13304,6 @@ pub(crate) mod tests {
     fn note(out: Output) -> String {
         let v: Value = serde_json::from_str(&out.text).unwrap();
         v["unverified"].as_str().unwrap_or_default().to_owned()
-    }
-
-    struct NoLockedInput(Behind);
-
-    impl Input for NoLockedInput {
-        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
-            if args.get("locked_input").is_some() {
-                return Err(format!(
-                    "{tool}: argument locked_input; accepted: text, pid, window_id, delivery_mode"
-                ));
-            }
-            self.0.call(tool, args).await
-        }
     }
 
     const LOCKED_REFUSAL: &str = "locked_input cannot focus by x,y: the focus click is pointer input, which the lock leaves blind. Address the window alone";
