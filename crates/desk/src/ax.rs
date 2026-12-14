@@ -46,6 +46,7 @@ const SIZE_TYPE: u32 = 2;
 const ON_SCREEN_ONLY: u32 = 1;
 const EXCLUDE_DESKTOP: u32 = 1 << 4;
 const FLOATING_LEVEL: i64 = 3;
+const DOCK_LEVEL: i64 = 20;
 const OVERLAY_LEVEL: i64 = 102;
 const MIN_PANEL_EDGE: f64 = 40.0;
 const PROMPT_OWNERS: [&str; 6] = [
@@ -675,7 +676,9 @@ impl Access for Ax {
         x: i32,
         y: i32,
     ) -> Result<Option<(String, Option<u32>)>, String> {
-        let Some(mut at) = hit(&system_wide(), x, y, display_scale()) else {
+        let Some(mut at) =
+            checked_hit(&system_wide(), x, y, display_scale()).map_err(|e| e.to_string())?
+        else {
             return Ok(None);
         };
         let target = self.element(&frame.id)?;
@@ -1608,11 +1611,12 @@ fn stacked() -> Vec<Listed> {
         .collect()
 }
 
-/// The process of the first window in `windows` (front to back) that holds `point` and shows to the user: a visible window below the overlay levels, not one of `skip`'s.
+/// The process of the first window in `windows` (front to back) that holds `point` and shows to the user: a visible window below the overlay levels, not one of `skip`'s and not the Dock's, which can fill the screen.
 fn top_listed(windows: &[Listed], (px, py): (f64, f64), skip: impl Fn(u32) -> bool) -> Option<u32> {
     windows
         .iter()
-        .filter(|w| (0..OVERLAY_LEVEL).contains(&w.layer) && w.alpha > 0.0)
+        .filter(|w| (0..OVERLAY_LEVEL).contains(&w.layer) && w.layer != DOCK_LEVEL)
+        .filter(|w| w.alpha > 0.0)
         .filter(|w| {
             let [x, y, width, height] = w.bounds;
             (x..x + width).contains(&px) && (y..y + height).contains(&py)
@@ -2061,6 +2065,7 @@ mod tests {
             listed(5, 2000, 1.0, [0.0, 0.0, 1280.0, 800.0]),
             listed(6, 3, 0.0, [0.0, 0.0, 1280.0, 800.0]),
             listed(7, 25, 1.0, [0.0, 0.0, 1280.0, 30.0]),
+            listed(4, 20, 1.0, [0.0, 0.0, 1280.0, 800.0]),
             listed(8, 3, 1.0, [400.0, 300.0, 200.0, 100.0]),
             listed(9, 0, 1.0, [100.0, 100.0, 800.0, 600.0]),
         ];
