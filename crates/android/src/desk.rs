@@ -135,7 +135,7 @@ impl Named for Node {
 /// An Android window the desk lists: an app's activity or dialog, titled `<title> - <package>`.
 #[derive(Debug, Default)]
 pub(crate) struct Frame {
-    id: String,
+    pub(crate) id: String,
     package: String,
     title: String,
     dialog: bool,
@@ -145,19 +145,11 @@ pub(crate) struct Frame {
     guessed: bool,
     bounds: [i32; 4],
     covers: Vec<[i32; 4]>,
-    screen: (i32, i32),
+    pub(crate) screen: (i32, i32),
     keyboard: bool,
 }
 
 impl Frame {
-    pub(crate) fn window(&self) -> &str {
-        &self.id
-    }
-
-    pub(crate) fn screen(&self) -> (i32, i32) {
-        self.screen
-    }
-
     pub(crate) fn settled(&self) -> Result<(), String> {
         if self.guessed {
             Err(UNSETTLED.to_owned())
@@ -434,10 +426,10 @@ pub(crate) fn elements(xml: &str, frame: &Frame) -> Vec<Node> {
 
 /// Whether a dump is of the window `front`; a dump without a window id, or a front frame without one, is not told apart.
 pub(crate) fn same_window(xml: &str, front: &Frame) -> bool {
-    front.window().is_empty()
+    front.id.is_empty()
         || attributes(xml)
             .find(|&(key, _)| key == "window")
-            .is_none_or(|(_, w)| unescape(w) == front.window())
+            .is_none_or(|(_, w)| unescape(w) == front.id)
 }
 
 /// The front window with the system windows over it; with none listed, a bare frame of the screen.
@@ -1601,7 +1593,7 @@ mod tests {
     #[test]
     fn a_dump_is_told_from_the_front_window_by_its_id() {
         let front = frames_of(vec![window([0, 0, 720, 1280])], REDROID).remove(0);
-        assert_eq!(front.window(), "7");
+        assert_eq!(front.id, "7");
         assert!(same_window(r#"<hierarchy window="7"><node />"#, &front));
         assert!(!same_window(r#"<hierarchy window="9"><node />"#, &front));
         assert!(same_window("<hierarchy><node />", &front));

@@ -296,8 +296,8 @@ pub trait Access {
     /// One element read live; a value has at most `chars` characters.
     fn node(&mut self, id: &str, extras: Extras, chars: usize) -> Result<Node, String>;
     /// The id of the focused element of `frame`, if one is; a backend that cannot answer `within` gives none.
-    fn focused(&mut self, frame: &Frame, _within: Duration) -> Result<Option<String>, String> {
-        focused_by_tree(self, frame)
+    fn focused(&mut self, _frame: &Frame, _within: Duration) -> Result<Option<String>, String> {
+        Ok(None)
     }
     /// The element with the keyboard focus in the app of process `pid`, with its screen bounds; none when it has none or the backend cannot tell.
     fn keyboard_focus(&mut self, _pid: u32) -> Result<Option<Node>, String> {
@@ -479,32 +479,9 @@ pub fn evict_ids<'a, T>(
     true
 }
 
-/// The id of the first element of `frame`'s tree in the focused state, from one whole tree read.
-pub fn focused_by_tree<B: Access + ?Sized>(
-    b: &mut B,
-    frame: &Frame,
-) -> Result<Option<String>, String> {
-    Ok(b.tree(frame, Extras::default())?
-        .nodes
-        .into_iter()
-        .find(|n| n.has("focused"))
-        .map(|n| n.id))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn no_focus_match_falls_back_to_a_tree_read() {
-        let frame = Frame::default();
-        let mut unmatched = Focus { trees: 0 };
-        assert_eq!(
-            unmatched.focused(&frame, Duration::from_millis(100)),
-            Ok(Some("field".into()))
-        );
-        assert_eq!(unmatched.trees, 1);
-    }
 
     #[test]
     fn node_json_leaves_out_empty_fields() {
@@ -570,49 +547,5 @@ mod tests {
         assert_eq!(format_number(3.0), "3");
         assert_eq!(format_number(-2.0), "-2");
         assert_eq!(format_number(2.5), "2.5");
-    }
-
-    struct Focus {
-        trees: usize,
-    }
-
-    impl Access for Focus {
-        fn frames(&mut self) -> Result<Vec<Frame>, String> {
-            Ok(Vec::new())
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            self.trees += 1;
-            let node = |id: &str, states: Vec<&'static str>| Node {
-                id: id.into(),
-                states,
-                ..Node::default()
-            };
-            Ok(Tree {
-                frame: frame.clone(),
-                nodes: vec![node("w", vec!["active"]), node("field", vec!["focused"])],
-                ..Tree::default()
-            })
-        }
-
-        fn node(&mut self, _: &str, _: Extras, _: usize) -> Result<Node, String> {
-            Err("unused".into())
-        }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Err("unused".into())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Err("unused".into())
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Err("unused".into())
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Err("unused".into())
-        }
     }
 }

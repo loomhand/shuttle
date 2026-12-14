@@ -397,22 +397,21 @@ impl Grabber {
 
     /// The WM_CLASS class of `w`, such as `Google-chrome`, or of the client inside it when `w` is a window manager frame.
     pub fn class(&self, w: Window) -> String {
-        let asked: Vec<_> = std::iter::once(w)
-            .chain(self.kids(w))
-            .map(|c| {
-                self.conn
-                    .get_property(false, c, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
-                    .ok()
-            })
-            .collect();
-        asked
-            .into_iter()
-            .find_map(|asked| {
-                let value = asked?.reply().ok()?.value;
-                let class = value.split(|b| *b == 0).nth(1)?;
-                (!class.is_empty()).then(|| String::from_utf8_lossy(class).into_owned())
-            })
-            .unwrap_or_default()
+        let windows: Vec<_> = std::iter::once(w).chain(self.kids(w)).collect();
+        ask_each(
+            &self.conn,
+            &windows,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            64,
+        )
+        .into_iter()
+        .find_map(|reply| {
+            let value = reply?.value;
+            let class = value.split(|b| *b == 0).nth(1)?;
+            (!class.is_empty()).then(|| String::from_utf8_lossy(class).into_owned())
+        })
+        .unwrap_or_default()
     }
 
     /// Whether keys sent to the focus reach `window` of `pid`; a second master keyboard fails it, since Chrome then drops core input.
@@ -485,17 +484,9 @@ impl Grabber {
     }
 
     pub fn frame_extents(&self, windows: &[Window]) -> Vec<[u32; 4]> {
-        let asked: Vec<_> = windows
-            .iter()
-            .map(|&w| {
-                self.conn
-                    .get_property(false, w, self.net_extents, AtomEnum::CARDINAL, 0, 4)
-                    .ok()
-            })
-            .collect();
-        asked
+        ask_each(&self.conn, windows, self.net_extents, AtomEnum::CARDINAL, 4)
             .into_iter()
-            .map(|c| c.map(sides).unwrap_or_default())
+            .map(sides)
             .collect()
     }
 
@@ -506,19 +497,12 @@ impl Grabber {
 
     pub fn clients_of(&self, pids: &[u32]) -> Result<Vec<(u32, String, [i32; 4])>, String> {
         let clients = self.clients()?;
-        let owners: Vec<_> = clients
-            .iter()
-            .map(|&c| {
-                self.conn
-                    .get_property(false, c, self.net_wm_pid, AtomEnum::CARDINAL, 0, 1)
-                    .ok()
-            })
-            .collect();
+        let owners = ask_each(&self.conn, &clients, self.net_wm_pid, AtomEnum::CARDINAL, 1);
         let owned: Vec<(Window, u32)> = clients
             .into_iter()
             .zip(owners)
             .filter_map(|(c, owner)| {
-                let pid = owner?.reply().ok()?.value32()?.next()?;
+                let pid = owner?.value32()?.next()?;
                 pids.contains(&pid).then_some((c, pid))
             })
             .collect();
@@ -592,7 +576,7 @@ impl Grabber {
             .map(|(c, up, owner, extents)| {
                 let up = up.reply().map_or(x11rb::NONE, |t| t.parent);
                 let owner = owner.reply().ok().and_then(|r| r.value32()?.next());
-                (c, up, owner, sides(extents))
+                (c, up, owner, sides(extents.reply().ok()))
             })
             .collect();
         let looks = looks
@@ -775,18 +759,10 @@ impl Grabber {
     /// Reads the shell's windows by type, their pids and frames, and the dock mask, and watches each dock for moves.
     fn refresh(&self) {
         let clients = self.clients().unwrap_or_default();
-        let types: Vec<_> = clients
-            .iter()
-            .map(|&c| {
-                self.conn
-                    .get_property(false, c, self.net_wm_type, AtomEnum::ATOM, 0, 16)
-                    .ok()
-            })
-            .collect();
+        let types = ask_each(&self.conn, &clients, self.net_wm_type, AtomEnum::ATOM, 16);
         let (mut next, mut rects) = (Shell::default(), Vec::new());
         for (&c, kind) in clients.iter().zip(types) {
             let kinds: Vec<Atom> = kind
-                .and_then(|k| k.reply().ok())
                 .and_then(|r| r.value32().map(Iterator::collect))
                 .unwrap_or_default();
             let dock = kinds.contains(&self.type_dock);
@@ -848,7 +824,7 @@ impl Grabber {
         let (frame, shadow) = (property(self.net_extents)?, property(self.gtk_extents)?);
         let (at, g) = (at.reply().ok()?, geometry.reply().ok()?);
         let [frame, shadow] =
-            [frame, shadow].map(|c| sides(c).map(|v| i32::try_from(v).unwrap_or(0)));
+            [frame, shadow].map(|c| sides(c.reply().ok()).map(|v| i32::try_from(v).unwrap_or(0)));
         Some(with_extents(
             [
                 at.dst_x.into(),
@@ -946,6 +922,20 @@ pub(crate) fn ask<R: TryParse>(
     sent.map_err(|e| format!("{what}: {e}"))?
         .reply()
         .map_err(|e| format!("{what}: {e}"))
+}
+
+pub(crate) fn ask_each(
+    conn: &RustConnection,
+    windows: &[Window],
+    atom: impl Into<Atom> + Copy,
+    kind: AtomEnum,
+    len: u32,
+) -> Vec<Option<GetPropertyReply>> {
+    let asked: Vec<_> = windows
+        .iter()
+        .map(|&w| conn.get_property(false, w, atom, kind, 0, len).ok())
+        .collect();
+    asked.into_iter().map(|c| c?.reply().ok()).collect()
 }
 
 pub(crate) fn placements(conn: &RustConnection, root: Window) -> Result<Vec<Placement>, String> {
@@ -1046,19 +1036,12 @@ fn framed(
     g: &GetGeometryReply,
     client: Option<(Window, Option<u32>, [u32; 4])>,
 ) -> Option<Framed> {
-    let (client, pid, [left, right, top, bottom]) = client?;
+    let (client, pid, extents) = client?;
     if attrs.map_state != MapState::VIEWABLE || attrs.override_redirect {
         return None;
     }
     let rect = [g.x.into(), g.y.into(), g.width.into(), g.height.into()];
-    let [left, right, top, bottom] =
-        [left, right, top, bottom].map(|v| i32::try_from(v).unwrap_or(0));
-    let input = [
-        rect[0] + left,
-        rect[1] + top,
-        rect[2] - left - right,
-        rect[3] - top - bottom,
-    ];
+    let input = with_extents(rect, extents.map(|v| -i32::try_from(v).unwrap_or(0)));
     Some(Framed {
         id,
         client,
@@ -1207,9 +1190,8 @@ fn title(r: GetPropertyReply, kind: u32) -> Option<Option<String>> {
     })
 }
 
-fn sides(c: Cookie<'_, RustConnection, GetPropertyReply>) -> [u32; 4] {
-    c.reply()
-        .ok()
+fn sides(reply: Option<GetPropertyReply>) -> [u32; 4] {
+    reply
         .and_then(|r| <[u32; 4]>::try_from(r.value32()?.collect::<Vec<_>>()).ok())
         .unwrap_or_default()
 }
@@ -1218,7 +1200,7 @@ fn with_extents([x, y, w, h]: [i32; 4], [left, right, top, bottom]: [i32; 4]) ->
     [x - left, y - top, w + left + right, h + top + bottom]
 }
 
-pub(crate) fn placement(
+fn placement(
     id: Window,
     attrs: &GetWindowAttributesReply,
     g: &GetGeometryReply,

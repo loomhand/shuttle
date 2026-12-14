@@ -19,7 +19,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use crate::desk::{Clicks, Gesture};
 use crate::lock;
-use crate::xshm::{on_screen, placements};
+use crate::xshm::{ask_each, on_screen, placements};
 
 const SHIFT_L: u32 = 0xffe1;
 const TAB: u32 = 0xff09;
@@ -334,6 +334,10 @@ fn send_plan(
 ) -> Result<(), String> {
     let mut sent: Vec<VoidCookie<'_, RustConnection>> = Vec::new();
     let mut held: Vec<(u8, u8)> = Vec::new();
+    let fake = |kind, detail, (x, y)| {
+        conn.xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, root, x, y, 0)
+            .map_err(|e| format!("XTest: {e}"))
+    };
     let done = (|| {
         for &(kind, detail, pause) in plan {
             if stop.load(Ordering::Relaxed) {
@@ -346,23 +350,9 @@ fn send_plan(
                     .and_then(|c| c.reply().ok())
                     .is_none_or(|p| (p.root_x, p.root_y) != (x, y))
             {
-                sent.push(
-                    conn.xtest_fake_input(
-                        MOTION_NOTIFY_EVENT,
-                        0,
-                        x11rb::CURRENT_TIME,
-                        root,
-                        x,
-                        y,
-                        0,
-                    )
-                    .map_err(|e| format!("XTest: {e}"))?,
-                );
+                sent.push(fake(MOTION_NOTIFY_EVENT, 0, (x, y))?);
             }
-            sent.push(
-                conn.xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, root, 0, 0, 0)
-                    .map_err(|e| format!("XTest: {e}"))?,
-            );
+            sent.push(fake(kind, detail, (0, 0))?);
             match kind {
                 KEY_PRESS_EVENT => held.push((KEY_RELEASE_EVENT, detail)),
                 BUTTON_PRESS_EVENT => held.push((BUTTON_RELEASE_EVENT, detail)),
@@ -376,7 +366,7 @@ fn send_plan(
         Ok(())
     })();
     for &(kind, detail) in held.iter().rev() {
-        let _ = conn.xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, root, 0, 0, 0);
+        let _ = fake(kind, detail, (0, 0));
     }
     let went = !sent.is_empty();
     let checked = conn
@@ -523,33 +513,25 @@ fn popups(conn: &RustConnection, root: Window, size: (i32, i32)) -> Vec<Popup> {
         c.and_then(|c| c.reply().ok())
             .map_or(x11rb::NONE, |r| r.atom)
     });
-    let asked: Vec<_> = placements(conn, root)
+    let shown: Vec<Window> = placements(conn, root)
         .unwrap_or_default()
         .into_iter()
         .rev()
         .filter(|p| p.popup && p.drawn && on_screen(p, size))
-        .map(|p| {
-            (
-                p.id,
-                conn.get_property(false, p.id, wm_pid, AtomEnum::CARDINAL, 0, 1)
-                    .ok(),
-                conn.get_property(false, p.id, wm_type, AtomEnum::ATOM, 0, 16)
-                    .ok(),
-            )
-        })
+        .map(|p| p.id)
         .collect();
-    asked
+    let pids = ask_each(conn, &shown, wm_pid, AtomEnum::CARDINAL, 1);
+    let types = ask_each(conn, &shown, wm_type, AtomEnum::ATOM, 16);
+    shown
         .into_iter()
-        .filter_map(|(window, pid, kind)| {
+        .zip(pids)
+        .zip(types)
+        .filter_map(|((window, pid), kind)| {
             let kinds: Vec<u32> = kind
-                .and_then(|c| c.reply().ok())
                 .and_then(|r| Some(r.value32()?.collect()))
                 .unwrap_or_default();
             let any = |types: &[u32]| types.iter().any(|t| kinds.contains(t));
-            let pid = pid
-                .and_then(|c| c.reply().ok())
-                .and_then(|r| r.value32()?.next())
-                .filter(|p| *p != 0);
+            let pid = pid.and_then(|r| r.value32()?.next()).filter(|p| *p != 0);
             (!any(&[tooltip, notification, dnd])).then(|| Popup {
                 window,
                 pid,

@@ -111,19 +111,6 @@ impl Driver {
         )
     }
 
-    /// Runs `click` at `(x, y)` once [`CLICK_SPACING`] has passed since a click within [`CLICK_DISTANCE`] of it, so two clicks never make a double click.
-    pub(crate) async fn spaced<T>(&self, (x, y): (f64, f64), click: impl Future<Output = T>) -> T {
-        let last = self.last_click.lock().await;
-        let wait = last
-            .filter(|(_, lx, ly)| (x - lx).hypot(y - ly) <= CLICK_DISTANCE)
-            .map(|(at, _, _)| CLICK_SPACING.saturating_sub(at.elapsed()));
-        if let Some(wait) = wait {
-            tokio::time::sleep(wait).await;
-        }
-        let _stamp = ClickStamp(last, (x, y));
-        click.await
-    }
-
     pub(crate) async fn send(&self, tool: &str, args: &Value) -> Result<Value, String> {
         let reply = self.line(tool, args, REQUEST_TIMEOUT).await?;
         result(tool, &reply)
@@ -258,7 +245,7 @@ impl Driver {
     }
 }
 
-impl Input for Driver {
+impl Input for std::sync::Arc<Driver> {
     async fn call(&self, tool: &str, mut args: Value) -> Result<Value, String> {
         let point = (tool == "click")
             .then(|| args["x"].as_f64().zip(args["y"].as_f64()))
@@ -303,26 +290,21 @@ impl Input for Driver {
         }
     }
 
-    fn spaced<T: Send>(
+    /// Runs `click` at `(x, y)` once [`CLICK_SPACING`] has passed since a click within [`CLICK_DISTANCE`] of it, so two clicks never make a double click.
+    async fn spaced<T: Send>(
         &self,
-        point: (f64, f64),
+        (x, y): (f64, f64),
         click: impl Future<Output = T> + Send,
-    ) -> impl Future<Output = T> + Send {
-        Driver::spaced(self, point, click)
-    }
-}
-
-impl Input for std::sync::Arc<Driver> {
-    fn call(&self, tool: &str, args: Value) -> impl Future<Output = Result<Value, String>> + Send {
-        Driver::call(self, tool, args)
-    }
-
-    fn spaced<T: Send>(
-        &self,
-        point: (f64, f64),
-        click: impl Future<Output = T> + Send,
-    ) -> impl Future<Output = T> + Send {
-        Driver::spaced(self, point, click)
+    ) -> T {
+        let last = self.last_click.lock().await;
+        let wait = last
+            .filter(|(_, lx, ly)| (x - lx).hypot(y - ly) <= CLICK_DISTANCE)
+            .map(|(at, _, _)| CLICK_SPACING.saturating_sub(at.elapsed()));
+        if let Some(wait) = wait {
+            tokio::time::sleep(wait).await;
+        }
+        let _stamp = ClickStamp(last, (x, y));
+        click.await
     }
 }
 
@@ -523,6 +505,8 @@ unsafe extern "C" {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     #[test]
@@ -813,7 +797,7 @@ mod tests {
                 }
                 lines
             });
-            let d = Driver::new(socket.to_string_lossy().into_owned());
+            let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
             let got = d.call("get_screen_size", json!({})).await.unwrap();
             assert_eq!(got["structuredContent"]["width"], 1280);
             d.call("press_key", json!({"key": "a"})).await.unwrap();
@@ -859,7 +843,7 @@ mod tests {
             }
             lines
         });
-        let d = Driver::new(socket.to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         let err = d.call("press_key", json!({"key": "a"})).await.unwrap_err();
         assert_eq!(err, "press_key: no button named 'session has ended'");
         drop(d);
@@ -887,7 +871,7 @@ mod tests {
             }
             lines
         });
-        let d = Driver::new(socket.to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         d.call("get_desktop_state", json!({"session": CAPTURE_SESSION}))
             .await
             .unwrap();
@@ -938,7 +922,7 @@ mod tests {
             }
             lines
         });
-        let d = Driver::new(socket.to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         d.call("get_screen_size", json!({})).await.unwrap();
         d.call("press_key", json!({"key": "a"})).await.unwrap();
         let lines = daemon.await.unwrap();
@@ -981,7 +965,7 @@ mod tests {
             }
             lines
         });
-        let d = Driver::new(socket.to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         let read = json!({"session": WINDOW_SESSION, "pid": 4, "window_id": 9});
         let click =
             json!({"session": WINDOW_SESSION, "pid": 4, "window_id": 9, "x": 5.0, "y": 5.0});
@@ -1046,7 +1030,7 @@ mod tests {
             }
             lines
         });
-        let d = Driver::new(socket.to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         tokio::select! {
             out = d.call("type_text", json!({"text": "a"})) => panic!("answered: {out:?}"),
             _ = got => {}
@@ -1066,7 +1050,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn on_linux_a_call_that_never_reached_the_driver_ends_no_session() {
         let dir = tempfile::tempdir().unwrap();
-        let d = Driver::new(dir.path().join("cua.sock").to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(
+            dir.path().join("cua.sock").to_string_lossy().into_owned(),
+        ));
         let started = Instant::now();
         let err = d.call("press_key", json!({"key": "a"})).await.unwrap_err();
         assert!(err.starts_with(CONNECT_FAILED), "{err}");
@@ -1083,7 +1069,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("cua.sock");
         let daemon = answering(&socket);
-        let d = Driver::new(socket.to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         d.call(
             "click",
             json!({"x": 10, "y": 10, "delivery_mode": "background"}),
@@ -1102,7 +1088,7 @@ mod tests {
     async fn bring_to_front_refuses_while_the_user_is_busy_and_never_counts_as_input() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("cua.sock");
-        let d = Driver::new(socket.to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         let front = json!({"pid": 4, "window_id": 1});
         user_input_since(0.2);
         let refused = d.call("bring_to_front", front.clone()).await.unwrap_err();
@@ -1124,7 +1110,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("cua.sock");
         let daemon = answering(&socket);
-        let d = Driver::new(socket.to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         d.call("click", json!({"x": 10, "y": 10})).await.unwrap();
         let started = Instant::now();
         d.call("click", json!({"x": 12, "y": 10})).await.unwrap();
@@ -1143,7 +1129,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("cua.sock");
         let daemon = answering(&socket);
-        let d = Driver::new(socket.to_string_lossy().into_owned());
+        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         user_input_since(f64::INFINITY);
         USER_WINDOW.set(Some((7, 42)));
         let back = json!({"x": 100, "y": 100, "delivery_mode": "background"});
@@ -1166,7 +1152,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_click_near_the_last_one_waits_out_the_spacing() {
-        let d = Driver::new(String::new());
+        let d = Arc::new(Driver::new(String::new()));
         d.spaced((100.0, 100.0), async {}).await;
         let started = Instant::now();
         d.spaced((110.0, 100.0), async {}).await;
@@ -1178,7 +1164,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_click_dropped_while_it_runs_spaces_the_next_near_one_from_the_drop() {
-        let d = Driver::new(String::new());
+        let d = Arc::new(Driver::new(String::new()));
         let dropped = CLICK_SPACING + Duration::from_millis(200);
         let _ = tokio::time::timeout(
             dropped,
@@ -1192,7 +1178,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn two_near_clicks_at_once_are_spaced_by_the_second_waiting_for_the_first() {
-        let d = Driver::new(String::new());
+        let d = Arc::new(Driver::new(String::new()));
         let started = Instant::now();
         let slow = async { tokio::time::sleep(Duration::from_millis(50)).await };
         tokio::join!(

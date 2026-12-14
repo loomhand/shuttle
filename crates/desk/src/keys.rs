@@ -204,20 +204,13 @@ pub(crate) fn x_keysym(name: &str) -> Option<u32> {
         "super" => 0xffeb,
         "capslock" => 0xffe5,
         "numlock" => 0xff7f,
-        _ => {
-            if let Some(n) = name
-                .strip_prefix('f')
-                .and_then(|n| n.parse::<u32>().ok())
-                .filter(|n| (1..=12).contains(n))
-            {
-                return Some(0xffbe + n - 1);
+        _ => match name.as_bytes() {
+            [c @ b' '..=b'~'] => u32::from(*c),
+            _ => {
+                let n = name.strip_prefix('f')?.parse::<u32>().ok()?;
+                (1..=12).contains(&n).then(|| 0xffbd + n)?
             }
-            let mut chars = name.chars();
-            return match (chars.next(), chars.next()) {
-                (Some(c @ ' '..='~'), None) => Some(u32::from(c)),
-                _ => None,
-            };
-        }
+        },
     };
     Some(keysym)
 }

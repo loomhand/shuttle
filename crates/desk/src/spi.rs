@@ -247,27 +247,18 @@ fn place(
     clients: &[(u32, String, [i32; 4])],
     wants: impl Fn(&atspi::Frame) -> bool,
 ) {
-    let found: Vec<(usize, [i32; 4])> = frames
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| wants(f))
-        .filter_map(|(i, f)| {
-            let pid = f.pid?;
-            let twin = frames
-                .iter()
-                .filter(|g| g.pid == f.pid && g.name == f.name)
-                .nth(1);
-            let mut of = clients
-                .iter()
-                .filter(|(p, title, _)| *p == pid && *title == f.name);
-            match (of.next(), of.next(), twin) {
-                (Some((_, _, rect)), None, None) => Some((i, *rect)),
-                _ => None,
-            }
-        })
-        .collect();
-    for (i, rect) in found {
-        frames[i].bounds = Some(rect);
+    for i in 0..frames.len() {
+        let f = &frames[i];
+        let twins = frames.iter().filter(|g| g.pid == f.pid && g.name == f.name);
+        let mut of = clients
+            .iter()
+            .filter(|(p, title, _)| f.pid == Some(*p) && *title == f.name);
+        if wants(f)
+            && twins.count() == 1
+            && let (Some((_, _, rect)), None) = (of.next(), of.next())
+        {
+            frames[i].bounds = Some(*rect);
+        }
     }
 }
 
@@ -282,31 +273,22 @@ fn settle_active(frames: &mut [Frame], pid: Option<u32>, title: &str, twin: Opti
         }
         return;
     }
-    let named = if title.is_empty() {
-        0
-    } else {
-        frames
-            .iter()
-            .filter(|f| f.pid == Some(pid) && f.title == title)
-            .count()
+    let named: Vec<usize> = (0..frames.len())
+        .filter(|&i| !title.is_empty() && frames[i].pid == Some(pid) && frames[i].title == title)
+        .collect();
+    let stale = || named.iter().copied().filter(|&i| frames[i].stale);
+    let front = match (&named[..], twin) {
+        ([one], _) => Some(*one),
+        (_, Some(id)) => named.iter().copied().find(|&i| frames[i].id == id),
+        _ => stale()
+            .find(|&i| frames[i].active)
+            .or_else(|| stale().next()),
     };
-    let twins = || {
-        frames
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.pid == Some(pid) && f.title == title && f.stale)
-    };
-    let held = twin
-        .is_none()
-        .then(|| twins().find(|(_, f)| f.active).or_else(|| twins().next()))
-        .flatten()
-        .map(|(i, _)| i);
     for (i, f) in frames.iter_mut().enumerate() {
-        let own = f.pid == Some(pid);
-        f.active = match named {
-            0 => f.active && own,
-            1 => own && f.title == title,
-            _ => own && f.title == title && (twin == Some(f.id.as_str()) || held == Some(i)),
+        f.active = if named.is_empty() {
+            f.active && f.pid == Some(pid)
+        } else {
+            front == Some(i)
         };
     }
 }

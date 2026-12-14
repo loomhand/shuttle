@@ -1229,18 +1229,14 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         };
         let mut note = None;
         let mut terminal = false;
-        let lines = text.split('\n').count();
-        let ended = text
-            .rsplit('\n')
-            .next()
-            .is_some_and(|l| l.trim_end_matches('\r').is_empty());
+        let split: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+        let (lines, ended) = (split.len(), split.last().is_some_and(|l| l.is_empty()));
         let watched = raised.filter(|_| lines > 2 || (lines == 2 && !ended));
         let mut front: Option<String> = None;
         let mut moved = None;
         let mut budget = ANSWER_WAIT;
         let mut blind = false;
-        let mut after_blank = false;
-        for (i, line) in text.split('\n').enumerate() {
+        for (i, &line) in split.iter().enumerate() {
             let mut returned = false;
             let mut closed = false;
             let mut part = 0;
@@ -1248,7 +1244,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 let mut checked = false;
                 if i >= 2
                     && !blind
-                    && !after_blank
+                    && !split[i - 1].is_empty()
                     && let (Some(w), Some(f)) = (watched, &front)
                 {
                     match self.answered_move(w, Some(f), &mut budget).await {
@@ -1267,7 +1263,6 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 } else if !checked {
                     self.raise(raised).await?;
                 }
-                let line = line.trim_end_matches('\r');
                 if i > 0 {
                     self.send("press_key", json!({"key": "return"}), to, &mut note)
                         .await
@@ -1361,34 +1356,26 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 Ok(())
             }
             .await;
-            after_blank = line.trim_end_matches('\r').is_empty();
-            let n = || line.trim_end_matches('\r').chars().count();
-            sent.map_err(|e| match (i, returned) {
-                (_, true) if part > 0 => format!(
-                    "{i} of {lines} lines and the Return after line {i} were typed, then this stopped the rest: {part} of the {} characters of the next line were typed, then {e}",
-                    n()
-                ),
-                (0, _) if part > 0 && lines > 1 => format!(
-                    "{part} of the {} characters of line 1 were typed, then this stopped the rest: {e}",
-                    n()
-                ),
-                (0, _) if part > 0 => {
-                    format!("{part} of the {} characters were typed, then this stopped the rest: {e}", n())
+            sent.map_err(|e| {
+                let n = line.chars().count();
+                let typed = match (i, returned) {
+                    (0, _) if part == 0 => return e,
+                    (0, _) if lines > 1 => format!("{part} of the {n} characters of line 1"),
+                    (0, _) => format!("{part} of the {n} characters"),
+                    (_, true) => format!("{i} of {lines} lines and the Return after line {i}"),
+                    _ => format!("{i} of {lines} lines"),
+                };
+                if let Some(why) = moved {
+                    return format!("{typed} were typed, then {why}, so the rest were not sent");
                 }
-                (0, _) => e,
-                (_, false) if let Some(why) = moved => format!(
-                    "{i} of {lines} lines were typed, then {why}, so the rest were not sent"
-                ),
-                (_, true) if let Some(why) = moved => format!(
-                    "{i} of {lines} lines and the Return after line {i} were typed, then {why}, so the rest were not sent"
-                ),
-                (_, true) => format!(
-                    "{i} of {lines} lines and the Return after line {i} were typed, then this stopped the rest: {e}"
-                ),
-                _ if closed => format!(
-                    "{i} of {lines} lines were typed, then this stopped the rest: the window closed while the Return after the last typed line was sent, so that Return may have reached it: {e}"
-                ),
-                _ => format!("{i} of {lines} lines were typed, then this stopped the rest: {e}"),
+                let e = if returned && part > 0 {
+                    format!("{part} of the {n} characters of the next line were typed, then {e}")
+                } else if closed {
+                    format!("the window closed while the Return after the last typed line was sent, so that Return may have reached it: {e}")
+                } else {
+                    e
+                };
+                format!("{typed} were typed, then this stopped the rest: {e}")
             })
             .map_err(|e| into_password_field(e, focus.as_ref().is_some_and(|f| f.2)))?;
         }
@@ -1686,7 +1673,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         if window.is_none() && pid.is_none() {
             return Ok(None);
         }
-        let mut listed = self.call("list_windows", json!({})).await?;
+        let listed = self.driver_windows(json!({})).await?;
         let (_, w) = self.input_listed(&listed, window, pid, None).await?;
         let key = window_key(&w)?;
         let reads = window.is_some()
@@ -1697,11 +1684,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             Some(_) => self.desk_point(&w, at).await?,
             None => self.inside(&w, at).await?,
         };
-        let all = match listed["structuredContent"]["windows"].take() {
-            Value::Array(windows) => windows,
-            _ => Vec::new(),
-        };
-        Ok(Some((w, point, (!reads).then_some(all))))
+        Ok(Some((w, point, (!reads).then_some(listed))))
     }
 
     async fn inside(&self, w: &Value, (x, y): (f64, f64)) -> Result<(f64, f64), String> {
@@ -1752,12 +1735,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 Ok((frame, bounds))
             })
             .await?;
-        let listed = self.call("list_windows", json!({})).await?;
-        let raw = listed["structuredContent"]["windows"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice);
+        let listed = self.driver_windows(json!({})).await?;
         let picked;
-        let mut same = framed(&frame, raw, TITLE_TIERS);
+        let mut same = framed(&frame, &listed, TITLE_TIERS);
         if frame.number.is_none() {
             if same.is_empty() {
                 picked = self
@@ -2540,13 +2520,15 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     }
 
     async fn on_screen(&self) -> Result<Vec<Value>, String> {
-        let mut listed = self
-            .call("list_windows", json!({"on_screen_only": true}))
-            .await?;
-        let Value::Array(windows) = listed["structuredContent"]["windows"].take() else {
-            return Ok(Vec::new());
-        };
-        Ok(windows)
+        self.driver_windows(json!({"on_screen_only": true})).await
+    }
+
+    async fn driver_windows(&self, req: Value) -> Result<Vec<Value>, String> {
+        let mut listed = self.call("list_windows", req).await?;
+        Ok(match listed["structuredContent"]["windows"].take() {
+            Value::Array(windows) => windows,
+            _ => Vec::new(),
+        })
     }
 
     async fn pixels(&self, w: &Under) -> Result<Option<(f64, f64)>, String> {
@@ -2642,7 +2624,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         window: Option<&str>,
         pid: Option<u32>,
     ) -> Result<(Frame, Value, usize), String> {
-        let listed = self.call("list_windows", json!({})).await?;
+        let listed = self.driver_windows(json!({})).await?;
         self.pick_listed(&listed, window, pid, true).await
     }
 
@@ -2652,13 +2634,13 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         pid: Option<u32>,
         way_out: Option<&str>,
     ) -> Result<(Frame, Value), String> {
-        let listed = self.call("list_windows", json!({})).await?;
+        let listed = self.driver_windows(json!({})).await?;
         self.input_listed(&listed, window, pid, way_out).await
     }
 
     async fn input_listed(
         &self,
-        listed: &Value,
+        listed: &[Value],
         window: Option<&str>,
         pid: Option<u32>,
         way_out: Option<&str>,
@@ -2692,12 +2674,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 Ok((f, twinned))
             })
             .await?;
-        let listed = self.call("list_windows", json!({})).await?;
-        let raw = listed["structuredContent"]["windows"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice);
-        let same = framed(&f, raw, TITLE_TIERS);
-        let contained = f.number.is_none() && framed(&f, raw, TITLE_TIERS - 1).is_empty();
+        let listed = self.driver_windows(json!({})).await?;
+        let same = framed(&f, &listed, TITLE_TIERS);
+        let contained = f.number.is_none() && framed(&f, &listed, TITLE_TIERS - 1).is_empty();
         let fit = if same.len() > 1 || contained || (twinned && f.number.is_none()) {
             let root = id.to_owned();
             let frame = self
@@ -2730,16 +2709,16 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     /// The driver window titled like `window` or of `pid`, as a frame and as the driver lists it, with how many listed windows its title picks among.
     async fn pick_listed(
         &self,
-        listed: &Value,
+        listed: &[Value],
         window: Option<&str>,
         pid: Option<u32>,
         by_title: bool,
     ) -> Result<(Frame, Value, usize), String> {
-        let all = listed["structuredContent"]["windows"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice);
         let mac = self.os == Os::Mac;
-        let raw: Vec<&Value> = all.iter().filter(|w| !mac || pickable(w, all)).collect();
+        let raw: Vec<&Value> = listed
+            .iter()
+            .filter(|w| !mac || pickable(w, listed))
+            .collect();
         let mut windows: Vec<Frame> = raw
             .iter()
             .map(|w| Frame {
@@ -12328,7 +12307,8 @@ pub(crate) mod tests {
     impl Access for Stub {
         fn focused(&mut self, frame: &Frame, within: Duration) -> Result<Option<String>, String> {
             if !self.stalled {
-                return crate::model::focused_by_tree(self, frame);
+                let nodes = self.tree(frame, Extras::default())?.nodes;
+                return Ok(nodes.into_iter().find(|n| n.has("focused")).map(|n| n.id));
             }
             self.budgets.push(within);
             std::thread::sleep(within);

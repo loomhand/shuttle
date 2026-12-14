@@ -389,10 +389,7 @@ impl<H: Handler> Daemon<H> {
             return Output::error(STOPPED);
         }
         if call.tool == "usage" {
-            return self
-                .usage(call.args)
-                .await
-                .map_or_else(Output::error, Output::text);
+            return answered(self.usage(call.args).await);
         }
         let models = match &self.models {
             Ok(m) => m,
@@ -403,23 +400,15 @@ impl<H: Handler> Daemon<H> {
         }
         let tool = call.tool.as_str();
         if matches!(tool, "record_start" | "record_note" | "record_stop") {
-            return self
-                .record_call(&call.agent_id, tool, call.args)
-                .await
-                .map_or_else(Output::error, Output::text);
+            return answered(self.record_call(&call.agent_id, tool, call.args).await);
         }
         if tool == "gui_plan" || tool == "script_run" || self.plugin(tool).is_some() {
-            return self
-                .run(tool, call.args, &call.agent_id)
-                .await
-                .map_or_else(Output::error, Output::text);
+            return answered(self.run(tool, call.args, &call.agent_id).await);
         }
         let mut halted = self.halted.subscribe();
         let out = async {
             match call.tool.as_str() {
-                t if t.starts_with("model_") => Self::model(models, t, call.args)
-                    .await
-                    .map_or_else(Output::error, Output::text),
+                t if t.starts_with("model_") => answered(Self::model(models, t, call.args).await),
                 t if ACTIONS.contains(&t) || t == COMPUTER_ACT => self.act(call).await,
                 _ => self.desk.answer(call).await,
             }
@@ -711,6 +700,10 @@ fn step(a: &Value) -> String {
 
 fn encode<T: Serialize>(v: &T) -> Result<String, String> {
     serde_json::to_string(v).map_err(|e| format!("encode reply: {e}"))
+}
+
+fn answered(reply: Result<String, String>) -> Output {
+    reply.map_or_else(Output::error, Output::text)
 }
 
 #[cfg(test)]
