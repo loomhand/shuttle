@@ -1,29 +1,19 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 
-import { BUILD, daemon, gray, onDevice } from './daemon.mts'
+import { BUILD, daemon, gray, onDevice, pattern, usage } from './daemon.mts'
+import type { Call, Reply } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 import { cut, png, unpng } from '../lib/png.mts'
 
 type Part = string | { image_url?: { url: string } }
 type Seen = { shots: Record<string, unknown>[]; asked: string[]; images: number[][]; tones: number[]; grounds: unknown[]; prompts: string[]; clicks: string[]; pressed: string[] }
 
-const usage = { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }
 const bounds = [-1416, 0, 846, 774]
 const win = { id: '1/1', title: 'Portal', role: 'window', pid: process.pid, active: true, bounds }
 const root = { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: 'Portal', states: ['showing'] }
 const own = { window: 'Portal', pid: process.pid }
-
-function pattern(w: number, h: number, at: [number, number]): Buffer {
-  const px = Buffer.alloc(w * h * 4, 200)
-  let seed = 7
-  for (let y = 0; y < 60; y++) for (let x = 0; x < 120; x++) {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff
-    const i = ((at[1] + y) * w + at[0] + x) * 4
-    px[i] = px[i + 1] = px[i + 2] = seed % 256
-  }
-  return png(w, h, 6, 4, px)
-}
+const mousepad = { id: '6/1', title: 'notes.txt - Mousepad', role: 'window', pid: process.pid, active: true }
 
 function size(b64: string): number[] {
   const p = unpng(Buffer.from(b64, 'base64'))
@@ -66,6 +56,23 @@ async function second(t: TestContext, o: { nodes?: unknown[]; window?: Buffer; r
   return seen
 }
 
+async function pad(t: TestContext, w: { id: string; title: string }, [width, height]: [number, number], answer: (c: Call) => Reply | undefined): Promise<string[]> {
+  const clicks: string[] = []
+  await daemon(t, (c) => {
+    const own = answer(c)
+    if (own !== undefined) return own
+    if (c.tool === 'desk_windows') return JSON.stringify([w])
+    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: w, truncated: false, nodes: [{ ref: 0, id: w.id, parent: -1, depth: 0, role: 'window', name: w.title, states: ['showing'] }] })
+    if (c.tool === 'desk_screen') return JSON.stringify({ width, height })
+    if (c.tool === 'desk_shot') return { text: '{"ok":true}', image: gray(Number(c.args.w ?? width), Number(c.args.h ?? height)).toString('base64') }
+    if (c.tool === 'desk_at') return JSON.stringify({ found: { ref: 1, id: `${w.id}/2`, parent: 0, depth: 1, role: 'image', name: '', states: [] }, path: [{ id: w.id, role: 'window', name: w.title }], pid: process.pid })
+    if (c.tool === 'model_decide') return JSON.stringify({ answers: { on: { probability: 0.95 } }, served: { model: 'm', build: BUILD, id: null }, usage })
+    if (c.tool === 'desk_click') clicks.push(`${c.args.x},${c.args.y}`)
+    return '{"ok":true}'
+  })
+  return clicks
+}
+
 test('an expect on a window of a second display checks the shot of that window alone, and says the image is the window', { skip: process.platform !== 'darwin' }, async (t) => {
   const seen = await second(t, { truth: 0.2 })
   const r = await main({ steps: [{ expect: 'the text is bold' }] })
@@ -83,35 +90,16 @@ test('an expect on a window wholly on the main display checks the screen shot, a
 })
 
 test('an expect checked on the screen shot names the plan window and its app in the prompt', async (t) => {
-  const asked: string[] = []
-  const here = { ...win, app: 'Pages', bounds: [0, 0, 640, 774] }
-  const other = { id: '7/1', title: 'Notes', role: 'window', pid: 4242, active: false, app: 'Notes', bounds: [640, 0, 640, 774] }
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([here, other])
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: here, truncated: false, nodes: [root] })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(1280, 800).toString('base64') }
-    if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "it shows"}', usage }) }
-    return '{"ok":true}'
-  })
+  const ws = [{ ...win, app: 'Pages', bounds: [0, 0, 640, 774] }, { id: '7/1', title: 'Notes', role: 'window', pid: 4242, active: false, app: 'Notes', bounds: [640, 0, 640, 774] }]
+  const { asked } = await fresh(t, () => ws, ws)
   const r = await main({ steps: [{ expect: 'the text is bold' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.equal(asked[0], 'You check the state of the app window "Portal" of the app "Pages", with its menus and pop-ups, on a computer screen that can show other windows too.\nCondition: the text is bold\n{"ok": true or false, "why": "one short sentence"}\nAnswer with one JSON object and nothing else.')
 })
 
 test('an expect checked on the screen shot names an untitled dialog by its role and app in the prompt', async (t) => {
-  const asked: string[] = []
   const dialog = { id: '5/1', title: '', role: 'dialog', pid: process.pid, active: true, app: 'Pages', bounds: [100, 100, 400, 200] }
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([dialog])
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: dialog, truncated: false, nodes: [{ ...root, id: '5/1', role: 'dialog', name: '' }] })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(1280, 800).toString('base64') }
-    if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "it shows"}', usage }) }
-    return '{"ok":true}'
-  })
+  const { asked } = await fresh(t, () => [dialog], [dialog], { nodes: [{ ...root, id: '5/1', role: 'dialog', name: '' }] })
   const r = await main({ steps: [{ expect: 'the text is bold' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.match(asked[0] ?? '', /^You check the state of the untitled dialog of the app "Pages", with its menus and pop-ups, on a computer screen that can show other windows too\.\nCondition: the text is bold\n/)
@@ -255,18 +243,8 @@ test('an expect on an Android device checks the device shot, which takes no wind
 })
 
 test('an expect whose window gets a same-titled twin before the shot checks the screen, not a shot by title', async (t) => {
-  const shots: Record<string, unknown>[] = []; const asked: string[] = []
-  let twin = false
   const here = { ...win, bounds: [0, 0, 846, 774] }
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify(twin ? [here, { ...here, id: '2/1', active: false }] : [here])
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: here, truncated: false, nodes: [root] })
-    if (tool === 'model_decide') { twin = true; return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage }) }
-    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: gray(1280, 800).toString('base64') } }
-    if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "it shows"}', usage }) }
-    return '{"ok":true}'
-  })
+  const { shots, asked } = await fresh(t, () => [here, { ...here, id: '2/1', active: false }], [here])
   const r = await main({ steps: [{ expect: 'the text is bold' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(shots, [{}])
@@ -302,19 +280,12 @@ test('grounding on a window on the main display that moves after the screen shot
 
 test('grounding on a window that moves while the model grounds its target grounds again and clicks the target where it is now, and stops when it moves again', async (t) => {
   for (const moves of [1, 2]) {
-    const clicks: string[] = []; const grounds: number[] = []
-    let at = [100, 50, 640, 480]
-    const pad = { id: '6/1', title: 'notes.txt - Mousepad', role: 'window', pid: process.pid, active: true }
-    await daemon(t, ({ tool, args }) => {
-      if (tool === 'desk_windows') return JSON.stringify([{ ...pad, bounds: at }])
-      if (tool === 'desk_snapshot') return JSON.stringify({ window: { ...pad, bounds: at }, truncated: false, nodes: [{ ref: 0, id: '6/1', parent: -1, depth: 0, role: 'window', name: pad.title, states: ['showing'] }] })
-      if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-      if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(Number(args.w ?? 1280), Number(args.h ?? 800)).toString('base64') }
-      if (tool === 'model_ground') { const x = (at[0] ?? 0) + 320; grounds.push(x); if (grounds.length <= moves) at = [x - 170, 50, 640, 480]; return JSON.stringify({ x, y: 290, usage }) }
-      if (tool === 'desk_at') return JSON.stringify({ found: { ref: 1, id: '6/2', parent: 0, depth: 1, role: 'image', name: '', states: [] }, path: [{ id: '6/1', role: 'window', name: pad.title }], pid: process.pid })
-      if (tool === 'model_decide') return JSON.stringify({ answers: { on: { probability: 0.95 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-      if (tool === 'desk_click') clicks.push(`${args.x},${args.y}`)
-      return '{"ok":true}'
+    const grounds: number[] = []
+    const w = { ...mousepad, bounds: [100, 50, 640, 480] }
+    const clicks = await pad(t, w, [1280, 800], ({ tool }) => {
+      if (tool !== 'model_ground') return undefined
+      const x = (w.bounds[0] ?? 0) + 320; grounds.push(x); if (grounds.length <= moves) w.bounds = [x - 170, 50, 640, 480]
+      return JSON.stringify({ x, y: 290, usage })
     })
     const r = await main({ steps: [{ click: 'the Save button' }] })
     assert.deepEqual(grounds, [420, 570], `${moves}`)
@@ -334,25 +305,18 @@ test('grounding on a window that moves so far while the model grounds its target
     [2, false, [250, 850], stop, []],
     [1, true, [250], stop, []],
   ] as const) {
-    const clicks: string[] = []; const grounds: number[] = []
+    const grounds: number[] = []
     const places = [[600, 50, 500, 400], [0, 50, 500, 400]]
-    let at: number[] | null = [0, 50, 500, 400]
-    const pad = { id: '6/1', title: 'notes.txt - Mousepad', role: 'window', pid: process.pid, active: true }
-    const inside = (x: number) => !!at && x >= (at[0] ?? 0) && x < (at[0] ?? 0) + (at[2] ?? 0)
-    await daemon(t, ({ tool, args }) => {
-      if (tool === 'desk_windows') return JSON.stringify(at ? [{ ...pad, bounds: at }] : [])
-      if (tool === 'desk_snapshot') return JSON.stringify({ window: { ...pad, bounds: at }, truncated: false, nodes: [{ ref: 0, id: '6/1', parent: -1, depth: 0, role: 'window', name: pad.title, states: ['showing'] }] })
-      if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-      if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(Number(args.w ?? 1280), Number(args.h ?? 800)).toString('base64') }
+    const w = { ...mousepad, bounds: [0, 50, 500, 400] }; let open = true
+    const inside = (x: number) => open && x >= (w.bounds[0] ?? 0) && x < (w.bounds[0] ?? 0) + (w.bounds[2] ?? 0)
+    const clicks = await pad(t, w, [1280, 800], ({ tool, args }) => {
+      if (tool === 'desk_windows' && !open) return '[]'
       if (tool === 'model_ground') {
-        const x = moves ? (at?.[0] ?? 0) + 250 : 900; grounds.push(x)
-        if (grounds.length <= moves) at = gone ? null : places.shift() ?? at
+        const x = moves ? (w.bounds[0] ?? 0) + 250 : 900; grounds.push(x)
+        if (grounds.length <= moves) { open = !gone; w.bounds = places.shift() ?? w.bounds }
         return JSON.stringify({ x, y: 290, usage })
       }
-      if (tool === 'desk_at') return JSON.stringify(inside(Number(args.x)) ? { found: { ref: 1, id: '6/2', parent: 0, depth: 1, role: 'image', name: '', states: [] }, path: [{ id: '6/1', role: 'window', name: pad.title }], pid: process.pid } : { found: { ref: 1, id: '9/2', parent: 0, depth: 1, role: 'image', name: '', states: [] }, path: [{ id: '9/1', role: 'window', name: 'Desktop' }], pid: 1 })
-      if (tool === 'model_decide') return JSON.stringify({ answers: { on: { probability: 0.95 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-      if (tool === 'desk_click') clicks.push(`${args.x},${args.y}`)
-      return '{"ok":true}'
+      return tool === 'desk_at' && !inside(Number(args.x)) ? JSON.stringify({ found: { ref: 1, id: '9/2', parent: 0, depth: 1, role: 'image', name: '', states: [] }, path: [{ id: '9/1', role: 'window', name: 'Desktop' }], pid: 1 }) : undefined
     })
     const r = await main({ steps: [{ click: 'the Save button' }] })
     const label = `${moves} ${gone} ${JSON.stringify(r)}`
@@ -363,18 +327,12 @@ test('grounding on a window that moves so far while the model grounds its target
 })
 
 test('grounding stops without a click when the window list read before the click marks the window stale with its old bounds', async (t) => {
-  const clicks: string[] = []; let grounded = false
-  const pad = { id: '6/1', title: 'notes.txt - Mousepad', role: 'window', pid: process.pid, active: true, bounds: [100, 50, 640, 480] }
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([grounded ? { ...pad, stale: true } : pad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: pad, truncated: false, nodes: [{ ref: 0, id: '6/1', parent: -1, depth: 0, role: 'window', name: pad.title, states: ['showing'] }] })
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(Number(args.w ?? 1280), Number(args.h ?? 800)).toString('base64') }
+  let grounded = false
+  const w = { ...mousepad, bounds: [100, 50, 640, 480] }
+  const clicks = await pad(t, w, [1280, 800], ({ tool }) => {
+    if (tool === 'desk_windows' && grounded) return JSON.stringify([{ ...w, stale: true }])
     if (tool === 'model_ground') { grounded = true; return JSON.stringify({ x: 420, y: 290, usage }) }
-    if (tool === 'desk_at') return JSON.stringify({ found: { ref: 1, id: '6/2', parent: 0, depth: 1, role: 'image', name: '', states: [] }, path: [{ id: '6/1', role: 'window', name: pad.title }], pid: process.pid })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { on: { probability: 0.95 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_click') clicks.push(`${args.x},${args.y}`)
-    return '{"ok":true}'
+    return undefined
   })
   const r = await main({ steps: [{ click: 'the Save button' }] })
   assert.match(r.escalate?.reason ?? '', /^"notes.txt - Mousepad" did not answer the window list in time, so where it is now is unknown and nothing was clicked/, JSON.stringify(r))
@@ -388,18 +346,9 @@ test('grounding again after a window off the main display moved takes the screen
 })
 
 test('an expect while an untitled popup of the plan window is in front checks the screen, which shows the popup', async (t) => {
-  const shots: Record<string, unknown>[] = []; const asked: string[] = []
   const popup = { id: '9/1', title: '', role: 'window', pid: process.pid, active: true, bounds: [100, 120, 300, 200] }
-  const here = { ...win, bounds: [0, 0, 846, 774] }
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([popup, { ...here, active: false }])
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: here, truncated: false, nodes: [root] })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: gray(1280, 800).toString('base64') } }
-    if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "the suggestions show apple"}', usage }) }
-    return '{"ok":true}'
-  })
+  const ws = [popup, { ...win, active: false, bounds: [0, 0, 846, 774] }]
+  const { shots, asked } = await fresh(t, () => ws, ws)
   const r = await main({ steps: [{ expect: "the suggestions show 'apple'" }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(shots, [{}])
@@ -407,21 +356,13 @@ test('an expect while an untitled popup of the plan window is in front checks th
 })
 
 test('a recorded point fallback places its point by where the window is now, not where it was at the step start', async (t) => {
-  const clicks: string[] = []
-  let at = [0, 0, 800, 600]
-  const pad = { id: '3/1', title: 'Canvas', role: 'window', pid: process.pid, active: true }
+  const w = { id: '3/1', title: 'Canvas', role: 'window', pid: process.pid, active: true, bounds: [0, 0, 800, 600] }
   const hit = { ref: 1, id: '3/2', parent: 0, depth: 1, role: 'button', name: 'Green', states: [] }
   const page = { ref: 1, id: '3/3', parent: 0, depth: 1, role: 'document', name: '', states: [] }
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([{ ...pad, bounds: at }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: pad, truncated: false, nodes: [{ ref: 0, id: '3/1', parent: -1, depth: 0, role: 'window', name: 'Canvas', states: ['showing'] }] })
-    if (tool === 'desk_screen') return '{"width":800,"height":600}'
-    if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(Number(args.w ?? 800), Number(args.h ?? 600)).toString('base64') }
-    if (tool === 'model_ground') { at = [100, 50, 800, 600]; return JSON.stringify({ x: 500, y: 300, usage }) }
+  const clicks = await pad(t, w, [800, 600], ({ tool, args }) => {
+    if (tool === 'model_ground') { w.bounds = [100, 50, 800, 600]; return JSON.stringify({ x: 500, y: 300, usage }) }
     if (tool === 'desk_at') return JSON.stringify({ found: args.x === 260 && args.y === 180 ? hit : page, path: [{ id: '3/1', role: 'window', name: 'Canvas' }], pid: process.pid })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { on: { probability: 0.95 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_click') clicks.push(`${args.x},${args.y}`)
-    return '{"ok":true}'
+    return undefined
   })
   const r = await main({ steps: [{ click: 'the Green button', recorded: { text: 'the Green button', at: [160, 130], size: [800, 600] } }] })
   assert.equal(r.ok, true, JSON.stringify(r))
@@ -429,20 +370,15 @@ test('a recorded point fallback places its point by where the window is now, not
 })
 
 test('a recorded point fallback is skipped when the window list repeats the window as stale', async (t) => {
-  const clicks: string[] = []; let grounded = false
-  const pad = { id: '3/1', title: 'Canvas', role: 'window', pid: process.pid, active: true, bounds: [0, 0, 800, 600] }
+  let grounded = false
+  const w = { id: '3/1', title: 'Canvas', role: 'window', pid: process.pid, active: true, bounds: [0, 0, 800, 600] }
   const other = { ref: 1, id: '3/4', parent: 0, depth: 1, role: 'button', name: 'Red', states: [] }
   const page = { ref: 1, id: '3/3', parent: 0, depth: 1, role: 'document', name: '', states: [] }
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([grounded ? { ...pad, stale: true } : pad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: pad, truncated: false, nodes: [{ ref: 0, id: '3/1', parent: -1, depth: 0, role: 'window', name: 'Canvas', states: ['showing'] }] })
-    if (tool === 'desk_screen') return '{"width":800,"height":600}'
-    if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(Number(args.w ?? 800), Number(args.h ?? 600)).toString('base64') }
+  const clicks = await pad(t, w, [800, 600], ({ tool, args }) => {
+    if (tool === 'desk_windows' && grounded) return JSON.stringify([{ ...w, stale: true }])
     if (tool === 'model_ground') { grounded = true; return JSON.stringify({ x: 500, y: 300, usage }) }
     if (tool === 'desk_at') return JSON.stringify({ found: args.x === 160 && args.y === 130 ? other : page, path: [{ id: '3/1', role: 'window', name: 'Canvas' }], pid: process.pid })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { on: { probability: 0.95 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_click') clicks.push(`${args.x},${args.y}`)
-    return '{"ok":true}'
+    return undefined
   })
   const r = await main({ steps: [{ click: 'the Green button', recorded: { text: 'the Green button', at: [160, 130], size: [800, 600] } }] })
   assert.equal(r.ok, false, JSON.stringify(r))
@@ -461,16 +397,7 @@ test('a state check crops the control from the window where the window list plac
 })
 
 test('an expect whose window retitles itself before the shot shoots it by its current title', { skip: process.platform !== 'darwin' }, async (t) => {
-  const shots: Record<string, unknown>[] = []; const asked: string[] = []
-  let title = 'Portal'
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([{ ...win, title }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: [root] })
-    if (tool === 'model_decide') { title = 'Portal - edited'; return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage }) }
-    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: gray(846, 774).toString('base64') } }
-    if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "it shows"}', usage }) }
-    return '{"ok":true}'
-  })
+  const { shots, asked } = await fresh(t, () => [{ ...win, title: 'Portal - edited' }], [win], { image: gray(846, 774) })
   const r = await main({ steps: [{ expect: 'the text is bold' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(shots, [{ window: 'Portal - edited', pid: process.pid }])
@@ -478,18 +405,8 @@ test('an expect whose window retitles itself before the shot shoots it by its cu
 })
 
 test('an expect while an untitled window of the app covers a plan window off the main display stops as unverifiable, and a titled one beside it keeps the window shot', { skip: process.platform !== 'darwin' }, async (t) => {
-  const shots: Record<string, unknown>[] = []
   let other = { id: '9/1', title: '', role: 'window', pid: process.pid, active: false, bounds: [-1316, 120, 300, 200] }
-  const here = win
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([other, here])
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: here, truncated: false, nodes: [root] })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: gray(846, 774).toString('base64') } }
-    if (tool === 'model_ask') return JSON.stringify({ text: '{"ok": true, "why": "it shows"}', usage })
-    return '{"ok":true}'
-  })
+  const { shots } = await fresh(t, () => [other, win], [other, win], { image: gray(846, 774) })
   const list = await main({ steps: [{ expect: "the suggestions show 'apple'" }] })
   assert.equal(list.escalate?.reason, "the condition cannot be checked: the screen shot of the main display cannot show every window the check needs: the suggestions show 'apple'")
   other = { ...other, title: 'Untitled 2', bounds: [-1390, 20, 846, 774] }
@@ -499,25 +416,16 @@ test('an expect while an untitled window of the app covers a plan window off the
 })
 
 test('a window that moves after its shot and whose next shot fails never takes a click at its old place', { skip: process.platform !== 'darwin' }, async (t) => {
-  const clicks: string[] = []
-  let at = [-900, 0, 800, 600]; let shots = 0
-  const pad = { id: '4/1', title: 'Sketch', role: 'window', pid: process.pid, active: true }
+  let shots = 0
+  const w = { id: '4/1', title: 'Sketch', role: 'window', pid: process.pid, active: true, bounds: [-900, 0, 800, 600] }
   const crop = cut(unpng(pattern(800, 600, [100, 100])), 60, 80, 200, 100, 1).toString('base64')
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([{ ...pad, bounds: at }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: pad, truncated: false, nodes: [{ ref: 0, id: '4/1', parent: -1, depth: 0, role: 'window', name: 'Sketch', states: ['showing'] }] })
-    if (tool === 'desk_screen') return '{"width":800,"height":600}'
-    if (tool === 'desk_shot' && args.window !== undefined && args.w === undefined) {
-      shots += 1
-      if (shots > 1) return { text: 'the window shot failed', error: true }
-      at = [-800, 50, 800, 600]
-    }
-    if (tool === 'desk_shot') return { text: '{"ok":true}', image: gray(Number(args.w ?? 800), Number(args.h ?? 600)).toString('base64') }
+  const clicks = await pad(t, w, [800, 600], ({ tool, args }) => {
     if (tool === 'model_ground') return JSON.stringify({ x: 500, y: 300, usage })
-    if (tool === 'desk_at') return JSON.stringify({ found: { ref: 1, id: '4/2', parent: 0, depth: 1, role: 'image', name: '', states: [] }, path: [{ id: '4/1', role: 'window', name: 'Sketch' }], pid: process.pid })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { on: { probability: 0.95 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_click') clicks.push(`${args.x},${args.y}`)
-    return '{"ok":true}'
+    if (tool !== 'desk_shot' || args.window === undefined || args.w !== undefined) return undefined
+    shots += 1
+    if (shots > 1) return { text: 'the window shot failed', error: true }
+    w.bounds = [-800, 50, 800, 600]
+    return undefined
   })
   await main({ steps: [{ click: 'the Green button', recorded: { text: 'the Green button', crop, at: [160, 130], size: [800, 600] } }] })
   assert.ok(!clicks.includes('-740,130'), JSON.stringify(clicks))
@@ -557,18 +465,9 @@ test('a state check whose window closed before the read stops and crops no scree
 })
 
 test('an expect that would fall back to the main display while its window is on another one, wholly or in part, stops as unverifiable', { skip: process.platform !== 'darwin' }, async (t) => {
-  const shots: Record<string, unknown>[] = []; const asked: string[] = []
   let at = bounds
-  await daemon(t, ({ tool, args }) => {
-    const popup = { id: '9/1', title: '', role: 'window', pid: process.pid, active: false, bounds: [(at[0] ?? 0) + 116, 120, 300, 200] }
-    if (tool === 'desk_windows') return JSON.stringify([popup, { ...win, bounds: at }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: [root] })
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: gray(1280, 800).toString('base64') } }
-    if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "it is gone"}', usage }) }
-    return '{"ok":true}'
-  })
+  const ws = () => [{ id: '9/1', title: '', role: 'window', pid: process.pid, active: false, bounds: [(at[0] ?? 0) + 116, 120, 300, 200] }, { ...win, bounds: at }]
+  const { shots, asked } = await fresh(t, ws, ws())
   const r = await main({ steps: [{ expect: 'the completion list is gone' }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.match(r.escalate?.reason ?? '', /^the condition cannot be checked: the screen shot of the main display cannot show every window the check needs: the completion list is gone$/)
@@ -581,38 +480,18 @@ test('an expect that would fall back to the main display while its window is on 
 })
 
 test('an expect on a window that straddles the main display with a focused untitled popup over it stops as unverifiable', { skip: process.platform !== 'darwin' }, async (t) => {
-  const shots: Record<string, unknown>[] = []; const asked: string[] = []
   const here = { ...win, active: false, bounds: [-300, 100, 846, 774] }
-  const popup = { id: '9/1', title: '', role: 'window', pid: process.pid, active: true, bounds: [-100, 300, 300, 200] }
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([popup, here])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: here, truncated: false, nodes: [root] })
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: gray(1280, 800).toString('base64') } }
-    if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "the list shows apple"}', usage }) }
-    return '{"ok":true}'
-  })
+  const ws = [{ id: '9/1', title: '', role: 'window', pid: process.pid, active: true, bounds: [-100, 300, 300, 200] }, here]
+  const { shots, asked } = await fresh(t, () => ws, ws)
   const r = await main({ steps: [{ expect: "the suggestions show 'apple'" }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.equal(r.escalate?.reason, "the condition cannot be checked: the screen shot of the main display cannot show every window the check needs: the suggestions show 'apple'")
   assert.deepEqual([shots, asked], [[], []])
 })
 
-async function offMain(t: TestContext, before: number[], after: number[], popup: number[], focused = false) {
-  const shots: Record<string, unknown>[] = []; const asked: string[] = []
-  let moved = false
-  await daemon(t, ({ tool, args }) => {
-    const pop = { id: '9/1', title: '', role: 'window', pid: process.pid, active: moved && focused, bounds: popup }
-    if (tool === 'desk_windows') return JSON.stringify(moved ? [pop, { ...win, active: !focused, bounds: after }] : [{ ...win, bounds: before }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: [root] })
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'model_decide') { moved = true; return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage }) }
-    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: gray(1280, 800).toString('base64') } }
-    if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "it is gone"}', usage }) }
-    return '{"ok":true}'
-  })
-  return { shots, asked }
+function offMain(t: TestContext, before: number[], after: number[], popup: number[], focused = false) {
+  const pop = { id: '9/1', title: '', role: 'window', pid: process.pid, active: focused, bounds: popup }
+  return fresh(t, () => [pop, { ...win, active: !focused, bounds: after }], [{ ...win, bounds: before }])
 }
 
 test('an expect whose window moved off the main display during the tree check stops as unverifiable', { skip: process.platform !== 'darwin' }, async (t) => {
@@ -634,30 +513,23 @@ test('an expect on a straddling window whose popup lies wholly on another displa
 })
 
 test('an expect on a window off the main display that has a same-titled twin stops with the neutral reason', { skip: process.platform !== 'darwin' }, async (t) => {
-  const shots: Record<string, unknown>[] = []
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([win, { ...win, id: '2/1', active: false }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: [root] })
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage })
-    if (tool === 'desk_shot') shots.push(args)
-    return '{"ok":true}'
-  })
+  const ws = [win, { ...win, id: '2/1', active: false }]
+  const { shots } = await fresh(t, () => ws, ws)
   const r = await main({ steps: [{ expect: 'the text is bold' }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.equal(r.escalate?.reason, 'the condition cannot be checked: the screen shot of the main display cannot show every window the check needs: the text is bold')
   assert.deepEqual(shots, [])
 })
 
-async function fresh(t: TestContext, after: () => object[], first: object[] = [win]) {
+async function fresh(t: TestContext, after: () => object[], first: object[] = [win], { nodes = [root], image = gray(1280, 800) }: { nodes?: object[]; image?: Buffer } = {}) {
   const shots: Record<string, unknown>[] = []; const asked: string[] = []
   let read = false
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_windows') return JSON.stringify(read ? after() : first)
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: first[0], truncated: false, nodes: [root] })
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: first[0], truncated: false, nodes })
     if (tool === 'desk_screen') return '{"width":1280,"height":800}'
     if (tool === 'model_decide') { read = true; return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage }) }
-    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: gray(1280, 800).toString('base64') } }
+    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: image.toString('base64') } }
     if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "it shows"}', usage }) }
     return '{"ok":true}'
   })
@@ -694,17 +566,7 @@ test('an expect on a plan window on the main display while a sheet of another wi
 
 test('an expect whose window without bounds is listed again under another id keeps the screen shot', { skip: process.platform === 'darwin' }, async (t) => {
   const { bounds: _, ...bare } = win
-  const again = { ...bare, id: '1/2' }
-  const shots: Record<string, unknown>[] = []; const asked: string[] = []
-  let read = false
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([read ? again : bare])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: bare, truncated: false, nodes: [root] })
-    if (tool === 'model_decide') { read = true; return JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: BUILD, id: null }, usage }) }
-    if (tool === 'desk_shot') { shots.push(args); return { text: '{"ok":true}', image: gray(1280, 800).toString('base64') } }
-    if (tool === 'model_ask') { asked.push(String(args.prompt)); return JSON.stringify({ text: '{"ok": true, "why": "it shows"}', usage }) }
-    return '{"ok":true}'
-  })
+  const { shots, asked } = await fresh(t, () => [{ ...bare, id: '1/2' }], [bare])
   const r = await main({ steps: [{ expect: 'the text is bold' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual([shots, asked.length], [[{}], 1])
