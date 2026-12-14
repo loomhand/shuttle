@@ -4049,53 +4049,32 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn auto_input_refused_before_any_was_sent_fronts_its_window_and_runs_once_in_the_foreground()
      {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Ok(Apps),
-            Refuses(
-                Behind(Arc::clone(&calls)),
-                |t, _| t == "hotkey",
-                CLASS_REFUSED,
-            ),
-            Os::Windows,
-        )
-        .background(true)
-        .auto(true);
-        let v = ran(
-            &desk,
-            "desk_key",
-            json!({"keys": "ctrl+a", "window": "Untitled - Notepad"}),
-        )
-        .await;
-        assert_eq!(v["input"], "foreground", "{v}");
-        assert_eq!(
-            order(&calls),
-            ["hotkey background", "bring_to_front -", "hotkey desktop"]
-        );
-        assert_eq!(sent(&calls, "bring_to_front")[0]["window_id"], 1);
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let linux = Desk::new(
-            || Ok(Apps),
-            Refuses(
-                Behind(Arc::clone(&calls)),
-                |t, _| t == "hotkey",
-                CLASS_REFUSED,
-            ),
-            Os::Linux,
-        )
-        .background(true)
-        .auto(true);
-        linux
-            .run(
-                "desk_key",
-                json!({"keys": "ctrl+a", "window": "Untitled - Notepad"}),
+        for os in [Os::Windows, Os::Linux] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(
+                || Ok(Apps),
+                Refuses(
+                    Behind(Arc::clone(&calls)),
+                    |t, _| t == "hotkey",
+                    CLASS_REFUSED,
+                ),
+                os,
             )
-            .await
-            .unwrap();
-        assert_eq!(
-            order(&calls),
-            ["hotkey background", "bring_to_front -", "hotkey desktop"]
-        );
+            .background(true)
+            .auto(true);
+            let key = json!({"keys": "ctrl+a", "window": "Untitled - Notepad"});
+            let out = desk.run("desk_key", key).await;
+            assert!(out.is_ok(), "{os:?}: {out:?}");
+            let v: Value = serde_json::from_str(&out.unwrap().text).unwrap();
+            assert_eq!(v["input"], "foreground", "{os:?}: {v}");
+            assert_eq!(
+                order(&calls),
+                ["hotkey background", "bring_to_front -", "hotkey desktop"],
+                "{os:?}"
+            );
+            let raised = sent(&calls, "bring_to_front");
+            assert_eq!(raised[0]["window_id"], 1, "{os:?}");
+        }
     }
 
     #[tokio::test]
@@ -4625,7 +4604,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_type_whose_last_return_closes_its_window_is_not_checked_after_that_return() {
+    async fn a_type_whose_last_return_closes_its_window_is_not_checked_after_that_return_with_lf_or_crlf()
+     {
         static RETURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let closes = || {
             Ok(Stub {
@@ -4634,9 +4614,17 @@ pub(crate) mod tests {
                 ..Stub::default()
             })
         };
-        let (got, calls) = typed_lines(Os::Mac, closes, &RETURNS, "a\nreport\n").await;
-        got.unwrap();
-        assert_eq!(sent(&calls, "press_key").len(), 2);
+        for text in ["a\nreport\n", "a\r\nreport\r\n"] {
+            RETURNS.store(0, Ordering::SeqCst);
+            let (got, calls) = typed_lines(Os::Mac, closes, &RETURNS, text).await;
+            assert!(got.is_ok(), "{text:?}: {got:?}");
+            assert_eq!(sent(&calls, "press_key").len(), 2, "{text:?}");
+            let texts: Vec<Value> = sent(&calls, "type_text")
+                .into_iter()
+                .map(|a| a["text"].clone())
+                .collect();
+            assert_eq!(texts, [json!("a"), json!("report")], "{text:?}");
+        }
     }
 
     #[tokio::test]
@@ -4814,26 +4802,6 @@ pub(crate) mod tests {
             "1 of 3 lines and the Return after line 1 were typed, then the window left the front, so the rest were not sent"
         );
         assert_eq!(sent(&calls, "press_key").len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_type_with_crlf_line_ends_leaves_its_last_return_unchecked() {
-        static RETURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let closes = || {
-            Ok(Stub {
-                frames: vec![notepad_window(true)],
-                unread: Some(|| RETURNS.load(Ordering::SeqCst) > 1),
-                ..Stub::default()
-            })
-        };
-        let (got, calls) = typed_lines(Os::Mac, closes, &RETURNS, "a\r\nreport\r\n").await;
-        got.unwrap();
-        assert_eq!(sent(&calls, "press_key").len(), 2);
-        let texts: Vec<Value> = sent(&calls, "type_text")
-            .into_iter()
-            .map(|a| a["text"].clone())
-            .collect();
-        assert_eq!(texts, [json!("a"), json!("report")]);
     }
 
     #[tokio::test]
