@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { constants, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname } from 'node:path'
 import { test } from 'node:test'
 
 import { daemon } from './daemon.mts'
@@ -480,6 +485,41 @@ test('on macOS an app step takes a window of an app whose name merely contains t
     assert.deepEqual(launched, ['Zoom'], JSON.stringify(step))
     assert.deepEqual(focused, [['Meeting', 7]], JSON.stringify(step))
   }
+})
+
+test('on macOS an app step takes the open window of an app nested in the bundle its launch answers, and not one of another bundle whose name merely contains the step\'s app name', { skip: process.platform !== 'darwin' }, async (t) => {
+  const dir = realpathSync(mkdtempSync(`${tmpdir()}/nested-`)); const kids: ChildProcess[] = []
+  t.after(() => { for (const k of kids) k.kill(); rmSync(dir, { recursive: true, force: true }) })
+  const start = async (exe: string) => {
+    mkdirSync(dirname(`${dir}/${exe}`), { recursive: true }); copyFileSync(process.execPath, `${dir}/${exe}`, constants.COPYFILE_FICLONE)
+    const kid = spawn(`${dir}/${exe}`, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'inherit'] }); kids.push(kid)
+    await once(kid.stdout, 'data')
+    return kid.pid ?? 0
+  }
+  const backend = await start('Docker.app/Contents/MacOS/com.docker.backend')
+  const nested = await start('Docker.app/Contents/MacOS/Docker Desktop.app/Contents/MacOS/Docker Desktop')
+  const apart = await start('Docker Tools.app/Contents/MacOS/Docker Tools')
+  const tools = { id: '1', title: 'Containers', role: 'window', pid: apart, active: false, app: 'Docker Tools' }
+  const desktop = { id: '2', title: 'Containers', role: 'window', pid: nested, active: false, app: 'Docker Desktop' }
+  let ws = [tools, desktop]; const focused: unknown[] = []; const launched: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(ws)
+    if (tool === 'desk_launch') { launched.push(args.app); return JSON.stringify({ ok: true, launched: 'Launched', background: true, pid: backend }) }
+    if (tool === 'desk_focus') { focused.push(args.pid); for (const w of ws) w.active = w.pid === args.pid; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    return '{"ok":true}'
+  })
+  for (const step of [{ app: 'Docker' }, { app: 'Docker', title: 'Containers' }]) {
+    desktop.active = false; launched.length = 0; focused.length = 0
+    const r = await main({ steps: [step] })
+    const row = `${JSON.stringify(step)}: ${JSON.stringify(r)}`
+    assert.equal(r.ok, true, row)
+    assert.deepEqual(launched, ['Docker'], row)
+    assert.deepEqual(focused, [nested], row)
+  }
+  ws = [tools]; focused.length = 0
+  const r = await main({ steps: [{ app: 'Docker' }] })
+  assert.match(r.escalate?.reason ?? '', /showed no window within 8 s/, JSON.stringify(r))
+  assert.deepEqual(focused, [])
 })
 
 test('on macOS an app step with no title takes its own app\'s window before one of an app whose name merely contains its name, and a window of another app whose title holds its name, only by the launch pid or when no single app has that name', { skip: process.platform !== 'darwin' }, async (t) => {
