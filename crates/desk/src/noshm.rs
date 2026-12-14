@@ -45,7 +45,7 @@ never! {
     modals() -> Result<Vec<Modal>, String>;
     class(u32) -> String;
     keyboard(u32, u32) -> Result<bool, String>;
-    grabbed(bool) -> Result<bool, String>;
+    pointer_held() -> Result<bool, String>;
     top_at(i32, i32) -> Result<Option<Placement>, String>;
     title_at(i32, i32) -> Result<bool, String>;
     top_level(u32) -> Result<u32, String>;

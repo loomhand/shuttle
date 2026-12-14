@@ -25,6 +25,7 @@ use crate::lock;
 use crate::model::Modal;
 use crate::screen::BLOCK;
 pub use crate::screen::{Placement, block_hashes, clip, visible};
+use crate::xtest::keyboard_held;
 
 const OVERLAY_NAME: &[u8] = b"Cua.AgentCursorOverlay";
 const ALL_MASTERS: u16 = 1;
@@ -423,40 +424,30 @@ impl Grabber {
         if !self.inside(focus, window)? {
             return Ok(false);
         }
-        keys_reach(
+        Ok(keys_reach(
             &self.children(true)?,
             (i32::from(self.width), i32::from(self.height)),
             |w| self.pid(w),
             pid,
-            || self.grabbed(false),
-        )
+            || keyboard_held(&self.conn, self.root),
+        ))
     }
 
-    /// Whether another client holds an active grab of the keyboard, or of the pointer with `pointer`.
-    pub fn grabbed(&self, pointer: bool) -> Result<bool, String> {
+    /// Whether another client holds an active grab of the pointer.
+    pub fn pointer_held(&self) -> Result<bool, String> {
         let (async_, now) = (GrabMode::ASYNC, x11rb::CURRENT_TIME);
-        let status = if pointer {
-            let mask = EventMask::NO_EVENT;
-            let grab = self
-                .conn
-                .grab_pointer(false, self.root, mask, async_, async_, 0u32, 0u32, now);
-            ask(grab, "grab pointer")?.status
-        } else {
-            let grab = self
-                .conn
-                .grab_keyboard(false, self.root, now, async_, async_);
-            ask(grab, "grab keyboard")?.status
-        };
-        if status == GrabStatus::SUCCESS {
-            let released = if pointer {
-                self.conn.ungrab_pointer(now)
-            } else {
-                self.conn.ungrab_keyboard(now)
-            };
-            released.map_err(|e| format!("ungrab: {e}"))?;
+        let mask = EventMask::NO_EVENT;
+        let grab = self
+            .conn
+            .grab_pointer(false, self.root, mask, async_, async_, 0u32, 0u32, now);
+        let held = ask(grab, "grab pointer")?.status != GrabStatus::SUCCESS;
+        if !held {
+            self.conn
+                .ungrab_pointer(now)
+                .map_err(|e| format!("ungrab: {e}"))?;
             self.conn.flush().map_err(|e| format!("ungrab: {e}"))?;
         }
-        Ok(status != GrabStatus::SUCCESS)
+        Ok(held)
     }
 
     /// The top drawn child of the root at the screen point `(x, y)`, past a cua-driver cursor overlay, which input passes through.
@@ -649,38 +640,10 @@ impl Grabber {
 
     /// The mapped children of the root with their geometry, past a cua-driver cursor overlay; the desktop shell's only with `shell`.
     fn children(&self, shell: bool) -> Result<Vec<Placement>, String> {
-        let tree = ask(self.conn.query_tree(self.root), "query tree")?;
-        let cookies = tree
-            .children
-            .iter()
-            .map(|&w| {
-                let attrs = self
-                    .conn
-                    .get_window_attributes(w)
-                    .map_err(|e| format!("attributes: {e}"))?;
-                let geometry = self
-                    .conn
-                    .get_geometry(w)
-                    .map_err(|e| format!("geometry: {e}"))?;
-                let name = self
-                    .conn
-                    .get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 16)
-                    .map_err(|e| format!("get WM_NAME: {e}"))?;
-                Ok((w, attrs, geometry, name))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let known = (!shell).then(|| self.shell());
-        let mut mapped = Vec::new();
-        for (id, attrs, geometry, name) in cookies {
-            let (Ok(attrs), Ok(g)) = (attrs.reply(), geometry.reply()) else {
-                continue;
-            };
-            let name = name.reply().map(|r| r.value).unwrap_or_default();
-            if known.as_ref().is_none_or(|k| !k.windows.contains(&id))
-                && let Some(p) = placement(id, &attrs, &g, &name)
-            {
-                mapped.push(p);
-            }
+        let mut mapped = placements(&self.conn, self.root)?;
+        if !shell {
+            let known = self.shell();
+            mapped.retain(|p| !known.windows.contains(&p.id));
         }
         Ok(mapped)
     }
@@ -985,6 +948,32 @@ pub(crate) fn ask<R: TryParse>(
         .map_err(|e| format!("{what}: {e}"))
 }
 
+pub(crate) fn placements(conn: &RustConnection, root: Window) -> Result<Vec<Placement>, String> {
+    let tree = ask(conn.query_tree(root), "query tree")?;
+    let asked = tree
+        .children
+        .iter()
+        .map(|&w| {
+            let attrs = conn
+                .get_window_attributes(w)
+                .map_err(|e| format!("attributes: {e}"))?;
+            let geometry = conn.get_geometry(w).map_err(|e| format!("geometry: {e}"))?;
+            let name = conn
+                .get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 16)
+                .map_err(|e| format!("get WM_NAME: {e}"))?;
+            Ok((w, attrs, geometry, name))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(asked
+        .into_iter()
+        .filter_map(|(w, attrs, geometry, name)| {
+            let (attrs, geometry, name) = (attrs.reply(), geometry.reply(), name.reply());
+            let name = name.map(|r| r.value).unwrap_or_default();
+            placement(w, &attrs.ok()?, &geometry.ok()?, &name)
+        })
+        .collect())
+}
+
 /// Which 16-pixel squares of a `width` by `height` screen, row-major, a dock rectangle of `docks` (`[x, y, w, h]`) overlaps.
 fn dock_mask(docks: &[[i32; 4]], (width, height): (usize, usize)) -> Vec<bool> {
     let columns = width.div_ceil(BLOCK);
@@ -1028,24 +1017,27 @@ fn cover(
 
 fn keys_reach(
     mapped: &[Placement],
-    (width, height): (i32, i32),
+    size: (i32, i32),
     pid_of: impl Fn(Window) -> Option<u32>,
     pid: u32,
-    grabbed: impl FnOnce() -> Result<bool, String>,
-) -> Result<bool, String> {
+    held: impl FnOnce() -> bool,
+) -> bool {
     let popups: Vec<Option<u32>> = mapped
         .iter()
-        .filter(|p| p.popup && p.drawn)
-        .filter(|p| {
-            let (x, y) = (i32::from(p.x), i32::from(p.y));
-            x < width && y < height && x + i32::from(p.width) > 0 && y + i32::from(p.height) > 0
-        })
+        .filter(|p| p.popup && p.drawn && on_screen(p, size))
         .map(|p| pid_of(p.id))
         .collect();
-    if popups.iter().any(|p| *p != Some(pid)) {
-        return Ok(false);
-    }
-    Ok(!popups.is_empty() || !grabbed()?)
+    popups.iter().all(|p| *p == Some(pid)) && (!popups.is_empty() || !held())
+}
+
+pub(crate) fn on_screen(p: &Placement, (width, height): (i32, i32)) -> bool {
+    let (x, y, w, h) = (
+        i32::from(p.x),
+        i32::from(p.y),
+        i32::from(p.width),
+        i32::from(p.height),
+    );
+    w > 1 && h > 1 && x < width && y < height && x + w > 0 && y + h > 0
 }
 
 fn framed(
@@ -1458,9 +1450,7 @@ mod tests {
             _ => Some(9061),
         };
         let reach = |mapped: &[Placement], grab: Option<bool>| {
-            keys_reach(mapped, (1920, 1080), pid_of, 7924, || {
-                grab.ok_or_else(|| "probed".to_owned())
-            })
+            keys_reach(mapped, (1920, 1080), pid_of, 7924, || grab.unwrap())
         };
         let frame = at(1, 100, 100, 900, false, true);
         let menu = at(10, 120, 140, 200, true, true);
@@ -1469,18 +1459,41 @@ mod tests {
         let undrawn = at(22, 300, 300, 50, true, false);
         let unowned = at(30, 300, 300, 50, true, true);
         let cases = [
-            (vec![frame.clone()], Some(false), Ok(true)),
-            (vec![frame.clone()], Some(true), Ok(false)),
-            (vec![frame.clone(), menu.clone()], None, Ok(true)),
-            (vec![frame.clone(), k89.clone()], None, Ok(false)),
-            (vec![frame.clone(), grab.clone()], Some(true), Ok(false)),
-            (vec![frame.clone(), k89, grab], None, Ok(false)),
-            (vec![frame.clone(), menu, undrawn], None, Ok(true)),
-            (vec![frame, unowned], None, Ok(false)),
-            (Vec::new(), None, Err("probed".to_owned())),
+            (vec![frame.clone()], Some(false), true),
+            (vec![frame.clone()], Some(true), false),
+            (vec![frame.clone(), menu.clone()], None, true),
+            (vec![frame.clone(), k89.clone()], None, false),
+            (vec![frame.clone(), grab.clone()], Some(true), false),
+            (vec![frame.clone(), k89, grab], None, false),
+            (vec![frame.clone(), menu, undrawn], None, true),
+            (vec![frame, unowned], None, false),
+            (Vec::new(), Some(true), false),
         ];
         for (i, (mapped, grabbed, want)) in cases.into_iter().enumerate() {
             assert_eq!(reach(&mapped, grabbed), want, "case {i}");
+        }
+    }
+
+    #[test]
+    fn a_popup_counts_only_where_it_shows_on_the_screen() {
+        for (x, y, side, shows) in [
+            (100, 200, 180, true),
+            (-50, -50, 60, true),
+            (-1000, -1000, 5, false),
+            (1280, 0, 100, false),
+            (0, 800, 100, false),
+            (10, 10, 1, false),
+        ] {
+            let p = Placement {
+                id: 1,
+                x,
+                y,
+                width: side,
+                height: side,
+                popup: true,
+                drawn: true,
+            };
+            assert_eq!(on_screen(&p, (1280, 800)), shows, "{x},{y} {side}");
         }
     }
 
