@@ -19,7 +19,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use crate::desk::{Clicks, Gesture};
 use crate::lock;
-use crate::xshm::{on_screen, placements};
+use crate::xshm::{ask_each, on_screen, placements};
 
 const SHIFT_L: u32 = 0xffe1;
 const TAB: u32 = 0xff09;
@@ -513,33 +513,25 @@ fn popups(conn: &RustConnection, root: Window, size: (i32, i32)) -> Vec<Popup> {
         c.and_then(|c| c.reply().ok())
             .map_or(x11rb::NONE, |r| r.atom)
     });
-    let asked: Vec<_> = placements(conn, root)
+    let shown: Vec<Window> = placements(conn, root)
         .unwrap_or_default()
         .into_iter()
         .rev()
         .filter(|p| p.popup && p.drawn && on_screen(p, size))
-        .map(|p| {
-            (
-                p.id,
-                conn.get_property(false, p.id, wm_pid, AtomEnum::CARDINAL, 0, 1)
-                    .ok(),
-                conn.get_property(false, p.id, wm_type, AtomEnum::ATOM, 0, 16)
-                    .ok(),
-            )
-        })
+        .map(|p| p.id)
         .collect();
-    asked
+    let pids = ask_each(conn, &shown, wm_pid, AtomEnum::CARDINAL, 1);
+    let types = ask_each(conn, &shown, wm_type, AtomEnum::ATOM, 16);
+    shown
         .into_iter()
-        .filter_map(|(window, pid, kind)| {
+        .zip(pids)
+        .zip(types)
+        .filter_map(|((window, pid), kind)| {
             let kinds: Vec<u32> = kind
-                .and_then(|c| c.reply().ok())
                 .and_then(|r| Some(r.value32()?.collect()))
                 .unwrap_or_default();
             let any = |types: &[u32]| types.iter().any(|t| kinds.contains(t));
-            let pid = pid
-                .and_then(|c| c.reply().ok())
-                .and_then(|r| r.value32()?.next())
-                .filter(|p| *p != 0);
+            let pid = pid.and_then(|r| r.value32()?.next()).filter(|p| *p != 0);
             (!any(&[tooltip, notification, dnd])).then(|| Popup {
                 window,
                 pid,

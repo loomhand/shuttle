@@ -111,19 +111,6 @@ impl Driver {
         )
     }
 
-    /// Runs `click` at `(x, y)` once [`CLICK_SPACING`] has passed since a click within [`CLICK_DISTANCE`] of it, so two clicks never make a double click.
-    pub(crate) async fn spaced<T>(&self, (x, y): (f64, f64), click: impl Future<Output = T>) -> T {
-        let last = self.last_click.lock().await;
-        let wait = last
-            .filter(|(_, lx, ly)| (x - lx).hypot(y - ly) <= CLICK_DISTANCE)
-            .map(|(at, _, _)| CLICK_SPACING.saturating_sub(at.elapsed()));
-        if let Some(wait) = wait {
-            tokio::time::sleep(wait).await;
-        }
-        let _stamp = ClickStamp(last, (x, y));
-        click.await
-    }
-
     pub(crate) async fn send(&self, tool: &str, args: &Value) -> Result<Value, String> {
         let reply = self.line(tool, args, REQUEST_TIMEOUT).await?;
         result(tool, &reply)
@@ -303,12 +290,21 @@ impl Input for std::sync::Arc<Driver> {
         }
     }
 
-    fn spaced<T: Send>(
+    /// Runs `click` at `(x, y)` once [`CLICK_SPACING`] has passed since a click within [`CLICK_DISTANCE`] of it, so two clicks never make a double click.
+    async fn spaced<T: Send>(
         &self,
-        point: (f64, f64),
+        (x, y): (f64, f64),
         click: impl Future<Output = T> + Send,
-    ) -> impl Future<Output = T> + Send {
-        Driver::spaced(self, point, click)
+    ) -> T {
+        let last = self.last_click.lock().await;
+        let wait = last
+            .filter(|(_, lx, ly)| (x - lx).hypot(y - ly) <= CLICK_DISTANCE)
+            .map(|(at, _, _)| CLICK_SPACING.saturating_sub(at.elapsed()));
+        if let Some(wait) = wait {
+            tokio::time::sleep(wait).await;
+        }
+        let _stamp = ClickStamp(last, (x, y));
+        click.await
     }
 }
 
@@ -1156,7 +1152,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_click_near_the_last_one_waits_out_the_spacing() {
-        let d = Driver::new(String::new());
+        let d = Arc::new(Driver::new(String::new()));
         d.spaced((100.0, 100.0), async {}).await;
         let started = Instant::now();
         d.spaced((110.0, 100.0), async {}).await;
@@ -1168,7 +1164,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_click_dropped_while_it_runs_spaces_the_next_near_one_from_the_drop() {
-        let d = Driver::new(String::new());
+        let d = Arc::new(Driver::new(String::new()));
         let dropped = CLICK_SPACING + Duration::from_millis(200);
         let _ = tokio::time::timeout(
             dropped,
@@ -1182,7 +1178,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn two_near_clicks_at_once_are_spaced_by_the_second_waiting_for_the_first() {
-        let d = Driver::new(String::new());
+        let d = Arc::new(Driver::new(String::new()));
         let started = Instant::now();
         let slow = async { tokio::time::sleep(Duration::from_millis(50)).await };
         tokio::join!(

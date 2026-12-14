@@ -1236,7 +1236,6 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let mut moved = None;
         let mut budget = ANSWER_WAIT;
         let mut blind = false;
-        let mut after_blank = false;
         for (i, &line) in split.iter().enumerate() {
             let mut returned = false;
             let mut closed = false;
@@ -1245,7 +1244,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 let mut checked = false;
                 if i >= 2
                     && !blind
-                    && !after_blank
+                    && !split[i - 1].is_empty()
                     && let (Some(w), Some(f)) = (watched, &front)
                 {
                     match self.answered_move(w, Some(f), &mut budget).await {
@@ -1357,7 +1356,6 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 Ok(())
             }
             .await;
-            after_blank = line.is_empty();
             sent.map_err(|e| {
                 let n = line.chars().count();
                 let typed = match (i, returned) {

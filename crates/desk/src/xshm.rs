@@ -398,14 +398,20 @@ impl Grabber {
     /// The WM_CLASS class of `w`, such as `Google-chrome`, or of the client inside it when `w` is a window manager frame.
     pub fn class(&self, w: Window) -> String {
         let windows: Vec<_> = std::iter::once(w).chain(self.kids(w)).collect();
-        self.ask_each(&windows, AtomEnum::WM_CLASS, AtomEnum::STRING, 64)
-            .into_iter()
-            .find_map(|reply| {
-                let value = reply?.value;
-                let class = value.split(|b| *b == 0).nth(1)?;
-                (!class.is_empty()).then(|| String::from_utf8_lossy(class).into_owned())
-            })
-            .unwrap_or_default()
+        ask_each(
+            &self.conn,
+            &windows,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            64,
+        )
+        .into_iter()
+        .find_map(|reply| {
+            let value = reply?.value;
+            let class = value.split(|b| *b == 0).nth(1)?;
+            (!class.is_empty()).then(|| String::from_utf8_lossy(class).into_owned())
+        })
+        .unwrap_or_default()
     }
 
     /// Whether keys sent to the focus reach `window` of `pid`; a second master keyboard fails it, since Chrome then drops core input.
@@ -478,7 +484,7 @@ impl Grabber {
     }
 
     pub fn frame_extents(&self, windows: &[Window]) -> Vec<[u32; 4]> {
-        self.ask_each(windows, self.net_extents, AtomEnum::CARDINAL, 4)
+        ask_each(&self.conn, windows, self.net_extents, AtomEnum::CARDINAL, 4)
             .into_iter()
             .map(sides)
             .collect()
@@ -491,7 +497,7 @@ impl Grabber {
 
     pub fn clients_of(&self, pids: &[u32]) -> Result<Vec<(u32, String, [i32; 4])>, String> {
         let clients = self.clients()?;
-        let owners = self.ask_each(&clients, self.net_wm_pid, AtomEnum::CARDINAL, 1);
+        let owners = ask_each(&self.conn, &clients, self.net_wm_pid, AtomEnum::CARDINAL, 1);
         let owned: Vec<(Window, u32)> = clients
             .into_iter()
             .zip(owners)
@@ -652,20 +658,6 @@ impl Grabber {
         })
     }
 
-    fn ask_each(
-        &self,
-        windows: &[Window],
-        atom: impl Into<Atom> + Copy,
-        kind: AtomEnum,
-        len: u32,
-    ) -> Vec<Option<GetPropertyReply>> {
-        let asked: Vec<_> = windows
-            .iter()
-            .map(|&w| self.conn.get_property(false, w, atom, kind, 0, len).ok())
-            .collect();
-        asked.into_iter().map(|c| c?.reply().ok()).collect()
-    }
-
     fn transient_for(&self, w: Window) -> Option<Window> {
         self.first(w, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW)
             .filter(|w| *w != 0)
@@ -767,7 +759,7 @@ impl Grabber {
     /// Reads the shell's windows by type, their pids and frames, and the dock mask, and watches each dock for moves.
     fn refresh(&self) {
         let clients = self.clients().unwrap_or_default();
-        let types = self.ask_each(&clients, self.net_wm_type, AtomEnum::ATOM, 16);
+        let types = ask_each(&self.conn, &clients, self.net_wm_type, AtomEnum::ATOM, 16);
         let (mut next, mut rects) = (Shell::default(), Vec::new());
         for (&c, kind) in clients.iter().zip(types) {
             let kinds: Vec<Atom> = kind
@@ -930,6 +922,20 @@ pub(crate) fn ask<R: TryParse>(
     sent.map_err(|e| format!("{what}: {e}"))?
         .reply()
         .map_err(|e| format!("{what}: {e}"))
+}
+
+pub(crate) fn ask_each(
+    conn: &RustConnection,
+    windows: &[Window],
+    atom: impl Into<Atom> + Copy,
+    kind: AtomEnum,
+    len: u32,
+) -> Vec<Option<GetPropertyReply>> {
+    let asked: Vec<_> = windows
+        .iter()
+        .map(|&w| conn.get_property(false, w, atom, kind, 0, len).ok())
+        .collect();
+    asked.into_iter().map(|c| c?.reply().ok()).collect()
 }
 
 pub(crate) fn placements(conn: &RustConnection, root: Window) -> Result<Vec<Placement>, String> {
@@ -1194,7 +1200,7 @@ fn with_extents([x, y, w, h]: [i32; 4], [left, right, top, bottom]: [i32; 4]) ->
     [x - left, y - top, w + left + right, h + top + bottom]
 }
 
-pub(crate) fn placement(
+fn placement(
     id: Window,
     attrs: &GetWindowAttributesReply,
     g: &GetGeometryReply,

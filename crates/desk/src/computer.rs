@@ -27,7 +27,9 @@ use crate::desk::{
     WINDOW_GONE, ask_grab, hold_for_hand, human_gesture, human_press, launch_name, runs_app,
     text_runs, without_protocol_tail, xtest,
 };
-use crate::driver::{CONNECT_RETRY, Driver, INPUT_TOOLS, ended, image_of, text_of, without_name};
+use crate::driver::{
+    CONNECT_RETRY, Driver, INPUT_TOOLS, Input, ended, image_of, text_of, without_name,
+};
 use crate::keys::{Os, hid_plus, key_names};
 use crate::lock;
 use crate::model::Modal;

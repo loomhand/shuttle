@@ -571,8 +571,7 @@ fn tools(dir: &Path, w: &Window) -> (Value, Option<i64>) {
             if !w.holds(e.at) {
                 return;
             }
-            let c = (rows.entry((e.tool.clone(), e.client.clone()))).or_default();
-            (c.tool, c.client) = (e.tool, e.client);
+            let c = rows.entry((e.tool, e.client)).or_default();
             let add = |sum: &mut u64, n: u64| *sum = sum.saturating_add(n);
             add(&mut c.calls, 1);
             add(&mut c.errors, u64::from(!e.ok));
@@ -593,7 +592,10 @@ fn tools(dir: &Path, w: &Window) -> (Value, Option<i64>) {
             }
         });
     }
-    let rows: Vec<Calls> = rows.into_values().collect();
+    let rows: Vec<Calls> = rows
+        .into_iter()
+        .map(|((tool, client), c)| Calls { tool, client, ..c })
+        .collect();
     (json!(rows), since)
 }
 

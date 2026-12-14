@@ -1664,8 +1664,8 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     rec.fp = fingerprint(nodes, hit)
     if (hit.p !== undefined) rec.pick = [hit.p, hit.margin ?? 0]
     const pid = w.pid
-    if (s.on === undefined) { if (rec.opened) rec.via = await act(hit.n); else await choose(nodes, hit.n, rec, false, w); await settle(w.title); const now = pid === null ? null : gtkToggle(pid, hit.n.name); if (now !== null) rec.now = now; return }
     const gtk = () => pid === null ? null : gtkToggle(pid, hit.n.name)
+    if (s.on === undefined) { if (rec.opened) rec.via = await act(hit.n); else await choose(nodes, hit.n, rec, false, w); await settle(w.title); const now = gtk(); if (now !== null) rec.now = now; return }
     const action = gtk()
     if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && OS !== 'darwin')) {
       const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
