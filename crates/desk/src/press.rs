@@ -264,13 +264,7 @@ mod tests {
         assert_eq!(m.2, 1);
         plan_press(&mut m, "file", Os::Windows, false).unwrap();
         assert_eq!(m.2, 2);
-        m.0.add(
-            "open",
-            Some("file"),
-            "menuitem",
-            &["showing"],
-            Some([0, 20, 40, 20]),
-        );
+        m.0.shown("open", Some("file"), "menuitem", [0, 20, 40, 20]);
         plan_press(&mut m, "open", Os::Windows, false).unwrap();
         assert_eq!(m.2, 2);
     }
@@ -287,21 +281,16 @@ mod tests {
             plan_press(&mut m, "file", Os::Windows, false).unwrap(),
             Press::Acted(true)
         );
+        assert_eq!(
+            hit_centre(&mut m, "file", Os::Windows, false).unwrap(),
+            None
+        );
         m.1 = Ok(None);
         assert_eq!(
             plan_press(&mut m, "file", Os::Windows, false).unwrap(),
             Press::Click(20, 10)
         );
         assert_eq!(m.0.acts.len(), 2);
-    }
-
-    #[test]
-    fn a_windows_menu_entry_whose_own_window_cannot_be_read_takes_no_click_and_names_no_cover() {
-        let mut m = Menu(notepad(), Err("no own window".into()), 0);
-        assert_eq!(
-            hit_centre(&mut m, "file", Os::Windows, false).unwrap(),
-            None
-        );
     }
 
     #[test]
@@ -371,29 +360,12 @@ mod tests {
         let err = hit_centre(&mut f, "ok", Os::Linux, false).unwrap_err();
         assert!(err.starts_with("another window covers"), "{err}");
         assert_eq!(
+            plan_press(&mut f, "ok", Os::Linux, false).unwrap(),
+            Press::Acted(true)
+        );
+        assert_eq!(
             hit_centre(&mut f, "ok", Os::Windows, false).unwrap(),
             Some((140, 110))
-        );
-    }
-
-    #[test]
-    fn an_untitled_window_of_another_process_covers_an_untitled_linux_window() {
-        let mut f = notepad();
-        f.add("", None, "window", &["showing"], Some([400, 400, 300, 200]));
-        f.add(
-            "go",
-            Some(""),
-            "button",
-            &["showing"],
-            Some([500, 500, 40, 20]),
-        );
-        f.hits.insert((520, 510), "go".into());
-        f.covers = Some((String::new(), Some(9)));
-        let err = hit_centre(&mut f, "go", Os::Linux, false).unwrap_err();
-        assert!(err.starts_with("another window covers"), "{err}");
-        assert_eq!(
-            plan_press(&mut f, "go", Os::Linux, false).unwrap(),
-            Press::Acted(true)
         );
     }
 
@@ -418,21 +390,9 @@ mod tests {
     #[test]
     fn a_background_hit_test_refuses_another_element_of_the_window_and_passes_another_window() {
         let mut f = notepad();
-        f.add(
-            "banner",
-            Some("w"),
-            "group",
-            &["showing"],
-            Some([110, 100, 60, 20]),
-        );
-        f.add("calc", None, "window", &["showing"], Some([0, 0, 300, 300]));
-        f.add(
-            "key",
-            Some("calc"),
-            "button",
-            &["showing"],
-            Some([130, 100, 20, 20]),
-        );
+        f.shown("banner", Some("w"), "group", [110, 100, 60, 20]);
+        f.shown("calc", None, "window", [0, 0, 300, 300]);
+        f.shown("key", Some("calc"), "button", [130, 100, 20, 20]);
         f.hits.insert((140, 110), "banner".into());
         assert_eq!(hit_centre(&mut f, "ok", Os::Mac, true).unwrap(), None);
         f.hits.insert((140, 110), "key".into());
@@ -481,13 +441,7 @@ mod tests {
     #[test]
     fn a_macos_button_that_refuses_its_action_takes_a_click() {
         let mut f = notepad();
-        f.add(
-            "dead",
-            Some("w"),
-            "button",
-            &["showing"],
-            Some([500, 100, 80, 20]),
-        );
+        f.shown("dead", Some("w"), "button", [500, 100, 80, 20]);
         f.hits.insert((540, 110), "dead".into());
         assert_eq!(
             plan_press(&mut f, "dead", Os::Mac, false).unwrap(),
@@ -524,27 +478,9 @@ mod tests {
     #[test]
     fn a_windows_background_press_clicks_in_the_window_and_runs_no_ui_automation_action() {
         let mut f = notepad();
-        f.add(
-            "downloads",
-            Some("w"),
-            "treeitem",
-            &["showing"],
-            Some([10, 200, 60, 30]),
-        );
-        f.add(
-            "calc",
-            None,
-            "window",
-            &["showing"],
-            Some([0, 150, 300, 300]),
-        );
-        f.add(
-            "key",
-            Some("calc"),
-            "button",
-            &["showing"],
-            Some([30, 200, 30, 30]),
-        );
+        f.shown("downloads", Some("w"), "treeitem", [10, 200, 60, 30]);
+        f.shown("calc", None, "window", [0, 150, 300, 300]);
+        f.shown("key", Some("calc"), "button", [30, 200, 30, 30]);
         f.hits.insert((40, 215), "key".into());
         assert_eq!(
             plan_press(&mut f, "ok", Os::Windows, true).unwrap(),
@@ -565,13 +501,7 @@ mod tests {
     #[test]
     fn a_background_action_that_fails_is_never_followed_by_a_click() {
         let mut f = notepad();
-        f.add(
-            "slow",
-            Some("w"),
-            "button",
-            &["showing"],
-            Some([500, 100, 80, 20]),
-        );
+        f.shown("slow", Some("w"), "button", [500, 100, 80, 20]);
         f.hits.insert((540, 110), "slow".into());
         let err = plan_press(&mut f, "slow", Os::Mac, true).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
@@ -581,13 +511,7 @@ mod tests {
     #[test]
     fn a_windows_select_the_app_does_not_answer_stops_the_press_with_nothing_more_sent() {
         let mut f = notepad();
-        f.add(
-            "stuck",
-            Some("w"),
-            "listitem",
-            &["showing"],
-            Some([10, 200, 60, 30]),
-        );
+        f.shown("stuck", Some("w"), "listitem", [10, 200, 60, 30]);
         f.hits.insert((40, 215), "stuck".into());
         assert_eq!(
             plan_press(&mut f, "stuck", Os::Windows, false).unwrap_err(),
@@ -631,13 +555,7 @@ mod tests {
     #[test]
     fn a_linux_menu_entry_takes_a_click_once_it_shows_else_opens_its_menus_and_runs_its_action() {
         let mut f = notepad();
-        f.add(
-            "copy",
-            Some("file"),
-            "menuitem",
-            &["showing"],
-            Some([0, 20, 40, 20]),
-        );
+        f.shown("copy", Some("file"), "menuitem", [0, 20, 40, 20]);
         assert_eq!(
             plan_press(&mut f, "copy", Os::Linux, false).unwrap(),
             Press::Click(20, 30)
@@ -668,13 +586,7 @@ mod tests {
     #[test]
     fn a_windows_tree_item_takes_a_click_where_a_hit_test_finds_it_else_is_selected() {
         let mut f = notepad();
-        f.add(
-            "downloads",
-            Some("w"),
-            "treeitem",
-            &["showing"],
-            Some([10, 200, 60, 30]),
-        );
+        f.shown("downloads", Some("w"), "treeitem", [10, 200, 60, 30]);
         f.add("off", Some("w"), "treeitem", &[], Some([10, 900, 60, 30]));
         f.hits.insert((40, 215), "downloads".into());
         assert_eq!(
@@ -692,13 +604,7 @@ mod tests {
     #[test]
     fn a_macos_tree_item_is_selected() {
         let mut f = notepad();
-        f.add(
-            "downloads",
-            Some("w"),
-            "treeitem",
-            &["showing"],
-            Some([10, 200, 60, 30]),
-        );
+        f.shown("downloads", Some("w"), "treeitem", [10, 200, 60, 30]);
         f.hits.insert((40, 215), "downloads".into());
         assert_eq!(
             plan_press(&mut f, "downloads", Os::Mac, false).unwrap(),
@@ -712,20 +618,8 @@ mod tests {
         let (_dir, mut office) = office();
         let mut f = notepad();
         f.pid = Some(office.id());
-        f.add(
-            "d",
-            None,
-            "dialog",
-            &["showing"],
-            Some([500, 300, 400, 200]),
-        );
-        f.add(
-            "discard",
-            Some("d"),
-            "button",
-            &["showing"],
-            Some([800, 450, 80, 20]),
-        );
+        f.shown("d", None, "dialog", [500, 300, 400, 200]);
+        f.shown("discard", Some("d"), "button", [800, 450, 80, 20]);
         f.hits.insert((840, 460), "discard".into());
         f.hits.insert((140, 110), "ok".into());
         assert_eq!(
@@ -767,6 +661,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         (dir, office)
+    }
+
+    impl Fake {
+        fn shown(&mut self, id: &str, parent: Option<&str>, role: &'static str, bounds: [i32; 4]) {
+            self.add(id, parent, role, &["showing"], Some(bounds));
+        }
     }
 
     struct Menu(Fake, Result<Option<Cover>, String>, usize);
