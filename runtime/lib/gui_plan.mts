@@ -714,9 +714,13 @@ function ownedBy(pid: number | null, app: string) {
   if (OS !== 'linux' || !pid) return false
   try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').toLowerCase().split(/[\0/\s]+/).some((x) => x.startsWith(app)) } catch { return false }
 }
-function sameBundle(a: number, b: number) {
-  try { const [x, y] = execFileSync('ps', ['-ww', '-o', 'comm=', '-p', `${a},${b}`], { encoding: 'utf8', timeout: 2000 }).trim().split('\n').map((p) => p.split('.app/')[0]); return x === y } catch { return false }
+function bundles(pids: number[]) {
+  const at = new Map<number | null, string>()
+  if (!pids.length) return at
+  try { for (const [, pid, path = ''] of execFileSync('ps', ['-ww', '-o', 'pid=', '-o', 'comm=', '-p', pids.join(',')], { encoding: 'utf8', timeout: 2000 }).matchAll(/^ *(\d+) (.*?\.app(?=\/)|.*)/gm)) at.set(Number(pid), path) } catch {}
+  return at
 }
+function sameBundle(a: number, b: number) { const at = bundles([a, b]); return at.has(a) && at.get(a) === at.get(b) }
 function running(app: string): number[] {
   if (OS !== 'linux') return []
   try { return readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).filter((pid) => ownedBy(pid, app)) } catch { return [] }
@@ -1483,6 +1487,10 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const hung = w ? (w.stale ? w : null) : ws.find((x) => x.stale && stuck(x) && !(s.title && rank(x) >= 4)) ?? await desk.unanswered().catch(() => null)
     if (hung && (hung === w || stuck(hung))) throw new Surprise(unresponsive(s.app, hung), { window: hung.title, windows: titles(ws) })
     if (s.url) { await openPage(s.app, s.url, rec); return }
+    if (!w) {
+      const kin = ws.filter((x) => near(x) && (!s.title || titled(x))).sort((a, b) => rank(a) - rank(b)); const at = bundles(kin.flatMap((x) => x.pid ?? []))
+      w = kin.find((x) => norm(at.get(x.pid) ?? '').endsWith(`/${app}.app`))
+    }
     let listed: Awaited<ReturnType<typeof desk.focus>> | null = null; let refused: unknown
     if (!w && word && !BG) for (const pid of running(name)) if ((listed = await desk.focus(s.app, pid).catch((e: unknown) => { if (!String(e).includes('no window "')) refused ??= e; return null }))) break
     if (listed) { known.add(listed.title); rec.window = lastSeen = listed.title; return }
@@ -1492,7 +1500,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
       started = await desk.launch(s.app).catch((e: unknown) => { if (!NAME_REFUSED.some((m) => String(e).includes(m)) || !ws.some((x) => s.title ? titled(x) && rank(x) < 4 : near(x) || own(x))) throw e; loose = true; return undefined })
       background = started?.background === true
       for (const end = Date.now() + 8000; !(w = await has()); await sleep(50)) {
-        if (Date.now() > end) throw new Surprise(`app "${s.app}" was launched and showed no window within 8 s; it may still open: wait for it before launching it again`, await seen())
+        if (Date.now() > end) throw new Surprise(`app "${s.app}" was opened and showed no window within 8 s; it may still open one: wait for it before opening it again`, await seen())
       }
       tick('launch', t0)
     }
