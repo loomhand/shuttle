@@ -3797,6 +3797,7 @@ pub(crate) mod tests {
 
     const CLASS_REFUSED: &str = "Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (key_combo). Retry this action with delivery_mode:\"foreground\".";
     const MENU_REFUSED: &str = "Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window. If the user allows it, call bring_to_front for this window first, then invoke_menu, or send the app's keyboard shortcut with hotkey and delivery_mode:\"foreground\".";
+    const NOTEPAD: (i64, &str) = (4, "Untitled - Notepad");
     const LONG_TITLE: &str = "Example Competitive Analysis: Pricing and GTM (October 2026) - Example Docs - Google Chrome \u{2013} Work (example.com)";
 
     static PAGE_LIT: AtomicBool = AtomicBool::new(false);
@@ -3806,6 +3807,71 @@ pub(crate) mod tests {
     static TYPED_HUMAN: Mutex<Vec<bool>> = Mutex::new(Vec::new());
     static SENT_ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static PRESSED: Mutex<Vec<Gesture>> = Mutex::new(Vec::new());
+
+    macro_rules! idle {
+        (tree) => {
+            fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
+                Ok(Tree {
+                    frame: frame.clone(),
+                    ..Tree::default()
+                })
+            }
+        };
+        (ancestors) => {
+            fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
+                Ok(Vec::new())
+            }
+        };
+        (at) => {
+            fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
+                Ok(None)
+            }
+        };
+        (act_ok) => {
+            fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
+                Ok(true)
+            }
+        };
+        (act_no) => {
+            fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
+                Ok(false)
+            }
+        };
+        (close) => {
+            fn close(&mut self, _: &Frame) -> Result<(), String> {
+                Ok(())
+            }
+        };
+        ($($name:ident)+) => { $(idle!($name);)+ };
+    }
+
+    macro_rules! as_apps {
+        () => {
+            fn tree(&mut self, frame: &Frame, extras: Extras) -> Result<Tree, String> {
+                Apps.tree(frame, extras)
+            }
+
+            fn node(&mut self, id: &str, extras: Extras, chars: usize) -> Result<Node, String> {
+                Apps.node(id, extras, chars)
+            }
+
+            fn ancestors(&mut self, id: &str) -> Result<Vec<String>, String> {
+                Apps.ancestors(id)
+            }
+
+            fn at(&mut self, window: &str, x: i32, y: i32) -> Result<Option<String>, String> {
+                Apps.at(window, x, y)
+            }
+
+            fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
+                Apps.act(id, act)
+            }
+
+            fn close(&mut self, frame: &Frame) -> Result<(), String> {
+                Apps.close(frame)
+            }
+        };
+    }
 
     #[test]
     fn an_outline_shows_a_linux_raw_key_binding_in_place_of_the_shortcut() {
@@ -3995,14 +4061,12 @@ pub(crate) mod tests {
         )
         .background(true)
         .auto(true);
-        let out = desk
-            .run(
-                "desk_key",
-                json!({"keys": "ctrl+a", "window": "Untitled - Notepad"}),
-            )
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(
+            &desk,
+            "desk_key",
+            json!({"keys": "ctrl+a", "window": "Untitled - Notepad"}),
+        )
+        .await;
         assert_eq!(v["input"], "foreground", "{v}");
         assert_eq!(
             order(&calls),
@@ -4050,8 +4114,7 @@ pub(crate) mod tests {
         )
         .background(true)
         .auto(true);
-        let out = desk.run("desk_key", key.clone()).await.unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_key", key.clone()).await;
         assert_eq!(v["input"], "foreground", "{v}");
         assert_eq!(
             order(&calls),
@@ -4153,20 +4216,13 @@ pub(crate) mod tests {
         let desk = Desk::new(|| Ok(TwinDocs::new(true, true, false)), driver, Os::Windows)
             .background(true)
             .auto(true);
-        let out = desk
-            .run("desk_act", json!({"id": "b3", "action": "focus"}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_act", json!({"id": "b3", "action": "focus"})).await;
         assert_eq!(
             (&v["ok"], &v["input"]),
             (&json!(true), &json!("foreground")),
             "{v}"
         );
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            [json!({"pid": 4, "window_id": 3})]
-        );
+        assert_eq!(sent(&calls, "bring_to_front"), [front(4, 3)]);
     }
 
     #[tokio::test]
@@ -4211,13 +4267,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn input_naming_an_app_by_its_bundle_goes_to_its_localized_window() {
         let localized = || {
-            Ok(Stub {
-                frames: vec![Frame {
-                    bundle: Some("TextEdit".into()),
-                    ..frame("w", "未命名", 4, true, Some("文本编辑"))
-                }],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![Frame {
+                bundle: Some("TextEdit".into()),
+                ..frame("w", "未命名", 4, true, Some("文本编辑"))
+            }]))
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(localized, Behind(Arc::clone(&calls)), Os::Mac).background(true);
@@ -4232,16 +4285,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn input_naming_an_app_prefers_its_name_to_another_process_bundle() {
         let hosted = || {
-            Ok(Stub {
-                frames: vec![
-                    Frame {
-                        bundle: Some("CrossOver".into()),
-                        ..frame("w", "Untitled - Notepad", 5, true, Some("notepad.exe"))
-                    },
-                    frame("v", "CrossOver", 4, true, Some("CrossOver")),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                Frame {
+                    bundle: Some("CrossOver".into()),
+                    ..frame("w", "Untitled - Notepad", 5, true, Some("notepad.exe"))
+                },
+                frame("v", "CrossOver", 4, true, Some("CrossOver")),
+            ]))
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(hosted, Behind(Arc::clone(&calls)), Os::Mac).background(true);
@@ -4255,20 +4305,17 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_allowlist_admits_a_localized_macos_window_by_its_bundle() {
         let localized = || {
-            Ok(Stub {
-                frames: vec![
-                    Frame {
-                        bundle: Some("TextEdit".into()),
-                        ..frame("w", "未命名", 4, true, Some("文本编辑"))
-                    },
-                    frame("v", "备忘录", 5, false, Some("备忘录")),
-                    Frame {
-                        bundle: Some("Notes".into()),
-                        ..frame("u", "便笺", 6, false, Some("便笺"))
-                    },
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                Frame {
+                    bundle: Some("TextEdit".into()),
+                    ..frame("w", "未命名", 4, true, Some("文本编辑"))
+                },
+                frame("v", "备忘录", 5, false, Some("备忘录")),
+                Frame {
+                    bundle: Some("Notes".into()),
+                    ..frame("u", "便笺", 6, false, Some("便笺"))
+                },
+            ]))
         };
         let desk =
             Desk::new(localized, Behind(Arc::default()), Os::Mac).allow(&["TextEdit".into()]);
@@ -4289,13 +4336,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_macos_key_raises_its_window_only_when_it_is_not_already_active() {
         fn listed(active: bool) -> Stub {
-            Stub {
-                frames: vec![Frame {
-                    number: Some(1),
-                    ..frame("w", "Untitled - Notepad", 4, active, Some("Notepad"))
-                }],
-                ..Stub::default()
-            }
+            Stub::of(vec![Frame {
+                number: Some(1),
+                ..frame("w", "Untitled - Notepad", 4, active, Some("Notepad"))
+            }])
         }
         fn sheets(owner: &str) -> Stub {
             let mut s = listed(false);
@@ -4368,11 +4412,7 @@ pub(crate) mod tests {
         async fn raised(stub: fn() -> Result<Stub, String>, window: &str) -> Vec<Value> {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let desk = Desk::new(stub, Pathed(Wheel(Arc::clone(&calls))), Os::Mac);
-            let out = desk
-                .run("desk_focus", json!({"window": window}))
-                .await
-                .unwrap();
-            let v: Value = serde_json::from_str(&out.text).unwrap();
+            let v = ran(&desk, "desk_focus", json!({"window": window})).await;
             assert_eq!(v["ok"], true);
             let raises = sent(&calls, "bring_to_front");
             assert_eq!(v.get("path").is_some(), !raises.is_empty(), "{v}");
@@ -4395,20 +4435,17 @@ pub(crate) mod tests {
     async fn a_repeated_macos_key_goes_on_into_a_sheet_that_was_in_front_when_it_began() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let held = || {
-            Ok(Stub {
-                frames: vec![
-                    Frame {
-                        number: Some(1),
-                        ..frame("w", "Untitled - Notepad", 4, false, Some("Notepad"))
-                    },
-                    Frame {
-                        role: "dialog",
-                        owner: Some("w".into()),
-                        ..frame("s", "save", 4, true, Some("Notepad"))
-                    },
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                Frame {
+                    number: Some(1),
+                    ..frame("w", "Untitled - Notepad", 4, false, Some("Notepad"))
+                },
+                Frame {
+                    role: "dialog",
+                    owner: Some("w".into()),
+                    ..frame("s", "save", 4, true, Some("Notepad"))
+                },
+            ]))
         };
         let desk = Desk::new(held, Behind(Arc::clone(&calls)), Os::Mac);
         desk.run(
@@ -4494,6 +4531,22 @@ pub(crate) mod tests {
             number: Some(1),
             ..frame("w", "Untitled - Notepad", 4, active, Some("Notepad"))
         }
+    }
+
+    fn late_after(
+        count: &AtomicUsize,
+        since: &AtomicUsize,
+        late: &AtomicUsize,
+        reads: usize,
+    ) -> bool {
+        let n = count.load(Ordering::SeqCst);
+        if n == 0 {
+            return false;
+        }
+        if since.swap(n, Ordering::SeqCst) != n {
+            late.store(0, Ordering::SeqCst);
+        }
+        late.fetch_add(1, Ordering::SeqCst) < reads
     }
 
     async fn typed_lines(
@@ -4623,10 +4676,7 @@ pub(crate) mod tests {
                 "type_text desktop"
             ]
         );
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            vec![json!({"pid": 8, "window_id": 2}); 2]
-        );
+        assert_eq!(sent(&calls, "bring_to_front"), vec![front(8, 2); 2]);
     }
 
     #[tokio::test]
@@ -4745,10 +4795,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(order(&calls), ["bring_to_front -"]);
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            vec![json!({"pid": 4, "window_id": 1})]
-        );
+        assert_eq!(sent(&calls, "bring_to_front"), [front(4, 1)]);
     }
 
     #[tokio::test]
@@ -4869,16 +4916,7 @@ pub(crate) mod tests {
         let late = || {
             Ok(Stub {
                 frames: vec![notepad_window(true)],
-                unanswering: Some(|| {
-                    let r = RETURNS.load(Ordering::SeqCst);
-                    if r == 0 {
-                        return false;
-                    }
-                    if SINCE.swap(r, Ordering::SeqCst) != r {
-                        LATE.store(0, Ordering::SeqCst);
-                    }
-                    LATE.fetch_add(1, Ordering::SeqCst) < 10
-                }),
+                unanswering: Some(|| late_after(&RETURNS, &SINCE, &LATE, 10)),
                 ..Stub::default()
             })
         };
@@ -5141,16 +5179,7 @@ pub(crate) mod tests {
         let slow = || {
             Ok(Stub {
                 frames: vec![notepad_window(true)],
-                unanswering: Some(|| {
-                    let p = PRESSES.load(Ordering::SeqCst);
-                    if p == 0 {
-                        return false;
-                    }
-                    if SINCE.swap(p, Ordering::SeqCst) != p {
-                        LATE.store(0, Ordering::SeqCst);
-                    }
-                    LATE.fetch_add(1, Ordering::SeqCst) < 3
-                }),
+                unanswering: Some(|| late_after(&PRESSES, &SINCE, &LATE, 3)),
                 ..Stub::default()
             })
         };
@@ -5168,16 +5197,7 @@ pub(crate) mod tests {
         let late = || {
             Ok(Stub {
                 frames: vec![notepad_window(true)],
-                unanswering: Some(|| {
-                    let p = PRESSES.load(Ordering::SeqCst);
-                    if p == 0 {
-                        return false;
-                    }
-                    if SINCE.swap(p, Ordering::SeqCst) != p {
-                        LATE.store(0, Ordering::SeqCst);
-                    }
-                    LATE.fetch_add(1, Ordering::SeqCst) < 10
-                }),
+                unanswering: Some(|| late_after(&PRESSES, &SINCE, &LATE, 10)),
                 ..Stub::default()
             })
         };
@@ -5295,14 +5315,12 @@ pub(crate) mod tests {
                 Os::Windows,
             )
             .background(true);
-            let out = desk
-                .run(
-                    "desk_type",
-                    json!({"text": text, "pid": 4, "chooser": true}),
-                )
-                .await
-                .unwrap();
-            let out: Value = serde_json::from_str(&out.text).unwrap();
+            let out = ran(
+                &desk,
+                "desk_type",
+                json!({"text": text, "pid": 4, "chooser": true}),
+            )
+            .await;
             assert_eq!(out["ok"], true, "{out}");
             assert_eq!(out["chars"], 8, "{out}");
             assert_eq!(out["pressed"].as_str(), pressed, "{out}");
@@ -5331,12 +5349,7 @@ pub(crate) mod tests {
                 }
                 None => assert!(clicks.is_empty(), "{clicks:?}"),
             }
-            let tools: Vec<String> = calls
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(t, _)| t.clone())
-                .collect();
+            let tools = tools(&calls);
             let at = |tool: &str| tools.iter().position(|t| t == tool);
             assert!(
                 at("set_value") < at("click").or(Some(usize::MAX)),
@@ -5726,11 +5739,7 @@ pub(crate) mod tests {
         ] {
             let desk =
                 Desk::new(|| Ok(Apps), Tty(Arc::default(), quiet, said), Os::Mac).background(true);
-            let out = desk
-                .run("desk_type", json!({"text": "a", "window": "Doc"}))
-                .await
-                .unwrap();
-            let v: Value = serde_json::from_str(&out.text).unwrap();
+            let v = ran(&desk, "desk_type", json!({"text": "a", "window": "Doc"})).await;
             assert_eq!(v["terminal"] == true, terminal, "{quiet} {said}: {v}");
         }
     }
@@ -5865,11 +5874,12 @@ pub(crate) mod tests {
             ("edge", true, &edge, false),
             ("edge", false, &edge, false),
         ] {
-            let out = desk
-                .run("desk_read", json!({"id": id, "text": true, "tail": tail}))
-                .await
-                .unwrap();
-            let v: Value = serde_json::from_str(&out.text).unwrap();
+            let v = ran(
+                &desk,
+                "desk_read",
+                json!({"id": id, "text": true, "tail": tail}),
+            )
+            .await;
             assert!(v["value"] == want.as_str(), "{id} {tail}");
             assert_eq!(v.get("truncated").is_some(), cut, "{id} {tail}");
             assert_eq!(v["truncated"] == true, cut, "{id} {tail}");
@@ -5888,8 +5898,7 @@ pub(crate) mod tests {
             Stack(Arc::default(), Mutex::new(json!({}))),
             Os::Mac,
         );
-        let out = desk.run("desk_read", json!({"id": "edge"})).await.unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_read", json!({"id": "edge"})).await;
         assert_eq!(v["value"], "b".repeat(NAME_CHARS).as_str());
         assert_eq!(v["name"], "n".repeat(100).as_str());
         assert!(v.get("truncated").is_none(), "{v}");
@@ -5979,14 +5988,12 @@ pub(crate) mod tests {
         let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Mac)
             .background(true)
             .auto(true);
-        let out = desk
-            .run(
-                "desk_type",
-                json!({"text": "hi", "window": "Untitled - Notepad"}),
-            )
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(
+            &desk,
+            "desk_type",
+            json!({"text": "hi", "window": "Untitled - Notepad"}),
+        )
+        .await;
         assert!(v["unverified"].is_string(), "{v}");
         assert!(v.get("input").is_none(), "{v}");
         assert_eq!(order(&calls), ["type_text background"]);
@@ -6213,11 +6220,7 @@ pub(crate) mod tests {
             assert!(err.contains("a title of its own"), "{tool}: {err}");
         }
         assert!(driver.sent("click").is_empty() && driver.sent("scroll").is_empty());
-        let shot = desk
-            .run("desk_shot", json!({"window": "Wide"}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&shot.text).unwrap();
+        let v = ran(&desk, "desk_shot", json!({"window": "Wide"})).await;
         let read = driver.sent("get_window_state");
         assert_eq!(
             (&v["window_id"], &v["matches"]),
@@ -6266,10 +6269,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_cropped_window_shot_names_its_origin_in_the_window_pixels() {
         let desk = Desk::new(|| Ok(Apps), SecondDisplay(Arc::default()), Os::Mac);
-        let origin = |args: Value| async {
-            let out = desk.run("desk_shot", args).await.unwrap();
-            serde_json::from_str::<Value>(&out.text).unwrap()["origin"].clone()
-        };
+        let origin = |args: Value| async { ran(&desk, "desk_shot", args).await["origin"].clone() };
         assert_eq!(
             origin(json!({"window": "\u{5fae}\u{4fe1}"})).await,
             json!([0, 0])
@@ -6380,11 +6380,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(shot.text.contains("\"stale\":true"), "{}", shot.text);
         *desk.driver.1.lock().unwrap() = doc_at(900.0);
-        let out = desk
-            .run("desk_click", json!({"x": 1000.0, "y": 200.0}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_click", json!({"x": 1000.0, "y": 200.0})).await;
         assert_eq!(v["unverified"], "unverifiable: Posted via CGEvent.");
         assert_eq!(sent(&calls, "click")[0]["window_id"], 3);
     }
@@ -6691,17 +6687,12 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(err, FOCUS_UNREAD);
         assert!(sent(&calls, "type_text").is_empty());
-        let typed: Value = serde_json::from_str(
-            &desk
-                .run(
-                    "desk_type",
-                    json!({"text": "word", "window": "Untitled", "focus": "unverified"}),
-                )
-                .await
-                .unwrap()
-                .text,
+        let typed = ran(
+            &desk,
+            "desk_type",
+            json!({"text": "word", "window": "Untitled", "focus": "unverified"}),
         )
-        .unwrap();
+        .await;
         assert_eq!(sent(&calls, "type_text").len(), 1);
         assert_eq!(
             typed["focused"],
@@ -6765,9 +6756,7 @@ pub(crate) mod tests {
                 let desk = Desk::new(open, Behind(Arc::default()), os)
                     .background(background)
                     .with_typer(|_, _, _| Ok(true));
-                let out: Value =
-                    serde_json::from_str(&desk.run("desk_type", args.clone()).await.unwrap().text)
-                        .unwrap();
+                let out = ran(&desk, "desk_type", args.clone()).await;
                 let protected = password && os != Os::Windows;
                 assert_eq!(
                     out.get("protected"),
@@ -6974,14 +6963,7 @@ pub(crate) mod tests {
     async fn a_linux_launch_raises_the_running_app_and_starts_it_only_when_asked_or_absent() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Linux);
-        let raised: Value = serde_json::from_str(
-            &desk
-                .run("desk_launch", json!({"app": "mail"}))
-                .await
-                .unwrap()
-                .text,
-        )
-        .unwrap();
+        let raised = ran(&desk, "desk_launch", json!({"app": "mail"})).await;
         assert_eq!(
             (&raised["running"], &raised["title"], &raised["pid"]),
             (&json!(true), &json!("Inbox"), &json!(8)),
@@ -7005,31 +6987,9 @@ pub(crate) mod tests {
             _ => Ok(()),
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let covered = Desk::new(
-            || Ok(Apps),
-            Topmost(BehindCover(
-                Behind(Arc::clone(&calls)),
-                AtomicBool::new(false),
-                (4, "Untitled - Notepad"),
-            )),
-            Os::Linux,
-        )
-        .with_grab(grab);
-        let named = json!({"window": "Inbox", "pid": 8});
-        for (tool, mut args) in [
-            ("desk_click", json!({"x": 300.0, "y": 250.0})),
-            (
-                "desk_scroll",
-                json!({"direction": "down", "x": 300.0, "y": 250.0}),
-            ),
-            (
-                "desk_drag",
-                json!({"x": 200.0, "y": 100.0, "to_x": 400.0, "to_y": 150.0}),
-            ),
-        ] {
-            args.as_object_mut()
-                .unwrap()
-                .extend(named.as_object().unwrap().clone());
+        let covered =
+            Desk::new(|| Ok(Apps), Topmost(covered_by(&calls, NOTEPAD)), Os::Linux).with_grab(grab);
+        for (tool, args) in inbox_pointers() {
             assert_eq!(
                 covered.run(tool, args).await.unwrap_err(),
                 "grabbed",
@@ -7068,14 +7028,7 @@ pub(crate) mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let driver = Twins(Arc::clone(&calls), 0.0, "Untitled - Notepad", 0.0);
         let desk = Desk::new(|| Ok(TwinDocs::new(false, false, false)), driver, Os::Linux);
-        let raised: Value = serde_json::from_str(
-            &desk
-                .run("desk_launch", json!({"app": "Notepad"}))
-                .await
-                .unwrap()
-                .text,
-        )
-        .unwrap();
+        let raised = ran(&desk, "desk_launch", json!({"app": "Notepad"})).await;
         assert_eq!(raised["running"], json!(true), "{raised}");
         assert_eq!(sent(&calls, "bring_to_front").len(), 1);
         assert!(sent(&calls, "launch_app").is_empty());
@@ -7195,16 +7148,13 @@ pub(crate) mod tests {
         }
 
         let running = || {
-            Ok(Stub {
-                frames: vec![
-                    Frame {
-                        bundle: Some("TextEdit".into()),
-                        ..frame("w", "未命名", 4, true, Some("文本编辑"))
-                    },
-                    frame("v", "Untitled - Notepad", 5, false, Some("notepad.exe")),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                Frame {
+                    bundle: Some("TextEdit".into()),
+                    ..frame("w", "未命名", 4, true, Some("文本编辑"))
+                },
+                frame("v", "Untitled - Notepad", 5, false, Some("notepad.exe")),
+            ]))
         };
         let names = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(running, Named(Arc::clone(&names)), Os::Mac);
@@ -7388,14 +7338,7 @@ pub(crate) mod tests {
             Os::Mac,
         )
         .background(true);
-        let out: Value = serde_json::from_str(
-            &desk
-                .run("desk_key", json!({"keys": "cmd+s", "pid": 4}))
-                .await
-                .unwrap()
-                .text,
-        )
-        .unwrap();
+        let out = ran(&desk, "desk_key", json!({"keys": "cmd+s", "pid": 4})).await;
         assert_eq!(out["effect"], "confirmed", "{out}");
         assert_eq!(
             out["menu_open"],
@@ -7408,14 +7351,7 @@ pub(crate) mod tests {
             MenuLeftOpen(Behind(Arc::clone(&calls))),
             Os::Mac,
         );
-        let out: Value = serde_json::from_str(
-            &front
-                .run("desk_key", json!({"keys": "cmd+s"}))
-                .await
-                .unwrap()
-                .text,
-        )
-        .unwrap();
+        let out = ran(&front, "desk_key", json!({"keys": "cmd+s"})).await;
         assert!(out["menu_open"].is_string(), "{out}");
         assert!(out.get("unverified").is_none(), "{out}");
     }
@@ -7425,14 +7361,7 @@ pub(crate) mod tests {
      {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let back = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Mac).background(true);
-        let typed: Value = serde_json::from_str(
-            &back
-                .run("desk_type", json!({"text": "a", "pid": 4}))
-                .await
-                .unwrap()
-                .text,
-        )
-        .unwrap();
+        let typed = ran(&back, "desk_type", json!({"text": "a", "pid": 4})).await;
         assert_eq!(
             typed["unverified"],
             "unverifiable: Sent 1 char(s) via PostMessage (not verified). (escalation: delivery_failed, to foreground)"
@@ -7446,14 +7375,7 @@ pub(crate) mod tests {
             json!({"ok": true, "effect": "confirmed"}).to_string()
         );
         let front = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Mac);
-        let typed: Value = serde_json::from_str(
-            &front
-                .run("desk_type", json!({"text": "a"}))
-                .await
-                .unwrap()
-                .text,
-        )
-        .unwrap();
+        let typed = ran(&front, "desk_type", json!({"text": "a"})).await;
         assert_eq!(
             typed,
             json!({"ok": true, "chars": 1, "effect": "unverifiable", "escalation": {"reason": "delivery_failed", "target": "foreground"}})
@@ -7647,12 +7569,7 @@ pub(crate) mod tests {
             }
         );
         typed.unwrap();
-        let tools: Vec<String> = calls
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(t, _)| t.clone())
-            .collect();
+        let tools = tools(&calls);
         let mut open = 0;
         for tool in &tools {
             match tool.as_str() {
@@ -7909,15 +7826,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_foreground_click_outside_the_named_window_is_refused_before_any_raise() {
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Ok(Apps),
-            BehindCover(
-                Behind(Arc::clone(&calls)),
-                AtomicBool::new(false),
-                (4, "Untitled - Notepad"),
-            ),
-            Os::Windows,
-        );
+        let desk = Desk::new(|| Ok(Apps), covered_by(&calls, NOTEPAD), Os::Windows);
         let out = desk
             .run(
                 "desk_click",
@@ -7968,28 +7877,10 @@ pub(crate) mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Apps),
-            Topmost(BehindCover(
-                Behind(Arc::clone(&calls)),
-                AtomicBool::new(false),
-                (4, "Untitled - Notepad"),
-            )),
+            Topmost(covered_by(&calls, NOTEPAD)),
             Os::Windows,
         );
-        let named = json!({"window": "Inbox", "pid": 8});
-        for (tool, mut args) in [
-            ("desk_click", json!({"x": 300.0, "y": 250.0})),
-            (
-                "desk_scroll",
-                json!({"direction": "down", "x": 300.0, "y": 250.0}),
-            ),
-            (
-                "desk_drag",
-                json!({"x": 200.0, "y": 100.0, "to_x": 400.0, "to_y": 150.0}),
-            ),
-        ] {
-            args.as_object_mut()
-                .unwrap()
-                .extend(named.as_object().unwrap().clone());
+        for (tool, args) in inbox_pointers() {
             let err = desk.run(tool, args).await.unwrap_err();
             assert!(
                 err.contains("\"Untitled - Notepad\" still covers the point")
@@ -8006,19 +7897,16 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn foreground_pointer_input_by_pid_into_its_modal_panel_is_sent_over_the_window_below() {
         let alert = || {
-            Ok(Stub {
-                frames: vec![
-                    Frame {
-                        number: Some(1),
-                        ..frame("w", "Untitled - Notepad", 4, false, Some("Notepad"))
-                    },
-                    Frame {
-                        number: Some(5),
-                        ..frame("a", "", 4, true, Some("Notepad"))
-                    },
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                Frame {
+                    number: Some(1),
+                    ..frame("w", "Untitled - Notepad", 4, false, Some("Notepad"))
+                },
+                Frame {
+                    number: Some(5),
+                    ..frame("a", "", 4, true, Some("Notepad"))
+                },
+            ]))
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(alert, ModalPanel(Behind(Arc::clone(&calls))), Os::Mac);
@@ -8091,11 +7979,7 @@ pub(crate) mod tests {
                 let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), os);
                 let out = desk.run(tool, args).await;
                 assert!(out.is_ok(), "{os:?} {tool}: {out:?}");
-                let lists: Vec<Value> = sent(&calls, "list_windows")
-                    .into_iter()
-                    .filter(|a| a["pid"].is_null())
-                    .collect();
-                assert_eq!(lists, [json!({})], "{os:?} {tool}");
+                assert_eq!(whole_lists(&calls), [json!({})], "{os:?} {tool}");
             }
         }
     }
@@ -8112,12 +7996,8 @@ pub(crate) mod tests {
                 )
                 .await;
             assert!(out.is_ok(), "{os:?}: {out:?}");
-            let lists: Vec<Value> = sent(&calls, "list_windows")
-                .into_iter()
-                .filter(|a| a["pid"].is_null())
-                .collect();
             assert_eq!(
-                lists,
+                whole_lists(&calls),
                 [json!({}), json!({"on_screen_only": true})],
                 "{os:?}"
             );
@@ -8133,11 +8013,7 @@ pub(crate) mod tests {
                 .run("desk_click", json!({"x": 600.0, "y": 250.0, "pid": 8}))
                 .await;
             assert!(out.is_ok(), "{os:?}: {out:?}");
-            let lists = sent(&calls, "list_windows")
-                .into_iter()
-                .filter(|a| a["pid"].is_null())
-                .count();
-            assert_eq!(lists, 1, "{os:?}");
+            assert_eq!(whole_lists(&calls).len(), 1, "{os:?}");
             assert!(sent(&calls, "bring_to_front").is_empty(), "{os:?}");
         }
     }
@@ -8159,11 +8035,7 @@ pub(crate) mod tests {
                 )
                 .await;
             assert!(out.is_ok(), "{os:?}: {out:?}");
-            let lists: Vec<Value> = sent(&calls, "list_windows")
-                .into_iter()
-                .filter(|a| a["pid"].is_null())
-                .collect();
-            assert_eq!(lists, [json!({})], "{os:?}");
+            assert_eq!(whole_lists(&calls), [json!({})], "{os:?}");
         }
     }
 
@@ -8208,15 +8080,7 @@ pub(crate) mod tests {
         ];
         for (os, tool, args, want) in cases {
             let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(
-                || Ok(Apps),
-                BehindCover(
-                    Behind(Arc::clone(&calls)),
-                    AtomicBool::new(false),
-                    (4, "Untitled - Notepad"),
-                ),
-                os,
-            );
+            let desk = Desk::new(|| Ok(Apps), covered_by(&calls, NOTEPAD), os);
             let out = desk.run(tool, args).await;
             let seen: Vec<String> = calls
                 .lock()
@@ -8256,13 +8120,8 @@ pub(crate) mod tests {
                 json!({"x": 100.0, "y": 100.0, "to_x": 200.0, "to_y": 150.0, "window": window}),
             ),
         ];
-        let cover = (4, "Untitled - Notepad");
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Ok(Apps),
-            BehindCover(Behind(Arc::clone(&calls)), AtomicBool::new(false), cover),
-            Os::Linux,
-        );
+        let desk = Desk::new(|| Ok(Apps), covered_by(&calls, NOTEPAD), Os::Linux);
         let mut replies = Vec::new();
         for (tool, args) in pointer.clone() {
             replies.push(desk.run(tool, args).await.map(|o| o.text));
@@ -8290,15 +8149,7 @@ pub(crate) mod tests {
         );
         assert!(replies.iter().all(Result::is_ok), "{replies:?}");
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Ok(Apps),
-            Topmost(BehindCover(
-                Behind(Arc::clone(&calls)),
-                AtomicBool::new(false),
-                cover,
-            )),
-            Os::Linux,
-        );
+        let desk = Desk::new(|| Ok(Apps), Topmost(covered_by(&calls, NOTEPAD)), Os::Linux);
         for (tool, args) in pointer {
             let err = desk.run(tool, args).await.unwrap_err();
             assert!(
@@ -8388,12 +8239,7 @@ pub(crate) mod tests {
             ),
         ];
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let cover = (4, "Untitled - Notepad");
-        let desk = Desk::new(
-            || Ok(Apps),
-            BehindCover(Behind(Arc::clone(&calls)), AtomicBool::new(false), cover),
-            Os::Windows,
-        );
+        let desk = Desk::new(|| Ok(Apps), covered_by(&calls, NOTEPAD), Os::Windows);
         for (tool, args) in pointer.clone() {
             desk.run(tool, args).await.unwrap();
         }
@@ -8422,11 +8268,7 @@ pub(crate) mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Apps),
-            Topmost(BehindCover(
-                Behind(Arc::clone(&calls)),
-                AtomicBool::new(false),
-                cover,
-            )),
+            Topmost(covered_by(&calls, NOTEPAD)),
             Os::Windows,
         );
         for (tool, args) in pointer.clone() {
@@ -8530,15 +8372,7 @@ pub(crate) mod tests {
             f.top = Some(8);
             Ok(f)
         };
-        let desk = Desk::new(
-            through,
-            Topmost(BehindCover(
-                Behind(Arc::clone(&calls)),
-                AtomicBool::new(false),
-                (4, "Untitled - Notepad"),
-            )),
-            Os::Windows,
-        );
+        let desk = Desk::new(through, Topmost(covered_by(&calls, NOTEPAD)), Os::Windows);
         desk.run(
             "desk_click",
             json!({"x": 300.0, "y": 250.0, "window": "Inbox", "pid": 8}),
@@ -8556,11 +8390,7 @@ pub(crate) mod tests {
             ((8, "PopupHost"), false),
         ] {
             let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(
-                || Ok(Sibling),
-                BehindCover(Behind(Arc::clone(&calls)), AtomicBool::new(false), cover),
-                Os::Windows,
-            );
+            let desk = Desk::new(|| Ok(Sibling), covered_by(&calls, cover), Os::Windows);
             let began = Instant::now();
             let _ = desk
                 .run(
@@ -8612,40 +8442,15 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(order(&calls), ["bring_to_front -", "hotkey desktop"]);
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            [json!({"pid": 8, "window_id": 2})]
-        );
+        assert_eq!(sent(&calls, "bring_to_front"), [front(8, 2)]);
         assert_eq!(
             sent(&calls, "hotkey"),
             [json!({"keys": ["ctrl", "s"], "scope": "desktop"})]
         );
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Ok(Apps),
-            BehindCover(
-                Behind(Arc::clone(&calls)),
-                AtomicBool::new(false),
-                (4, "Untitled - Notepad"),
-            ),
-            Os::Windows,
-        );
-        let named = json!({"window": "Inbox", "pid": 8});
-        for (tool, mut args) in [
-            ("desk_type", json!({"text": "a"})),
-            ("desk_click", json!({"x": 300.0, "y": 250.0})),
-            (
-                "desk_scroll",
-                json!({"direction": "down", "x": 300.0, "y": 250.0}),
-            ),
-            (
-                "desk_drag",
-                json!({"x": 200.0, "y": 100.0, "to_x": 400.0, "to_y": 150.0}),
-            ),
-        ] {
-            args.as_object_mut()
-                .unwrap()
-                .extend(named.as_object().unwrap().clone());
+        let desk = Desk::new(|| Ok(Apps), covered_by(&calls, NOTEPAD), Os::Windows);
+        let typed = json!({"text": "a", "window": "Inbox", "pid": 8});
+        for (tool, args) in [("desk_type", typed)].into_iter().chain(inbox_pointers()) {
             desk.run(tool, args).await.unwrap();
         }
         let input: Vec<(String, Value)> = calls
@@ -8660,34 +8465,22 @@ pub(crate) mod tests {
         assert_eq!(
             input,
             [
-                (
-                    "bring_to_front".to_owned(),
-                    json!({"pid": 8, "window_id": 2})
-                ),
+                ("bring_to_front".to_owned(), front(8, 2)),
                 (
                     "type_text".to_owned(),
                     json!({"literal": true, "text": "a", "scope": "desktop"})
                 ),
-                (
-                    "bring_to_front".to_owned(),
-                    json!({"pid": 8, "window_id": 2})
-                ),
+                ("bring_to_front".to_owned(), front(8, 2)),
                 (
                     "click".to_owned(),
                     json!({"x": 800.0, "y": 250.0, "scope": "desktop"})
                 ),
-                (
-                    "bring_to_front".to_owned(),
-                    json!({"pid": 8, "window_id": 2})
-                ),
+                ("bring_to_front".to_owned(), front(8, 2)),
                 (
                     "scroll".to_owned(),
                     json!({"direction": "down", "amount": 3, "x": 800.0, "y": 250.0, "scope": "desktop"})
                 ),
-                (
-                    "bring_to_front".to_owned(),
-                    json!({"pid": 8, "window_id": 2})
-                ),
+                ("bring_to_front".to_owned(), front(8, 2)),
                 (
                     "drag".to_owned(),
                     json!({"from_x": 700.0, "from_y": 100.0, "to_x": 900.0, "to_y": 150.0, "scope": "desktop"})
@@ -8706,10 +8499,7 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            [json!({"pid": 4, "window_id": 1})]
-        );
+        assert_eq!(sent(&calls, "bring_to_front"), [front(4, 1)]);
         let clicks = sent(&calls, "click");
         assert_eq!(clicks.len(), 1, "{clicks:?}");
         assert_eq!(
@@ -8721,43 +8511,20 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_macos_foreground_scroll_or_drag_another_app_owns_the_point_of_is_not_sent() {
+        fn owned(top: u32, listed: u32) -> Result<Fake, String> {
+            let mut f = notepad();
+            (f.top, f.listed) = (Some(top), Some(listed));
+            Ok(f)
+        }
         for (top, sent_ok) in [(9, false), (8, true), (7, true)] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let fake = match top {
-                9 => || {
-                    let mut f = notepad();
-                    f.top = Some(9);
-                    f.listed = Some(9);
-                    Ok(f)
-                },
-                8 => || {
-                    let mut f = notepad();
-                    f.top = Some(8);
-                    f.listed = Some(8);
-                    Ok(f)
-                },
-                _ => || {
-                    let mut f = notepad();
-                    f.top = Some(7);
-                    f.listed = Some(8);
-                    Ok(f)
-                },
+                9 => || owned(9, 9),
+                8 => || owned(8, 8),
+                _ => || owned(7, 8),
             };
             let desk = Desk::new(fake, Behind(Arc::clone(&calls)), Os::Mac);
-            let named = json!({"window": "Inbox", "pid": 8});
-            for (tool, mut args) in [
-                (
-                    "desk_scroll",
-                    json!({"direction": "down", "x": 300.0, "y": 250.0}),
-                ),
-                (
-                    "desk_drag",
-                    json!({"x": 200.0, "y": 100.0, "to_x": 400.0, "to_y": 150.0}),
-                ),
-            ] {
-                args.as_object_mut()
-                    .unwrap()
-                    .extend(named.as_object().unwrap().clone());
+            for (tool, args) in inbox_pointers().into_iter().skip(1) {
                 let out = desk.run(tool, args).await;
                 assert_eq!(out.is_ok(), sent_ok, "{top} {tool}: {out:?}");
                 if let Err(e) = out {
@@ -8810,8 +8577,7 @@ pub(crate) mod tests {
                 Retina(Desktop(Arc::default()), Arc::default()),
                 os,
             );
-            let out = desk.run("desk_screen", json!({})).await.unwrap();
-            let got: Value = serde_json::from_str(&out.text).unwrap();
+            let got = ran(&desk, "desk_screen", json!({})).await;
             assert_eq!(got, want, "{os:?}");
         }
     }
@@ -8852,11 +8618,7 @@ pub(crate) mod tests {
     async fn only_a_macos_launch_reports_that_it_stays_in_the_background() {
         for (os, background) in [(Os::Mac, true), (Os::Windows, false)] {
             let desk = Desk::new(|| Ok(Apps), Desktop(Arc::default()), os);
-            let out = desk
-                .run("desk_launch", json!({"app": "TextEdit"}))
-                .await
-                .unwrap();
-            let v: Value = serde_json::from_str(&out.text).unwrap();
+            let v = ran(&desk, "desk_launch", json!({"app": "TextEdit"})).await;
             assert_eq!(v["background"] == true, background, "{os:?} {v}");
             assert_eq!(v["pid"] == 7, background, "{os:?} {v}");
             assert_eq!(v["launched"], "Launched TextEdit (pid 7) in background.");
@@ -8952,13 +8714,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn closing_a_title_two_windows_share_closes_neither_unless_pid_names_one() {
         let twins = || {
-            Ok(Stub {
-                frames: vec![
-                    frame("front", "Untitled - Notepad", 4, true, None),
-                    frame("back", "Untitled - Notepad", 8, false, None),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                frame("front", "Untitled - Notepad", 4, true, None),
+                frame("back", "Untitled - Notepad", 8, false, None),
+            ]))
         };
         let desk = Desk::new(twins, Slow(Arc::default()), Os::Mac);
         let err = desk
@@ -8985,22 +8744,18 @@ pub(crate) mod tests {
     async fn a_close_the_app_does_not_answer_in_time_is_ok_with_a_note_and_another_failure_stays_an_error()
      {
         let windows = || {
-            Ok(Stub {
-                frames: vec![
-                    frame("plain", "Plain", 4, true, None),
-                    frame("asking", "Asking", 4, false, None),
-                    frame("dead", "Dead", 4, false, None),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                frame("plain", "Plain", 4, true, None),
+                frame("asking", "Asking", 4, false, None),
+                frame("dead", "Dead", 4, false, None),
+            ]))
         };
         let desk = Desk::new(windows, Slow(Arc::default()), Os::Mac);
-        let reply = |out: Output| serde_json::from_str::<Value>(&out.text).unwrap();
-        let plain = desk.run("desk_close", json!({"window": "Plain"})).await;
-        assert_eq!(reply(plain.unwrap()), json!({"ok": true, "title": "Plain"}));
-        let asking = desk.run("desk_close", json!({"window": "Asking"})).await;
+        let plain = ran(&desk, "desk_close", json!({"window": "Plain"})).await;
+        assert_eq!(plain, json!({"ok": true, "title": "Plain"}));
+        let asking = ran(&desk, "desk_close", json!({"window": "Asking"})).await;
         assert_eq!(
-            reply(asking.unwrap()),
+            asking,
             json!({"ok": true, "title": "Asking", "unverified": CLOSE_UNANSWERED})
         );
         let dead = desk.run("desk_close", json!({"window": "Dead"})).await;
@@ -9010,13 +8765,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn closing_by_id_takes_that_one_of_two_same_titled_windows_of_one_process() {
         let twins = || {
-            Ok(Stub {
-                frames: vec![
-                    frame("front", "Untitled - Notepad", 4, true, None),
-                    frame("back", "Untitled - Notepad", 4, false, None),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                frame("front", "Untitled - Notepad", 4, true, None),
+                frame("back", "Untitled - Notepad", 4, false, None),
+            ]))
         };
         let desk = Desk::new(twins, Slow(Arc::default()), Os::Mac);
         let close = |args: Value| desk.run("desk_close", args);
@@ -9070,32 +8822,29 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_read_by_a_title_two_windows_share_says_how_many_match() {
         let twins = || {
-            Ok(Stub {
-                frames: vec![
-                    frame("a", "Untitled", 4, true, Some("TextEdit")),
-                    frame("b", "Untitled", 8, false, Some("Pages")),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                frame("a", "Untitled", 4, true, Some("TextEdit")),
+                frame("b", "Untitled", 8, false, Some("Pages")),
+            ]))
         };
         let desk = Desk::new(twins, Slow(Arc::default()), Os::Mac);
         for (tool, args) in [
             ("desk_snapshot", json!({"window": "Untitled"})),
             ("desk_find", json!({"name": "x", "window": "Untitled"})),
         ] {
-            let out = desk.run(tool, args).await.unwrap();
-            let v: Value = serde_json::from_str(&out.text).unwrap();
+            let v = ran(&desk, tool, args).await;
             assert_eq!(
                 (&v["window"]["id"], &v["matches"]),
                 (&json!("a"), &json!(2)),
                 "{tool}"
             );
         }
-        let one = desk
-            .run("desk_snapshot", json!({"window": "Untitled", "pid": 8}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&one.text).unwrap();
+        let v = ran(
+            &desk,
+            "desk_snapshot",
+            json!({"window": "Untitled", "pid": 8}),
+        )
+        .await;
         assert!(v.get("matches").is_none(), "{v}");
     }
 
@@ -9214,13 +8963,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_window_kept_from_an_earlier_list_is_listed_but_never_acted_on() {
         let busy = || {
-            Ok(Stub {
-                frames: vec![Frame {
-                    stale: true,
-                    ..frame("w", "Draft", 4, true, None)
-                }],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![Frame {
+                stale: true,
+                ..frame("w", "Draft", 4, true, None)
+            }]))
         };
         let desk = Desk::new(busy, Slow(Arc::default()), Os::Mac);
         let listed = desk.run("desk_windows", json!({})).await.unwrap();
@@ -9243,11 +8989,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn at_names_the_process_of_the_element_under_the_point() {
         let desk = Desk::new(|| Ok(notepad()), Desktop(Arc::default()), Os::Windows);
-        let out = desk
-            .run("desk_at", json!({"x": 140, "y": 110}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_at", json!({"x": 140, "y": 110})).await;
         assert_eq!(
             (v["found"]["id"].as_str(), v["pid"].as_u64()),
             (Some("ok"), Some(4)),
@@ -9277,28 +9019,16 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn at_without_a_window_reads_the_untitled_dialog_under_the_point_not_its_titled_parent() {
         let desk = Desk::new(|| Ok(ParentDialog), DialogOver, Os::Linux);
-        let out = desk
-            .run("desk_at", json!({"x": 50, "y": 50}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_at", json!({"x": 50, "y": 50})).await;
         assert_eq!(v["found"]["id"], "dlg/ok", "{v}");
-        let out = desk
-            .run("desk_at", json!({"x": 500, "y": 500}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_at", json!({"x": 500, "y": 500})).await;
         assert_eq!(v["found"]["id"], "main/ok", "{v}");
     }
 
     #[tokio::test]
     async fn at_without_a_window_reads_the_twin_whose_bounds_hold_the_point() {
         let desk = Desk::new(|| Ok(TwinFrames), Pair, Os::Linux);
-        let out = desk
-            .run("desk_at", json!({"x": 600, "y": 100}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_at", json!({"x": 600, "y": 100})).await;
         assert_eq!(
             (&v["found"]["id"], &v["pid"]),
             (&json!("5/b1"), &json!(5)),
@@ -9314,23 +9044,18 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn at_by_a_title_two_windows_share_reads_one_and_says_how_many_match() {
         let twins = || {
-            Ok(Stub {
-                frames: vec![
-                    frame("front", "Untitled - Notepad", 4, true, None),
-                    frame("back", "Untitled - Notepad", 8, false, None),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                frame("front", "Untitled - Notepad", 4, true, None),
+                frame("back", "Untitled - Notepad", 8, false, None),
+            ]))
         };
         let desk = Desk::new(twins, Slow(Arc::default()), Os::Linux);
-        let out = desk
-            .run(
-                "desk_at",
-                json!({"x": 10, "y": 10, "window": "Untitled - Notepad"}),
-            )
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(
+            &desk,
+            "desk_at",
+            json!({"x": 10, "y": 10, "window": "Untitled - Notepad"}),
+        )
+        .await;
         assert_eq!(
             (&v["window"]["id"], &v["matches"]),
             (&json!("front"), &json!(2)),
@@ -9343,20 +9068,15 @@ pub(crate) mod tests {
         let driver = Wide::with(1.0, ("Draft — Chrome", None), false);
         let desk = Desk::new(|| Ok(notepad()), driver.clone(), Os::Mac);
         let stale = "notes.txt - Notepad";
-        let read = |out: Output| serde_json::from_str::<Value>(&out.text).unwrap();
         for (tool, args) in [
             ("desk_snapshot", json!({"window": stale})),
             ("desk_find", json!({"name": "ok", "window": stale})),
             ("desk_at", json!({"x": 140, "y": 110, "window": stale})),
         ] {
-            let v = read(desk.run(tool, args).await.unwrap());
+            let v = ran(&desk, tool, args).await;
             assert_eq!(v["window"]["title"], "Untitled - Notepad", "{tool}: {v}");
         }
-        let shot = read(
-            desk.run("desk_shot", json!({"window": "Report — Chrome"}))
-                .await
-                .unwrap(),
-        );
+        let shot = ran(&desk, "desk_shot", json!({"window": "Report — Chrome"})).await;
         assert_eq!(
             (&shot["title"], &shot["window_id"]),
             (&json!("Draft — Chrome"), &json!(40)),
@@ -9366,18 +9086,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_windows_at_under_a_window_uia_does_not_list_reads_the_hit_tests_window() {
-        let cloaked = || {
-            let mut f = notepad();
-            f.hits.insert((600, 100), "ok".into());
-            f.top = Some(4);
-            Ok(f)
-        };
-        let desk = Desk::new(cloaked, Behind(Arc::default()), Os::Windows);
-        let out = desk
-            .run("desk_at", json!({"x": 600, "y": 100}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let desk = Desk::new(hit_behind, Behind(Arc::default()), Os::Windows);
+        let v = ran(&desk, "desk_at", json!({"x": 600, "y": 100})).await;
         assert_eq!(
             (&v["found"]["id"], &v["pid"]),
             (&json!("ok"), &json!(4)),
@@ -9387,18 +9097,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_windows_at_under_a_cloaked_window_of_the_same_app_reads_its_visible_window() {
-        let cloaked = || {
-            let mut f = notepad();
-            f.hits.insert((600, 100), "ok".into());
-            f.top = Some(4);
-            Ok(f)
-        };
-        let desk = Desk::new(cloaked, SameApp(Behind(Arc::default())), Os::Windows);
-        let out = desk
-            .run("desk_at", json!({"x": 600, "y": 100}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let desk = Desk::new(hit_behind, SameApp(Behind(Arc::default())), Os::Windows);
+        let v = ran(&desk, "desk_at", json!({"x": 600, "y": 100})).await;
         assert_eq!(
             (&v["found"]["id"], &v["pid"]),
             (&json!("ok"), &json!(4)),
@@ -9415,11 +9115,7 @@ pub(crate) mod tests {
             Ok(f)
         };
         let desk = Desk::new(listed, Behind(Arc::default()), Os::Windows);
-        let out = desk
-            .run("desk_at", json!({"x": 140, "y": 110}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_at", json!({"x": 140, "y": 110})).await;
         assert_eq!(
             (&v["found"]["id"], &v["pid"]),
             (&json!("ok"), &json!(4)),
@@ -9430,13 +9126,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn at_under_a_window_the_tree_does_not_list_has_no_hit_test_fallback_off_windows() {
         for os in [Os::Mac, Os::Linux] {
-            let unlisted = || {
-                let mut f = notepad();
-                f.hits.insert((600, 100), "ok".into());
-                f.top = Some(4);
-                Ok(f)
-            };
-            let desk = Desk::new(unlisted, Behind(Arc::default()), os);
+            let desk = Desk::new(hit_behind, Behind(Arc::default()), os);
             let err = desk
                 .run("desk_at", json!({"x": 600, "y": 100}))
                 .await
@@ -9453,11 +9143,7 @@ pub(crate) mod tests {
             Ok(f)
         };
         let desk = Desk::new(covered, Desktop(Arc::default()), Os::Linux);
-        let out = desk
-            .run("desk_at", json!({"x": 140, "y": 110}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_at", json!({"x": 140, "y": 110})).await;
         assert_eq!(
             v["covered"],
             json!({"title": "tmp - Thunar", "pid": 9}),
@@ -9503,11 +9189,7 @@ pub(crate) mod tests {
     async fn at_a_point_reads_the_window_the_driver_lists_there_by_its_number_not_its_elided_title()
     {
         let desk = Desk::new(|| Ok(long()), Elided(Arc::default()), Os::Mac);
-        let out = desk
-            .run("desk_at", json!({"x": 10, "y": 10}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&out.text).unwrap();
+        let v = ran(&desk, "desk_at", json!({"x": 10, "y": 10})).await;
         assert_eq!(v["window"]["title"], LONG_TITLE, "{v}");
     }
 
@@ -9526,11 +9208,7 @@ pub(crate) mod tests {
                 raised.is_some() && raised < at("press_key"),
                 "{os:?}: {calls:?}"
             );
-            assert_eq!(
-                calls[raised.unwrap()].1,
-                json!({"pid": 4, "window_id": 1}),
-                "{os:?}"
-            );
+            assert_eq!(calls[raised.unwrap()].1, front(4, 1), "{os:?}");
         }
     }
 
@@ -9700,10 +9378,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(order(&calls), ["bring_to_front -", "type_text desktop"]);
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            [json!({"pid": 8, "window_id": 2})]
-        );
+        assert_eq!(sent(&calls, "bring_to_front"), [front(8, 2)]);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Apps),
@@ -9981,9 +9656,7 @@ pub(crate) mod tests {
                 .extend(extra.as_object().unwrap().clone());
             a
         };
-        let first: Value =
-            serde_json::from_str(&desk.run("desk_click", human(json!({}))).await.unwrap().text)
-                .unwrap();
+        let first = ran(&desk, "desk_click", human(json!({}))).await;
         assert_eq!(first["effect"], "unverifiable", "{first}");
         desk.run(
             "desk_click",
@@ -10068,12 +9741,7 @@ pub(crate) mod tests {
         desk.run("desk_click", json!({"x": 300.0, "y": 200.0, "human": true}))
             .await
             .unwrap();
-        let tools: Vec<String> = calls
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(t, _)| t.clone())
-            .collect();
+        let tools = tools(&calls);
         assert!(!tools.contains(&"spaced".to_owned()), "{tools:?}");
         assert!(tools.contains(&"click".to_owned()), "{tools:?}");
     }
@@ -10231,13 +9899,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn input_by_a_title_two_windows_share_is_refused_unless_pid_names_one() {
         let two = || {
-            Ok(Stub {
-                frames: vec![
-                    frame("a", "Report - Writer", 4, true, Some("writer")),
-                    frame("b", "Report - Writer", 8, false, Some("writer")),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                frame("a", "Report - Writer", 4, true, Some("writer")),
+                frame("b", "Report - Writer", 8, false, Some("writer")),
+            ]))
         };
         for os in [Os::Linux, Os::Mac, Os::Windows] {
             for bg in [false, true] {
@@ -10278,10 +9943,7 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(
                 calls.lock().unwrap().last().cloned().unwrap(),
-                (
-                    "bring_to_front".to_owned(),
-                    json!({"pid": 8, "window_id": 2})
-                ),
+                ("bring_to_front".to_owned(), front(8, 2)),
                 "{os:?}"
             );
         }
@@ -10290,19 +9952,16 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn focus_by_id_takes_that_one_of_two_same_titled_windows_of_one_process() {
         let twins = || {
-            Ok(Stub {
-                frames: vec![
-                    Frame {
-                        number: Some(1),
-                        ..frame("1", "Untitled - Notepad", 4, true, Some("Notepad"))
-                    },
-                    Frame {
-                        number: Some(3),
-                        ..frame("3", "Untitled - Notepad", 4, false, Some("Notepad"))
-                    },
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                Frame {
+                    number: Some(1),
+                    ..frame("1", "Untitled - Notepad", 4, true, Some("Notepad"))
+                },
+                Frame {
+                    number: Some(3),
+                    ..frame("3", "Untitled - Notepad", 4, false, Some("Notepad"))
+                },
+            ]))
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
         let driver = Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0);
@@ -10334,22 +9993,16 @@ pub(crate) mod tests {
         focus(json!({"window": "Untitled - Notepad", "pid": 4, "id": "3"}))
             .await
             .unwrap();
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            [json!({"pid": 4, "window_id": 3})]
-        );
+        assert_eq!(sent(&calls, "bring_to_front"), [front(4, 3)]);
     }
 
     #[tokio::test]
     async fn focus_by_id_off_macos_takes_the_one_listed_window_of_that_process_and_title() {
         let apart = || {
-            Ok(Stub {
-                frames: vec![
-                    frame("a", "Report - Writer", 4, true, Some("writer")),
-                    frame("b", "Report - Writer", 8, false, Some("writer")),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                frame("a", "Report - Writer", 4, true, Some("writer")),
+                frame("b", "Report - Writer", 8, false, Some("writer")),
+            ]))
         };
         for os in [Os::Windows, Os::Linux] {
             let calls = Arc::new(Mutex::new(Vec::new()));
@@ -10360,11 +10013,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(
-                sent(&calls, "bring_to_front"),
-                [json!({"pid": 8, "window_id": 2})],
-                "{os:?}"
-            );
+            assert_eq!(sent(&calls, "bring_to_front"), [front(8, 2)], "{os:?}");
         }
     }
 
@@ -10379,17 +10028,8 @@ pub(crate) mod tests {
                 let calls = Arc::new(Mutex::new(Vec::new()));
                 let driver = Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0);
                 let desk = Desk::new(open, driver, Os::Windows);
-                desk.run(
-                    "desk_focus",
-                    json!({"window": "Untitled - Notepad", "pid": 4, "id": id}),
-                )
-                .await
-                .unwrap();
-                assert_eq!(
-                    sent(&calls, "bring_to_front"),
-                    [json!({"pid": 4, "window_id": number})],
-                    "{id}"
-                );
+                focus_id(&desk, id).await.unwrap();
+                assert_eq!(sent(&calls, "bring_to_front"), [front(4, number)], "{id}");
             }
         }
     }
@@ -10451,22 +10091,13 @@ pub(crate) mod tests {
             Overlaid(Arc::clone(&calls)),
             Os::Linux,
         );
-        let focus = |id: &str| {
-            desk.run(
-                "desk_focus",
-                json!({"window": "Untitled - Notepad", "pid": 4, "id": id}),
-            )
-        };
         assert_eq!(
-            focus("w3").await.unwrap_err(),
+            focus_id(&desk, "w3").await.unwrap_err(),
             "window id \"w3\" is not in the driver's window list, so nothing was sent"
         );
         assert!(sent(&calls, "bring_to_front").is_empty());
-        focus("w1").await.unwrap();
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            [json!({"pid": 4, "window_id": 1})]
-        );
+        focus_id(&desk, "w1").await.unwrap();
+        assert_eq!(sent(&calls, "bring_to_front"), [front(4, 1)]);
     }
 
     #[tokio::test]
@@ -10474,13 +10105,7 @@ pub(crate) mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let driver = Listed(Arc::clone(&calls), &[(7, "Untitled - Notepad 2", 2000.0)]);
         let desk = Desk::new(|| Ok(TwinDocs::new(false, true, false)), driver, Os::Linux);
-        let err = desk
-            .run(
-                "desk_focus",
-                json!({"window": "Untitled - Notepad", "pid": 4, "id": "w1"}),
-            )
-            .await
-            .unwrap_err();
+        let err = focus_id(&desk, "w1").await.unwrap_err();
         assert_eq!(
             err,
             "window id \"w1\" is not in the driver's window list, so nothing was sent"
@@ -10507,8 +10132,7 @@ pub(crate) mod tests {
             Listed(Arc::clone(&calls), elsewhere),
             Os::Linux,
         );
-        let focus = json!({"window": "Untitled - Notepad", "pid": 4, "id": "w1"});
-        let err = desk.run("desk_focus", focus.clone()).await.unwrap_err();
+        let err = focus_id(&desk, "w1").await.unwrap_err();
         assert_eq!(
             err,
             "window id \"w1\" is not in the driver's window list, so nothing was sent"
@@ -10522,11 +10146,8 @@ pub(crate) mod tests {
             Listed(Arc::clone(&calls), fitting),
             Os::Linux,
         );
-        desk.run("desk_focus", focus).await.unwrap();
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            [json!({"pid": 4, "window_id": 7})]
-        );
+        focus_id(&desk, "w1").await.unwrap();
+        assert_eq!(sent(&calls, "bring_to_front"), [front(4, 7)]);
     }
 
     #[tokio::test]
@@ -10543,17 +10164,8 @@ pub(crate) mod tests {
                 Listed(Arc::clone(&calls), apart),
                 Os::Linux,
             );
-            desk.run(
-                "desk_focus",
-                json!({"window": "Untitled - Notepad", "pid": 4, "id": id}),
-            )
-            .await
-            .unwrap();
-            assert_eq!(
-                sent(&calls, "bring_to_front"),
-                [json!({"pid": 4, "window_id": raised})],
-                "{id}"
-            );
+            focus_id(&desk, id).await.unwrap();
+            assert_eq!(sent(&calls, "bring_to_front"), [front(4, raised)], "{id}");
         }
         let calls = Arc::new(Mutex::new(Vec::new()));
         let level: &'static [(i64, &str, f64)] = &[
@@ -10565,13 +10177,7 @@ pub(crate) mod tests {
             Listed(Arc::clone(&calls), level),
             Os::Linux,
         );
-        let err = desk
-            .run(
-                "desk_focus",
-                json!({"window": "Untitled - Notepad", "pid": 4, "id": "w1"}),
-            )
-            .await
-            .unwrap_err();
+        let err = focus_id(&desk, "w1").await.unwrap_err();
         assert!(err.contains("shares its title and its bounds"), "{err}");
         assert!(sent(&calls, "bring_to_front").is_empty());
     }
@@ -10590,16 +10196,8 @@ pub(crate) mod tests {
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(one, Listed(Arc::clone(&calls), windows), Os::Linux);
-        desk.run(
-            "desk_focus",
-            json!({"window": "Untitled - Notepad", "pid": 4, "id": "w1"}),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            sent(&calls, "bring_to_front"),
-            [json!({"pid": 4, "window_id": 5})]
-        );
+        focus_id(&desk, "w1").await.unwrap();
+        assert_eq!(sent(&calls, "bring_to_front"), [front(4, 5)]);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(TwinDocs::new(false, true, false)),
@@ -10624,28 +10222,13 @@ pub(crate) mod tests {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let driver = Twins(Arc::clone(&calls), 900.0, "Untitled - Notepad", 0.0);
             let desk = Desk::new(|| Ok(TwinDocs::new(false, true, false)), driver, Os::Linux);
-            desk.run(
-                "desk_focus",
-                json!({"window": "Untitled - Notepad", "pid": 4, "id": id}),
-            )
-            .await
-            .unwrap();
-            assert_eq!(
-                sent(&calls, "bring_to_front"),
-                [json!({"pid": 4, "window_id": number})],
-                "{id}"
-            );
+            focus_id(&desk, id).await.unwrap();
+            assert_eq!(sent(&calls, "bring_to_front"), [front(4, number)], "{id}");
         }
         let calls = Arc::new(Mutex::new(Vec::new()));
         let driver = Twins(Arc::clone(&calls), 0.0, "Untitled - Notepad", 0.0);
         let desk = Desk::new(|| Ok(TwinDocs::new(false, false, false)), driver, Os::Linux);
-        let err = desk
-            .run(
-                "desk_focus",
-                json!({"window": "Untitled - Notepad", "pid": 4, "id": "w3"}),
-            )
-            .await
-            .unwrap_err();
+        let err = focus_id(&desk, "w3").await.unwrap_err();
         assert_eq!(
             err,
             "window id \"w3\" shares its title and its bounds with another window of its process, so the desk cannot tell which of them that id is, and nothing was sent"
@@ -10665,12 +10248,7 @@ pub(crate) mod tests {
                 .await
                 .unwrap_err();
             assert!(err.contains("desk focus and its id"), "{bg}: {err}");
-            desk.run(
-                "desk_focus",
-                json!({"window": "Untitled - Notepad", "pid": 4, "id": "w1"}),
-            )
-            .await
-            .unwrap();
+            focus_id(&desk, "w1").await.unwrap();
             typed(json!({"text": "a", "pid": 4})).await.unwrap();
             let raised: Vec<Value> = sent(&calls, "bring_to_front")
                 .iter()
@@ -10686,13 +10264,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_shared_title_refusal_names_focus_by_id_when_the_pid_given_owns_both_windows() {
         let twins = || {
-            Ok(Stub {
-                frames: vec![
-                    frame("a", "Untitled - Notepad", 4, true, Some("Notepad")),
-                    frame("b", "Untitled - Notepad", 4, false, Some("Notepad")),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                frame("a", "Untitled - Notepad", 4, true, Some("Notepad")),
+                frame("b", "Untitled - Notepad", 4, false, Some("Notepad")),
+            ]))
         };
         let start = "2 windows match the title \"Untitled - Notepad\", so nothing was sent: ";
         for bg in [false, true] {
@@ -10740,13 +10315,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn input_by_a_title_only_its_app_part_names_is_refused_with_nothing_sent() {
         let open = || {
-            Ok(Stub {
-                frames: vec![
-                    frame("w", "Untitled - Notepad", 4, true, Some("Notepad")),
-                    frame("m", "Inbox", 8, false, Some("Mail")),
-                ],
-                ..Stub::default()
-            })
+            Ok(Stub::of(vec![
+                frame("w", "Untitled - Notepad", 4, true, Some("Notepad")),
+                frame("m", "Inbox", 8, false, Some("Mail")),
+            ]))
         };
         let want = "no window titled \"notes.txt - Notepad\", so nothing was sent; \"Untitled - Notepad\" of the same app is in front: name it to send there";
         let stale = "notes.txt - Notepad";
@@ -10773,13 +10345,8 @@ pub(crate) mod tests {
                     let err = desk.run(tool, args).await.unwrap_err();
                     assert_eq!(err, want, "{os:?} {bg} {tool}");
                 }
-                let sent: Vec<String> = calls
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|(t, _)| t.clone())
-                    .filter(|t| !["list_windows", "get_screen_size"].contains(&t.as_str()))
-                    .collect();
+                let mut sent = tools(&calls);
+                sent.retain(|t| t != "list_windows");
                 assert!(sent.is_empty(), "{os:?} {bg}: {sent:?}");
                 assert!(closed(&desk).await.is_empty(), "{os:?} {bg}");
             }
@@ -10847,11 +10414,8 @@ pub(crate) mod tests {
     async fn a_press_click_goes_through_the_driver() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(notepad()), Recorder(calls.clone()), Os::Windows);
-        let out = desk.run("desk_press", json!({"id": "ok"})).await.unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.text).unwrap()["how"],
-            "click"
-        );
+        let out = ran(&desk, "desk_press", json!({"id": "ok"})).await;
+        assert_eq!(out["how"], "click");
         assert_eq!(
             calls.lock().unwrap().clone(),
             [(
@@ -10864,14 +10428,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_macos_press_resolves_an_id_of_the_snapshot_that_crossed_the_id_cap() {
         let desk = Desk::new(|| Ok(Capped::full()), Recorder(Arc::default()), Os::Mac);
-        let snap = desk.run("desk_snapshot", json!({})).await.unwrap();
-        let snap: Value = serde_json::from_str(&snap.text).unwrap();
+        let snap = ran(&desk, "desk_snapshot", json!({})).await;
         assert_eq!(snap["nodes"][0]["id"], "ok", "{snap}");
-        let out = desk.run("desk_press", json!({"id": "ok"})).await.unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&out.text).unwrap(),
-            json!({"ok": true, "how": "action"})
-        );
+        let out = ran(&desk, "desk_press", json!({"id": "ok"})).await;
+        assert_eq!(out, json!({"ok": true, "how": "action"}));
         desk.run("desk_snapshot", json!({})).await.unwrap();
         let held = desk
             .access
@@ -11291,19 +10851,13 @@ pub(crate) mod tests {
         assert_eq!(
             sent,
             [
-                (
-                    "bring_to_front".to_owned(),
-                    json!({"pid": 8, "window_id": 41})
-                ),
+                ("bring_to_front".to_owned(), front(8, 41)),
                 ("get_window_state".to_owned(), window(8, 41)),
                 (
                     "click".to_owned(),
                     json!({"x": 20.0, "y": 80.0, "session": WINDOW_SESSION, "pid": 8, "window_id": 41, "delivery_mode": "foreground"})
                 ),
-                (
-                    "bring_to_front".to_owned(),
-                    json!({"pid": 7, "window_id": 40})
-                ),
+                ("bring_to_front".to_owned(), front(7, 40)),
                 ("get_window_state".to_owned(), window(7, 40)),
                 (
                     "click".to_owned(),
@@ -11334,11 +10888,7 @@ pub(crate) mod tests {
             Ok(f)
         };
         let desk = Desk::new(fake, Screen(calls.clone()), Os::Mac);
-        let out = desk
-            .run("desk_click", json!({"x": 300.0, "y": 200.0}))
-            .await
-            .unwrap();
-        let text: Value = serde_json::from_str(&out.text).unwrap();
+        let text = ran(&desk, "desk_click", json!({"x": 300.0, "y": 200.0})).await;
         assert_eq!(
             text["unverified"].as_str(),
             Some(format!("Panel {COVERED}").as_str()),
@@ -11359,11 +10909,7 @@ pub(crate) mod tests {
             Ok(f)
         };
         let desk = Desk::new(fake, Screen(calls.clone()), Os::Mac);
-        let out = desk
-            .run("desk_click", json!({"x": 300.0, "y": 200.0}))
-            .await
-            .unwrap();
-        let text: Value = serde_json::from_str(&out.text).unwrap();
+        let text = ran(&desk, "desk_click", json!({"x": 300.0, "y": 200.0})).await;
         assert_eq!(text["unverified"].as_str(), Some(COVER_UNKNOWN), "{text}");
         let click = sent(&calls, "click");
         assert_eq!(click[0]["delivery_mode"], "background", "{click:?}");
@@ -11380,11 +10926,7 @@ pub(crate) mod tests {
         async fn click(fake: fn() -> Result<Fake, String>) -> (Value, Value) {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let desk = Desk::new(fake, Screen(calls.clone()), Os::Mac);
-            let out = desk
-                .run("desk_click", json!({"x": 300.0, "y": 200.0}))
-                .await
-                .unwrap();
-            let text: Value = serde_json::from_str(&out.text).unwrap();
+            let text = ran(&desk, "desk_click", json!({"x": 300.0, "y": 200.0})).await;
             (text, sent(&calls, "click")[0].clone())
         }
         let (text, sent_click) = click(|| listing(8)).await;
@@ -11402,20 +10944,15 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_window_names_its_app_when_the_backend_knows_it() {
         let desk = Desk::new(|| Ok(notepad()), Screen(Arc::default()), Os::Mac);
-        let out = desk.run("desk_windows", json!({})).await.unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&out.text).unwrap(),
+            ran(&desk, "desk_windows", json!({})).await,
             json!([{"id": "w", "title": "Untitled - Notepad", "role": "window", "pid": 4, "active": true, "app": "Notepad"}])
         );
     }
 
     #[tokio::test]
     async fn a_wait_returns_the_new_window_list_once_a_window_opens() {
-        let desk = Desk::new(
-            || Ok(Stub::opens(3, false, 0)),
-            Slow(Arc::default()),
-            Os::Mac,
-        );
+        let desk = slow_desk(|| Ok(Stub::opens(3, false, 0)));
         let (out, _) = wait_on(&desk, 2000).await;
         assert_eq!(out["changed"], true);
         assert_eq!(out["windows"][0]["title"], "Save");
@@ -11424,11 +10961,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_wait_without_a_change_returns_the_same_list_at_its_timeout() {
-        let desk = Desk::new(
-            || Ok(Stub::opens(usize::MAX, false, 0)),
-            Slow(Arc::default()),
-            Os::Mac,
-        );
+        let desk = slow_desk(|| Ok(Stub::opens(usize::MAX, false, 0)));
         let (out, took) = wait_on(&desk, 150).await;
         assert_eq!(out["changed"], false);
         assert_eq!(out["windows"][0]["title"], "Untitled");
@@ -11437,12 +10970,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn slow_window_lists_count_against_a_waits_timeout() {
-        let desk = clocked(Desk::new(
-            || Ok(Stub::opens(usize::MAX, false, 200)),
-            Slow(Arc::default()),
-            Os::Mac,
-        ))
-        .await;
+        let desk = clocked(slow_desk(|| Ok(Stub::opens(usize::MAX, false, 200)))).await;
         let (out, took) = wait_on(&desk, 300).await;
         assert_eq!(out["changed"], false);
         assert!(took >= Duration::from_millis(300), "{took:?}");
@@ -11452,13 +10980,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_read_with_web_adds_the_page_address_and_dom_id_and_a_plain_read_does_not() {
         let desk = Desk::new(|| Ok(Page), Slow(Arc::default()), Os::Mac);
-        let read = |args: Value| {
-            let desk = &desk;
-            async move {
-                let out = desk.run("desk_read", args).await.unwrap().text;
-                serde_json::from_str::<Value>(&out).unwrap()
-            }
-        };
+        let read = |args: Value| ran(&desk, "desk_read", args);
         let web = read(json!({"id": "form", "web": true})).await;
         assert_eq!(
             (&web["url"], &web["dom_id"]),
@@ -11562,12 +11084,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_read_that_ends_past_the_deadline_ends_the_wait() {
-        let desk = clocked(Desk::new(
-            || Ok(Stub::opens(usize::MAX, false, 300)),
-            Slow(Arc::default()),
-            Os::Mac,
-        ))
-        .await;
+        let desk = clocked(slow_desk(|| Ok(Stub::opens(usize::MAX, false, 300)))).await;
         let (out, _) = wait_on(&desk, 150).await;
         assert_eq!(out["changed"], false);
         assert_eq!(lists(&desk).await, 2);
@@ -11575,11 +11092,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_zero_timeout_wait_reads_the_list_once() {
-        let desk = Desk::new(
-            || Ok(Stub::opens(usize::MAX, false, 0)),
-            Slow(Arc::default()),
-            Os::Mac,
-        );
+        let desk = slow_desk(|| Ok(Stub::opens(usize::MAX, false, 0)));
         let (out, _) = wait_on(&desk, 0).await;
         assert_eq!(out["changed"], false);
         assert_eq!(lists(&desk).await, 2);
@@ -11587,11 +11100,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_wait_ended_early_frees_the_desk_at_once() {
-        let desk = Arc::new(Desk::new(
-            || Ok(Stub::opens(usize::MAX, true, 0)),
-            Slow(Arc::default()),
-            Os::Mac,
-        ));
+        let desk = Arc::new(slow_desk(|| Ok(Stub::opens(usize::MAX, true, 0))));
         let wait = tokio::spawn({
             let desk = desk.clone();
             async move { wait_on(&desk, 5000).await }
@@ -11609,12 +11118,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_hint_change_right_after_a_slow_list_reads_the_list_at_once() {
-        let desk = clocked(Desk::new(
-            || Ok(Stub::opens(12, true, 150)),
-            Slow(Arc::default()),
-            Os::Mac,
-        ))
-        .await;
+        let desk = clocked(slow_desk(|| Ok(Stub::opens(12, true, 150)))).await;
         let (out, _) = wait_on(&desk, 2000).await;
         assert_eq!(out["changed"], true);
         let seen = desk
@@ -11631,14 +11135,14 @@ pub(crate) mod tests {
     async fn a_wait_lists_and_compares_only_the_windows_the_allowlist_admits() {
         let desk =
             Desk::new(|| Ok(Apps), Screen(Arc::default()), Os::Mac).allow(&["notepad.exe".into()]);
-        let mut since: Value =
-            serde_json::from_str(&desk.run("desk_windows", json!({})).await.unwrap().text).unwrap();
+        let mut since = ran(&desk, "desk_windows", json!({})).await;
         since.as_array_mut().unwrap().push(json!({"id": "8/1", "title": "Inbox", "role": "window", "pid": 8, "active": false, "app": "Mail"}));
-        let out = desk
-            .run("desk_wait", json!({"since": since, "timeout_ms": 50}))
-            .await
-            .unwrap();
-        let out: Value = serde_json::from_str(&out.text).unwrap();
+        let out = ran(
+            &desk,
+            "desk_wait",
+            json!({"since": since, "timeout_ms": 50}),
+        )
+        .await;
         assert_eq!(out["changed"], false);
         assert!(!out.to_string().contains("Inbox"), "{out}");
     }
@@ -11647,24 +11151,20 @@ pub(crate) mod tests {
     async fn a_wait_keeps_a_localized_window_the_allowlist_admits_by_its_bundle() {
         let desk =
             Desk::new(|| Ok(Localized), Screen(Arc::default()), Os::Mac).allow(&["notepad".into()]);
-        let since: Value =
-            serde_json::from_str(&desk.run("desk_windows", json!({})).await.unwrap().text).unwrap();
+        let since = ran(&desk, "desk_windows", json!({})).await;
         assert_eq!(since[0]["bundle"], "Notepad", "{since}");
-        let out = desk
-            .run("desk_wait", json!({"since": since, "timeout_ms": 50}))
-            .await
-            .unwrap();
-        let out: Value = serde_json::from_str(&out.text).unwrap();
+        let out = ran(
+            &desk,
+            "desk_wait",
+            json!({"since": since, "timeout_ms": 50}),
+        )
+        .await;
         assert_eq!(out["changed"], false, "{out}");
     }
 
     #[tokio::test]
     async fn a_steady_hint_spares_full_window_lists() {
-        let desk = Desk::new(
-            || Ok(Stub::opens(usize::MAX, true, 0)),
-            Slow(Arc::default()),
-            Os::Mac,
-        );
+        let desk = slow_desk(|| Ok(Stub::opens(usize::MAX, true, 0)));
         let (out, _) = wait_on(&desk, 350).await;
         assert_eq!(out["changed"], false);
         assert!(lists(&desk).await <= 5);
@@ -11672,11 +11172,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_hint_change_reads_the_window_list_at_once() {
-        let desk = Desk::new(
-            || Ok(Stub::opens(3, true, 0)),
-            Slow(Arc::default()),
-            Os::Mac,
-        );
+        let desk = slow_desk(|| Ok(Stub::opens(3, true, 0)));
         let (out, _) = wait_on(&desk, 2000).await;
         assert_eq!(out["changed"], true);
         assert_eq!(lists(&desk).await, 2);
@@ -11739,12 +11235,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_scroll_wheels_at_its_point_or_at_the_front_window_and_a_drag_spans_two_points() {
+        let no_tree = || Err::<Fake, _>("no accessibility".to_owned());
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let desk = Desk::new(
-            || Err::<Fake, _>("no accessibility".to_owned()),
-            Wheel(calls.clone()),
-            Os::Windows,
-        );
+        let desk = Desk::new(no_tree, Wheel(calls.clone()), Os::Windows);
         let last = || calls.lock().unwrap().last().cloned().unwrap();
         desk.run(
             "desk_scroll",
@@ -11792,14 +11285,10 @@ pub(crate) mod tests {
                 "{window}"
             );
         }
-        Desk::new(
-            || Err::<Fake, _>("no accessibility".to_owned()),
-            Wheel(calls.clone()),
-            Os::Mac,
-        )
-        .run("desk_scroll", json!({"direction": "up", "amount": 5}))
-        .await
-        .unwrap();
+        Desk::new(no_tree, Wheel(calls.clone()), Os::Mac)
+            .run("desk_scroll", json!({"direction": "up", "amount": 5}))
+            .await
+            .unwrap();
         assert_eq!(
             last(),
             (
@@ -11807,14 +11296,10 @@ pub(crate) mod tests {
                 json!({"direction": "up", "amount": 5, "pid": 4, "window_id": 3, "session": WINDOW_SESSION})
             )
         );
-        Desk::new(
-            || Err::<Fake, _>("no accessibility".to_owned()),
-            Wheel(calls.clone()),
-            Os::Mac,
-        )
-        .run("desk_scroll", json!({"direction": "up", "window": "Inbox"}))
-        .await
-        .unwrap();
+        Desk::new(no_tree, Wheel(calls.clone()), Os::Mac)
+            .run("desk_scroll", json!({"direction": "up", "window": "Inbox"}))
+            .await
+            .unwrap();
         assert_eq!(
             last(),
             (
@@ -11822,34 +11307,23 @@ pub(crate) mod tests {
                 json!({"direction": "up", "amount": 3, "pid": 8, "window_id": 2, "session": WINDOW_SESSION})
             )
         );
-        assert_eq!(
-            sent(&calls, "bring_to_front").last(),
-            Some(&json!({"pid": 8, "window_id": 2}))
-        );
+        assert_eq!(sent(&calls, "bring_to_front").last(), Some(&front(8, 2)));
         let folded = Arc::new(Mutex::new(Vec::new()));
-        let err = Desk::new(
-            || Err::<Fake, _>("no accessibility".to_owned()),
-            Folded(folded.clone()),
-            Os::Mac,
-        )
-        .run(
-            "desk_scroll",
-            json!({"direction": "up", "window": "Folded"}),
-        )
-        .await
-        .unwrap_err();
+        let err = Desk::new(no_tree, Folded(folded.clone()), Os::Mac)
+            .run(
+                "desk_scroll",
+                json!({"direction": "up", "window": "Folded"}),
+            )
+            .await
+            .unwrap_err();
         assert!(err.contains("is not on screen"), "{err}");
-        let err = Desk::new(
-            || Err::<Fake, _>("no accessibility".to_owned()),
-            Folded(folded.clone()),
-            Os::Linux,
-        )
-        .run(
-            "desk_scroll",
-            json!({"direction": "up", "window": "Folded", "pid": 8}),
-        )
-        .await
-        .unwrap_err();
+        let err = Desk::new(no_tree, Folded(folded.clone()), Os::Linux)
+            .run(
+                "desk_scroll",
+                json!({"direction": "up", "window": "Folded", "pid": 8}),
+            )
+            .await
+            .unwrap_err();
         assert_eq!(
             err,
             "\"Folded\" is still not on screen after it was brought to the front, so nothing was sent"
@@ -11930,8 +11404,7 @@ pub(crate) mod tests {
     async fn still_answers_once_the_screen_holds_and_a_churning_region_does_not_hold_it_back() {
         let run = |frames: fn(usize) -> Vec<(usize, u8)>, args: Value| async move {
             let desk = Desk::new(|| Ok(notepad()), Frames(Mutex::new(0), frames), Os::Mac);
-            let out = desk.run("desk_still", args).await.unwrap();
-            serde_json::from_str::<Value>(&out.text).unwrap()
+            ran(&desk, "desk_still", args).await
         };
         let pair = |v: &Value| (v["still"].clone(), v["changed"].clone());
         let calm = run(|_| vec![], json!({"hold_ms": 30})).await;
@@ -12047,6 +11520,8 @@ pub(crate) mod tests {
     }
 
     impl Access for Fake {
+        idle!(close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             self.listings += 1;
             let title = if self.untitled {
@@ -12158,10 +11633,6 @@ pub(crate) mod tests {
                     .get(id)
                     .is_some_and(|(n, _)| matches!(n.role, "tab" | "treeitem")))
         }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
-        }
     }
 
     pub(crate) fn notepad() -> Fake {
@@ -12195,6 +11666,13 @@ pub(crate) mod tests {
         f
     }
 
+    fn hit_behind() -> Result<Fake, String> {
+        let mut f = notepad();
+        f.hits.insert((600, 100), "ok".into());
+        f.top = Some(4);
+        Ok(f)
+    }
+
     struct Capped {
         ids: HashMap<String, ()>,
         last: Vec<Frame>,
@@ -12213,6 +11691,8 @@ pub(crate) mod tests {
     }
 
     impl Access for Capped {
+        idle!(at close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             self.ids.insert("w".into(), ());
             self.last = vec![frame("w", "Untitled - Notepad", 4, true, Some("Notepad"))];
@@ -12257,16 +11737,8 @@ pub(crate) mod tests {
             lookup(&self.ids, id).map(|()| Some(4))
         }
 
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
         fn act(&mut self, id: &str, _: Act) -> Result<bool, String> {
             lookup(&self.ids, id).map(|()| true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
         }
     }
 
@@ -12291,6 +11763,13 @@ pub(crate) mod tests {
     }
 
     impl Stub {
+        fn of(frames: Vec<Frame>) -> Self {
+            Self {
+                frames,
+                ..Self::default()
+            }
+        }
+
         fn opens(at: usize, hinted: bool, list_ms: u64) -> Self {
             Self {
                 opens: Some(Opens {
@@ -12305,6 +11784,8 @@ pub(crate) mod tests {
     }
 
     impl Access for Stub {
+        idle!(tree ancestors at act_no);
+
         fn focused(&mut self, frame: &Frame, within: Duration) -> Result<Option<String>, String> {
             if !self.stalled {
                 let nodes = self.tree(frame, Extras::default())?.nodes;
@@ -12369,27 +11850,8 @@ pub(crate) mod tests {
             self.opens.as_mut().and_then(Opens::hint)
         }
 
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
-        }
-
         fn node(&mut self, _: &str, _: Extras, _: usize) -> Result<Node, String> {
             Err("no node".into())
-        }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(false)
         }
 
         fn close(&mut self, frame: &Frame) -> Result<(), String> {
@@ -12542,6 +12004,13 @@ pub(crate) mod tests {
         }
     }
 
+    fn window_state(w: u32, h: u32) -> Value {
+        json!({"structuredContent": {
+            "screenshot_width": w, "screenshot_height": h,
+            "window_bounds": {"width": f64::from(w), "height": f64::from(h)}
+        }})
+    }
+
     struct Twins(Arc<Mutex<Vec<(String, Value)>>>, f64, &'static str, f64);
 
     impl Input for Twins {
@@ -12553,10 +12022,7 @@ pub(crate) mod tests {
                     {"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": self.2, "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0}},
                     {"pid": 4, "window_id": 3, "layer": 0, "z_index": 2, "title": self.2, "bounds": {"x": self.1 + self.3, "y": self.3, "width": 800.0 - 2.0 * self.3, "height": 600.0 - 2.0 * self.3}}
                 ]}}),
-                "get_window_state" => json!({"structuredContent": {
-                    "screenshot_width": 800, "screenshot_height": 600,
-                    "window_bounds": {"width": 800.0, "height": 600.0}
-                }}),
+                "get_window_state" => window_state(800, 600),
                 _ => json!({}),
             })
         }
@@ -12615,10 +12081,7 @@ pub(crate) mod tests {
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 4, "window_id": 5, "layer": 0, "z_index": 1, "title": self.1, "bounds": {"x": self.2 + self.4, "y": 0.0, "width": 800.0 / self.3 - 2.0 * self.4, "height": 600.0 / self.3 - self.4}}
                 ]}}),
-                "get_window_state" => json!({"structuredContent": {
-                    "screenshot_width": 800, "screenshot_height": 600,
-                    "window_bounds": {"width": 800.0, "height": 600.0}
-                }}),
+                "get_window_state" => window_state(800, 600),
                 _ => json!({}),
             })
         }
@@ -12635,10 +12098,7 @@ pub(crate) mod tests {
                     {"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled - Notepad", "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0}},
                     {"pid": 8, "window_id": 2, "layer": 0, "z_index": 2, "title": "Inbox", "bounds": {"x": 0.0, "y": 0.0, "width": 1000.0, "height": 1000.0}}
                 ]}}),
-                "get_window_state" => json!({"structuredContent": {
-                    "screenshot_width": 800, "screenshot_height": 600,
-                    "window_bounds": {"width": 800.0, "height": 600.0}
-                }}),
+                "get_window_state" => window_state(800, 600),
                 "click" => json!({"structuredContent": {"effect": "unverifiable"}}),
                 _ => json!({}),
             })
@@ -12688,6 +12148,13 @@ pub(crate) mod tests {
             }
             Ok(out)
         }
+    }
+
+    fn covered_by(
+        calls: &Arc<Mutex<Vec<(String, Value)>>>,
+        window: (i64, &'static str),
+    ) -> BehindCover {
+        BehindCover(Behind(Arc::clone(calls)), AtomicBool::new(false), window)
     }
 
     struct FailsText(Behind, &'static str);
@@ -12809,10 +12276,7 @@ pub(crate) mod tests {
                     "window_bounds": {"width": 500.0, "height": 500.0},
                     "background_input": {"routes": [{"route": "window_pointer", "status": "refused"}]}
                 }}),
-                "get_window_state" => json!({"structuredContent": {
-                    "screenshot_width": 800, "screenshot_height": 600,
-                    "window_bounds": {"width": 800.0, "height": 600.0}
-                }}),
+                "get_window_state" => window_state(800, 600),
                 "type_text" => json!({
                     "content": [{"type": "text", "text": "Sent 1 char(s) via PostMessage (not verified)."}],
                     "structuredContent": {
@@ -12899,6 +12363,8 @@ pub(crate) mod tests {
     struct Focus(bool);
 
     impl Access for Focus {
+        as_apps!();
+
         fn foreground(&mut self) -> Option<i64> {
             Apps.foreground()
         }
@@ -12909,30 +12375,6 @@ pub(crate) mod tests {
 
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Apps.frames()
-        }
-
-        fn tree(&mut self, frame: &Frame, extras: Extras) -> Result<Tree, String> {
-            Apps.tree(frame, extras)
-        }
-
-        fn node(&mut self, id: &str, extras: Extras, chars: usize) -> Result<Node, String> {
-            Apps.node(id, extras, chars)
-        }
-
-        fn ancestors(&mut self, id: &str) -> Result<Vec<String>, String> {
-            Apps.ancestors(id)
-        }
-
-        fn at(&mut self, window: &str, x: i32, y: i32) -> Result<Option<String>, String> {
-            Apps.at(window, x, y)
-        }
-
-        fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
-            Apps.act(id, act)
-        }
-
-        fn close(&mut self, frame: &Frame) -> Result<(), String> {
-            Apps.close(frame)
         }
     }
 
@@ -13046,12 +12488,12 @@ pub(crate) mod tests {
                 ]}}),
                 "get_window_state" => {
                     let mut v = json!({"structuredContent": {"screenshot_width": 846, "screenshot_height": 774}});
-                    v["content"] = png_content(846, 774);
+                    v["content"] = png_content(846, 774, 200);
                     v
                 }
                 "get_desktop_state" => {
                     let mut v = json!({"structuredContent": {"screenshot_width": 100, "screenshot_original_width": 100}});
-                    v["content"] = png_content(100, 60);
+                    v["content"] = png_content(100, 60, 200);
                     v
                 }
                 _ => json!({}),
@@ -13059,14 +12501,15 @@ pub(crate) mod tests {
         }
     }
 
-    fn png_content(w: u32, h: u32) -> Value {
+    fn png_content(w: u32, h: u32, tone: u8) -> Value {
+        png_of(w, h, &vec![tone; (w * h * 3) as usize])
+    }
+
+    fn png_of(w: u32, h: u32, rgb: &[u8]) -> Value {
         let mut png = Vec::new();
         let mut enc = png::Encoder::new(&mut png, w, h);
         enc.set_color(png::ColorType::Rgb);
-        enc.write_header()
-            .unwrap()
-            .write_image_data(&vec![200; (w * h * 3) as usize])
-            .unwrap();
+        enc.write_header().unwrap().write_image_data(rgb).unwrap();
         json!([{"type": "image", "data": B64.encode(&png)}])
     }
 
@@ -13175,11 +12618,8 @@ pub(crate) mod tests {
                     ]}})
                 }
                 "get_window_state" => {
-                    let mut v = json!({"structuredContent": {
-                        "screenshot_width": 400, "screenshot_height": 300,
-                        "window_bounds": {"width": 400.0, "height": 300.0}
-                    }});
-                    v["content"] = png_content(400, 300);
+                    let mut v = window_state(400, 300);
+                    v["content"] = png_content(400, 300, 200);
                     v
                 }
                 "click" | "type_text" => json!({
@@ -13246,10 +12686,7 @@ pub(crate) mod tests {
                 "get_window_state" if window == Some(200) => json!({"structuredContent": {
                     "background_input": {"routes": [{"route": "window_pointer", "status": "refused"}]}
                 }}),
-                "get_window_state" => json!({"structuredContent": {
-                    "screenshot_width": 846, "screenshot_height": 774,
-                    "window_bounds": {"width": 846.0, "height": 774.0}
-                }}),
+                "get_window_state" => window_state(846, 774),
                 "click" => json!({"structuredContent": {"effect": "unverifiable"}}),
                 _ => json!({}),
             })
@@ -13274,6 +12711,53 @@ pub(crate) mod tests {
             .filter(|(t, _)| t == tool)
             .map(|(_, a)| a.clone())
             .collect()
+    }
+
+    fn whole_lists(calls: &Mutex<Vec<(String, Value)>>) -> Vec<Value> {
+        let mut lists = sent(calls, "list_windows");
+        lists.retain(|a| a["pid"].is_null());
+        lists
+    }
+
+    fn front(pid: i64, window: i64) -> Value {
+        json!({"pid": pid, "window_id": window})
+    }
+
+    fn inbox_pointers() -> [(&'static str, Value); 3] {
+        [
+            (
+                "desk_click",
+                json!({"x": 300.0, "y": 250.0, "window": "Inbox", "pid": 8}),
+            ),
+            (
+                "desk_scroll",
+                json!({"direction": "down", "x": 300.0, "y": 250.0, "window": "Inbox", "pid": 8}),
+            ),
+            (
+                "desk_drag",
+                json!({"x": 200.0, "y": 100.0, "to_x": 400.0, "to_y": 150.0, "window": "Inbox", "pid": 8}),
+            ),
+        ]
+    }
+
+    async fn focus_id<B: Access + 'static, D: Input + Sync>(
+        desk: &Desk<B, D>,
+        id: &str,
+    ) -> Result<Output, String> {
+        let args = json!({"window": "Untitled - Notepad", "pid": 4, "id": id});
+        desk.run("desk_focus", args).await
+    }
+
+    async fn ran<B: Access + 'static, D: Input + Sync>(
+        desk: &Desk<B, D>,
+        tool: &str,
+        args: Value,
+    ) -> Value {
+        let call = format!("{tool} {args}");
+        match desk.run(tool, args).await {
+            Ok(out) => serde_json::from_str(&out.text).unwrap(),
+            Err(e) => panic!("{call}: {e}"),
+        }
     }
 
     fn refused(r: Result<Output, String>) -> bool {
@@ -13529,18 +13013,13 @@ pub(crate) mod tests {
     struct Page;
 
     impl Access for Page {
+        idle!(tree ancestors at act_ok close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Ok(vec![
                 frame("7/1", "Form - Chrome", 7, true, Some("Google Chrome")),
                 frame("9/1", "Vault", 9, false, Some("1Password")),
             ])
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
         }
 
         fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
@@ -13562,27 +13041,13 @@ pub(crate) mod tests {
         fn bundle_name(&mut self, app: &str) -> Result<Option<String>, String> {
             Ok((app == "Chrome").then(|| "Google Chrome".to_owned()))
         }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
-        }
     }
 
     struct Scrollback;
 
     impl Access for Scrollback {
+        idle!(ancestors at act_ok close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Ok(Vec::new())
         }
@@ -13607,55 +13072,17 @@ pub(crate) mod tests {
                 ..Node::default()
             })
         }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
-        }
     }
 
     struct Sibling;
 
     impl Access for Sibling {
+        as_apps!();
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             let mut frames = Apps.frames()?;
             frames.push(frame("8/3", "Other - Mail", 8, false, Some("Mail")));
             Ok(frames)
-        }
-
-        fn tree(&mut self, frame: &Frame, extras: Extras) -> Result<Tree, String> {
-            Apps.tree(frame, extras)
-        }
-
-        fn node(&mut self, id: &str, extras: Extras, chars: usize) -> Result<Node, String> {
-            Apps.node(id, extras, chars)
-        }
-
-        fn ancestors(&mut self, id: &str) -> Result<Vec<String>, String> {
-            Apps.ancestors(id)
-        }
-
-        fn at(&mut self, window: &str, x: i32, y: i32) -> Result<Option<String>, String> {
-            Apps.at(window, x, y)
-        }
-
-        fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
-            Apps.act(id, act)
-        }
-
-        fn close(&mut self, frame: &Frame) -> Result<(), String> {
-            Apps.close(frame)
         }
     }
 
@@ -13664,6 +13091,8 @@ pub(crate) mod tests {
     struct Localized;
 
     impl Access for Localized {
+        as_apps!();
+
         fn foreground(&mut self) -> Option<i64> {
             Apps.foreground()
         }
@@ -13684,24 +13113,8 @@ pub(crate) mod tests {
             Apps.off_space()
         }
 
-        fn tree(&mut self, frame: &Frame, extras: Extras) -> Result<Tree, String> {
-            Apps.tree(frame, extras)
-        }
-
-        fn node(&mut self, id: &str, extras: Extras, depth: usize) -> Result<Node, String> {
-            Apps.node(id, extras, depth)
-        }
-
         fn keyboard_focus(&mut self, pid: u32) -> Result<Option<Node>, String> {
             Apps.keyboard_focus(pid)
-        }
-
-        fn ancestors(&mut self, id: &str) -> Result<Vec<String>, String> {
-            Apps.ancestors(id)
-        }
-
-        fn at(&mut self, frame: &str, x: i32, y: i32) -> Result<Option<String>, String> {
-            Apps.at(frame, x, y)
         }
 
         fn menu_at(&mut self, x: i32, y: i32) -> Result<Option<String>, String> {
@@ -13715,17 +13128,11 @@ pub(crate) mod tests {
         fn pid_of(&mut self, id: &str) -> Result<Option<u32>, String> {
             Apps.pid_of(id)
         }
-
-        fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
-            Apps.act(id, act)
-        }
-
-        fn close(&mut self, frame: &Frame) -> Result<(), String> {
-            Apps.close(frame)
-        }
     }
 
     impl Access for Apps {
+        idle!(tree act_ok close);
+
         fn foreground(&mut self) -> Option<i64> {
             Some(1)
         }
@@ -13746,13 +13153,6 @@ pub(crate) mod tests {
                 space: Some("other"),
                 ..frame("84080", "\u{5fae}\u{4fe1}", 9, false, Some("WeChat"))
             }]
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
         }
 
         fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
@@ -13808,46 +13208,16 @@ pub(crate) mod tests {
         fn pid_of(&mut self, id: &str) -> Result<Option<u32>, String> {
             Ok(id.split('/').next().and_then(|p| p.parse().ok()))
         }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
-        }
     }
 
     #[derive(Default)]
     struct Decorated(Vec<Vec<u32>>);
 
     impl Access for Decorated {
+        as_apps!();
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Apps.frames()
-        }
-
-        fn tree(&mut self, frame: &Frame, extras: Extras) -> Result<Tree, String> {
-            Apps.tree(frame, extras)
-        }
-
-        fn node(&mut self, id: &str, extras: Extras, chars: usize) -> Result<Node, String> {
-            Apps.node(id, extras, chars)
-        }
-
-        fn ancestors(&mut self, id: &str) -> Result<Vec<String>, String> {
-            Apps.ancestors(id)
-        }
-
-        fn at(&mut self, frame: &str, x: i32, y: i32) -> Result<Option<String>, String> {
-            Apps.at(frame, x, y)
-        }
-
-        fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
-            Apps.act(id, act)
-        }
-
-        fn close(&mut self, frame: &Frame) -> Result<(), String> {
-            Apps.close(frame)
         }
 
         fn frame_extents(&mut self, windows: &[u32]) -> Vec<[u32; 4]> {
@@ -13857,25 +13227,22 @@ pub(crate) mod tests {
     }
 
     fn long() -> Stub {
-        Stub {
-            frames: vec![
-                Frame {
-                    number: Some(41),
-                    ..frame("4/1", LONG_TITLE, 4, false, Some("Google Chrome"))
-                },
-                Frame {
-                    number: Some(42),
-                    ..frame(
-                        "4/2",
-                        "New Tab - Google Chrome \u{2013} Home",
-                        4,
-                        false,
-                        Some("Google Chrome"),
-                    )
-                },
-            ],
-            ..Stub::default()
-        }
+        Stub::of(vec![
+            Frame {
+                number: Some(41),
+                ..frame("4/1", LONG_TITLE, 4, false, Some("Google Chrome"))
+            },
+            Frame {
+                number: Some(42),
+                ..frame(
+                    "4/2",
+                    "New Tab - Google Chrome \u{2013} Home",
+                    4,
+                    false,
+                    Some("Google Chrome"),
+                )
+            },
+        ])
     }
 
     struct Elided(Arc<Mutex<Vec<(String, Value)>>>);
@@ -13896,6 +13263,8 @@ pub(crate) mod tests {
     struct Chat(&'static str);
 
     impl Access for Chat {
+        idle!(tree ancestors at act_ok close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Ok(vec![frame(
                 "4/1",
@@ -13904,13 +13273,6 @@ pub(crate) mod tests {
                 false,
                 Some("Notepad"),
             )])
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
         }
 
         fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
@@ -13925,22 +13287,6 @@ pub(crate) mod tests {
                 bounds: Some([100, 500, 800, 100]),
                 ..Node::default()
             }))
-        }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
         }
     }
 
@@ -13965,6 +13311,8 @@ pub(crate) mod tests {
     }
 
     impl Access for Secret {
+        idle!(tree ancestors at act_ok close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Ok(vec![frame(
                 "4/1",
@@ -13973,13 +13321,6 @@ pub(crate) mod tests {
                 true,
                 Some("Notepad"),
             )])
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
         }
 
         fn focused(&mut self, _: &Frame, _: Duration) -> Result<Option<String>, String> {
@@ -13993,22 +13334,6 @@ pub(crate) mod tests {
 
         fn keyboard_focus(&mut self, pid: u32) -> Result<Option<Node>, String> {
             Ok((pid == 4).then(|| self.field()))
-        }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
         }
     }
 
@@ -14028,15 +13353,8 @@ pub(crate) mod tests {
                     {"pid": 8, "window_id": 2, "layer": 0, "z_index": 2, "bounds": {"x": 500.0, "y": 0.0, "width": 500.0, "height": 500.0}}
                 ]}}),
                 "get_desktop_state" => {
-                    let mut png = Vec::new();
-                    let mut enc = png::Encoder::new(&mut png, 10, 10);
-                    enc.set_color(png::ColorType::Rgb);
-                    enc.write_header()
-                        .unwrap()
-                        .write_image_data(&[255; 300])
-                        .unwrap();
                     let mut v = json!({"structuredContent": {"screenshot_width": 10, "screenshot_original_width": 1000}});
-                    v["content"] = json!([{"type": "image", "data": B64.encode(&png)}]);
+                    v["content"] = png_content(10, 10, 255);
                     v
                 }
                 _ => json!({}),
@@ -14092,6 +13410,8 @@ pub(crate) mod tests {
     struct Launched;
 
     impl Access for Launched {
+        idle!(tree ancestors at act_no close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Ok(if LAUNCHED.load(Ordering::SeqCst) {
                 vec![frame("7/1", "Untitled", 7, true, Some("TextEdit"))]
@@ -14100,33 +13420,8 @@ pub(crate) mod tests {
             })
         }
 
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                nodes: Vec::new(),
-                truncated: false,
-                phases: Vec::new(),
-            })
-        }
-
         fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
             Err(format!("element {id} is gone"))
-        }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(false)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
         }
     }
 
@@ -14168,8 +13463,7 @@ pub(crate) mod tests {
         desk: &Desk<B, Slow>,
         timeout_ms: u64,
     ) -> (Value, Duration) {
-        let since: Value =
-            serde_json::from_str(&desk.run("desk_windows", json!({})).await.unwrap().text).unwrap();
+        let since = ran(desk, "desk_windows", json!({})).await;
         let started = desk.now();
         let out = desk
             .run(
@@ -14182,6 +13476,10 @@ pub(crate) mod tests {
             serde_json::from_str(&out.text).unwrap(),
             desk.now() - started,
         )
+    }
+
+    fn slow_desk(open: fn() -> Result<Stub, String>) -> Desk<Stub, Slow> {
+        Desk::new(open, Slow(Arc::default()), Os::Mac)
     }
 
     async fn clocked(mut desk: Desk<Stub, Slow>) -> Desk<Stub, Slow> {
@@ -14223,18 +13521,13 @@ pub(crate) mod tests {
     struct TwinFrames;
 
     impl Access for TwinFrames {
+        idle!(tree ancestors act_no close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Ok(vec![
                 frame("5/a", "Untitled", 5, true, Some("Mousepad")),
                 frame("5/b", "Untitled", 5, false, Some("Mousepad")),
             ])
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
         }
 
         fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
@@ -14251,24 +13544,12 @@ pub(crate) mod tests {
             })
         }
 
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
         fn at(&mut self, window: &str, _: i32, _: i32) -> Result<Option<String>, String> {
             Ok((window == "5/b").then(|| "5/b1".into()))
         }
 
         fn pid_of(&mut self, _: &str) -> Result<Option<u32>, String> {
             Ok(Some(5))
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(false)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
         }
     }
 
@@ -14294,15 +13575,8 @@ pub(crate) mod tests {
                 "get_desktop_state" => {
                     self.0.fetch_add(1, Ordering::Relaxed);
                     let shade = if captures == 0 { 255 } else { 128 };
-                    let mut png = Vec::new();
-                    let mut enc = png::Encoder::new(&mut png, 10, 10);
-                    enc.set_color(png::ColorType::Rgb);
-                    enc.write_header()
-                        .unwrap()
-                        .write_image_data(&[shade; 300])
-                        .unwrap();
                     let mut v = json!({"structuredContent": {"screenshot_width": 10}});
-                    v["content"] = json!([{"type": "image", "data": B64.encode(&png)}]);
+                    v["content"] = png_content(10, 10, shade);
                     v
                 }
                 _ => json!({}),
@@ -14341,10 +13615,7 @@ pub(crate) mod tests {
                         .collect();
                     json!({"structuredContent": {"windows": windows}})
                 }
-                "get_window_state" => json!({"structuredContent": {
-                    "screenshot_width": 800, "screenshot_height": 600,
-                    "window_bounds": {"width": 800.0, "height": 600.0}
-                }}),
+                "get_window_state" => window_state(800, 600),
                 _ => json!({}),
             })
         }
@@ -14353,6 +13624,8 @@ pub(crate) mod tests {
     struct LoneDoc;
 
     impl Access for LoneDoc {
+        idle!(tree ancestors at act_ok close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Ok(vec![frame(
                 "w1",
@@ -14363,13 +13636,6 @@ pub(crate) mod tests {
             )])
         }
 
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
-        }
-
         fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
             Ok(Node {
                 id: id.into(),
@@ -14378,27 +13644,13 @@ pub(crate) mod tests {
                 ..Node::default()
             })
         }
-
-        fn ancestors(&mut self, _: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-
-        fn at(&mut self, _: &str, _: i32, _: i32) -> Result<Option<String>, String> {
-            Ok(None)
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
-        }
     }
 
     struct ParentDialog;
 
     impl Access for ParentDialog {
+        idle!(tree act_ok close);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             Ok(vec![
                 frame("main", "Untitled - Notepad", 4, true, Some("Notepad")),
@@ -14407,13 +13659,6 @@ pub(crate) mod tests {
                     ..frame("dlg", "", 4, false, Some("Notepad"))
                 },
             ])
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
         }
 
         fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
@@ -14437,14 +13682,6 @@ pub(crate) mod tests {
 
         fn at(&mut self, window: &str, _: i32, _: i32) -> Result<Option<String>, String> {
             Ok(Some(format!("{window}/ok")))
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
-        }
-
-        fn close(&mut self, _: &Frame) -> Result<(), String> {
-            Ok(())
         }
     }
 
@@ -14482,6 +13719,8 @@ pub(crate) mod tests {
     }
 
     impl Access for TwinDocs {
+        idle!(tree act_ok);
+
         fn frames(&mut self) -> Result<Vec<Frame>, String> {
             let doc = |id: &str, n: u32, active| Frame {
                 number: self.numbered.then_some(n),
@@ -14492,13 +13731,6 @@ pub(crate) mod tests {
                 frames.reverse();
             }
             Ok(frames)
-        }
-
-        fn tree(&mut self, frame: &Frame, _: Extras) -> Result<Tree, String> {
-            Ok(Tree {
-                frame: frame.clone(),
-                ..Tree::default()
-            })
         }
 
         fn node(&mut self, id: &str, _: Extras, _: usize) -> Result<Node, String> {
@@ -14529,10 +13761,6 @@ pub(crate) mod tests {
 
         fn at(&mut self, window: &str, _: i32, _: i32) -> Result<Option<String>, String> {
             Ok(window.strip_prefix('w').map(|n| format!("b{n}")))
-        }
-
-        fn act(&mut self, _: &str, _: Act) -> Result<bool, String> {
-            Ok(true)
         }
 
         fn close(&mut self, frame: &Frame) -> Result<(), String> {
@@ -14667,11 +13895,7 @@ pub(crate) mod tests {
                     }
                 }
             }
-            let mut png = Vec::new();
-            let mut enc = png::Encoder::new(&mut png, w as u32, h as u32);
-            enc.set_color(png::ColorType::Rgb);
-            enc.write_header().unwrap().write_image_data(&rgb).unwrap();
-            Ok(json!({"content": [{"type": "image", "data": B64.encode(&png)}]}))
+            Ok(json!({"content": png_of(w as u32, h as u32, &rgb)}))
         }
     }
 }
