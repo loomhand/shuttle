@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-import { daemon } from './daemon.mts'
+import { daemon, recorder, records, usage } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 const notepad = { id: '1', title: 'a.txt - Notepad', role: 'window', pid: process.pid, active: true }
-const answer = (wins: () => object[]) => ({ tool }: { tool: string }) => {
+const secure = () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: '', states: ['showing', 'focused', 'protected'] })
+const answer = (wins: () => object[], field?: () => object) => ({ tool }: { tool: string }) => {
   if (tool === 'desk_windows') return JSON.stringify(wins())
-  if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }] })
+  if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, ...(field ? [field()] : [])] })
+  if (tool === 'desk_read' && field) return JSON.stringify(field())
   return '{"ok":true}'
 }
-const recorder = async () => {
-  const run = mkdtempSync(`${tmpdir()}/run-`)
-  process.env.SHUTTLE_RUN = run
-  try { return { run, partial: ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main } } finally { delete process.env.SHUTTLE_RUN }
+const judged = (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, served: { model: 'm', build: null, id: null }, usage }) : answer(() => [notepad])(call)
+const as = async (who: string | undefined, plan: Parameters<typeof main>[0]) => {
+  if (who === undefined) delete process.env.SHUTTLE_CALLER; else process.env.SHUTTLE_CALLER = who
+  try { return await main(plan) } finally { delete process.env.SHUTTLE_CALLER }
 }
 const flow = (name: string) => JSON.parse(readFileSync(`${process.env.SHUTTLE_FLOWS}/${name}.json`, 'utf8')) as { params: Record<string, string>; steps: Record<string, unknown>[] }
 
@@ -29,16 +30,14 @@ test('Windows paths: :base takes the file name, and a saved flow templates a tit
 })
 
 test('a saved flow templates the text an expect step checks', async (t) => {
-  const base = answer(() => [notepad])
-  await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))
+  await daemon(t, judged)
   const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'a.txt' }, { expect: 'the title shows a.txt and the page shows a.txt' }] })
   assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
   assert.equal(flow('notepad').steps[2]?.expect, 'the title shows {{text}} and the page shows {{text}}')
 })
 
 test('a saved flow templates each whole path an expect step checks before any file name', async (t) => {
-  const base = answer(() => [notepad])
-  await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))
+  await daemon(t, judged)
   const saved = await main({ steps: [{ app: 'Notepad' }, { type: '/work/incoming/report.pdf' }, { type: '/tmp/report.pdf' }, { expect: 'the save panel shows /tmp/report.pdf' }] })
   assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
   assert.equal(flow('notepad').steps[3]?.expect, 'the save panel shows {{text_2}}')
@@ -52,25 +51,21 @@ test('a saved flow templates a typed path\'s file name over a shorter typed text
 })
 
 test('a saved flow keeps a bare file name in a field that holds its whole path', async (t) => {
-  const base = answer(() => [notepad])
-  await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))
+  await daemon(t, judged)
   const copied = await main({ steps: [{ app: 'Notepad' }, { type: '/a/report.pdf' }, { expect: 'copied /a/report.pdf to report.pdf' }] })
   assert.equal(copied.saved, 'notepad', JSON.stringify(copied))
   assert.equal(flow('notepad').steps[2]?.expect, 'copied {{text}} to report.pdf')
 })
 
 test('a saved flow templates the text a verify step reads', async (t) => {
-  await daemon(t, ({ tool }: { tool: string }) => tool === 'desk_snapshot'
-    ? JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'agent_usage test', states: ['showing'], bounds: [10, 10, 100, 20] }] })
-    : answer(() => [notepad])({ tool }))
+  await daemon(t, answer(() => [notepad], () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'agent_usage test', states: ['showing'], bounds: [10, 10, 100, 20] })))
   const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'agent_usage test' }, { verify: 'agent_usage test', timeout_ms: 300 }] })
   assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
   assert.equal(flow('notepad').steps[2]?.verify, '{{text}}')
 })
 
 test('a saved flow leaves a placeholder alone when a param value is part of its name', async (t) => {
-  const base = answer(() => [notepad])
-  await daemon(t, (call: { tool: string }) => call.tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } }) : base(call))
+  await daemon(t, judged)
   const saved = await main({ steps: [{ app: 'Notepad' }, { type: 'file' }, { expect: '{{filename}} is visible' }, { wait: '{{filename}} - Notepad', timeout_ms: 300 }], params: { filename: 'a.txt' } })
   assert.equal(saved.saved, 'notepad', JSON.stringify(saved))
   assert.equal(flow('notepad').steps[2]?.expect, '{{filename}} is visible')
@@ -156,10 +151,7 @@ test('a plan that starts at an untitled window of another process does not conti
 })
 
 test('each caller extends and saves only its own chain, a run that names no caller shares one, and a chain written before callers were kept belongs to that one', async (t) => {
-  const was = process.env.SHUTTLE_CALLER
-  t.after(() => { if (was === undefined) delete process.env.SHUTTLE_CALLER; else process.env.SHUTTLE_CALLER = was })
   await daemon(t, answer(() => [notepad]))
-  const as = (who: string | undefined, p: Parameters<typeof main>[0]) => { if (who === undefined) delete process.env.SHUTTLE_CALLER; else process.env.SHUTTLE_CALLER = who; return main(p) }
   const kinds = (name: string) => flow(name).steps.map((s) => s.app ?? s.key ?? s.type)
   assert.equal((await as('mcp-a', { steps: [{ app: 'Notepad' }, { type: 'memo' }] })).ok, true)
   assert.equal((await as('mcp-b', { steps: [{ key: 'ctrl+s' }] })).ok, true)
@@ -189,11 +181,10 @@ test('a plain type whose desk reply says it went into a password field is kept o
     if (tool === 'desk_type') { typed.push(args.text); return JSON.stringify({ ok: true, ...(guarded ? { protected: true } : {}) }) }
     return answer(() => [notepad])({ tool })
   })
-  const disk = () => ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
   const steps = () => [{ app: 'Notepad' }, { type: 'hunter12' }]
   const ran = await partial({ steps: steps() })
   assert.equal(ran.ok, true, JSON.stringify(ran))
-  for (const text of [JSON.stringify(ran), disk(), readFileSync(`${run}/result.json`, 'utf8')]) assert.ok(!text.includes('hunter12'), text)
+  for (const text of [JSON.stringify(ran), records(), readFileSync(`${run}/result.json`, 'utf8')]) assert.ok(!text.includes('hunter12'), text)
   typed.length = 0
   const saved = await partial({ steps: steps(), save: 'pin' })
   assert.equal(saved.ran, false, JSON.stringify(saved))
@@ -205,7 +196,7 @@ test('a plain type whose desk reply says it went into a password field is kept o
   assert.equal(plain.ok, true, JSON.stringify(plain))
   assert.deepEqual(flow(String(plain.saved)).steps[1], { type: '{{text}}' })
   assert.deepEqual(flow(String(plain.saved)).params, { text: 'memo12' })
-  assert.ok(disk().includes('memo12'), disk())
+  assert.ok(records().includes('memo12'), records())
 })
 
 test('a plain type the device found in a password field and could not check keeps its caveat, which quotes no text', async (t) => {
@@ -218,22 +209,18 @@ test('a plain type the device found in a password field and could not check keep
 
 test('a plain line typed with its Return into a field the step\'s own read shows as a focused password field is sealed before it goes out and sent as a secret line is', async (t) => {
   const { run, partial } = await recorder()
-  const field = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: '', states: ['showing', 'focused', 'protected'] }
   const sent: unknown[][] = []
   for (const step of [{ type: 'hunter14\n', secret: true }, { type: 'hunter14\n' }]) {
     const shown: string[] = []; const inputs: unknown[] = []
     await daemon(t, ({ tool, args }) => {
       if (tool === 'desk_type') shown.push(readFileSync(`${run}/result.json`, 'utf8'))
       if (tool === 'desk_type' || tool === 'desk_key') inputs.push(args.text ?? args.keys)
-      if (tool === 'desk_windows') return JSON.stringify([notepad])
-      if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field] })
-      return '{"ok":true}'
+      return answer(() => [notepad], secure)({ tool })
     })
     const r = await partial({ steps: [{ app: 'Notepad' }, step] })
     assert.equal(r.ok, true, JSON.stringify(r))
-    const disk = ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
     assert.equal(shown.length, 1)
-    for (const text of [JSON.stringify(r), disk, ...shown]) assert.ok(!text.includes('hunter14'), text)
+    for (const text of [JSON.stringify(r), records(), ...shown]) assert.ok(!text.includes('hunter14'), text)
     sent.push(inputs)
   }
   assert.deepEqual(sent, [['hunter14', 'Return'], ['hunter14', 'Return']])
@@ -247,17 +234,11 @@ test('a plain type whose desk call fails after finding a password field is kept 
   assert.equal(r.escalate?.step, 1, JSON.stringify(r))
   assert.equal(r.escalate?.reason, failed)
   assert.equal(r.escalate?.outline, undefined, JSON.stringify(r))
-  const disk = ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
-  for (const text of [JSON.stringify(r), disk, readFileSync(`${run}/result.json`, 'utf8')]) assert.ok(!text.includes('hunter15'), text)
+  for (const text of [JSON.stringify(r), records(), readFileSync(`${run}/result.json`, 'utf8')]) assert.ok(!text.includes('hunter15'), text)
 })
 
 test('a value typed into a password field is never written to a saved flow or the chain record', async (t) => {
-  const field = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: '', states: ['showing', 'focused', 'protected'] }
-  await daemon(t, ({ tool }) => {
-    if (tool === 'desk_windows') return JSON.stringify([notepad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field] })
-    return '{"ok":true}'
-  })
+  await daemon(t, answer(() => [notepad], secure))
   const pending = () => readFileSync(`${process.env.SHUTTLE_FLOWS}/.pending.json`, 'utf8')
   const param = await main({ steps: [{ app: 'Notepad' }, { type: '{{password}}', focus: { secure: true } }], params: { password: 'hunter2' }, save: 'login' })
   assert.equal(param.ok, true, JSON.stringify(param))
@@ -269,12 +250,7 @@ test('a value typed into a password field is never written to a saved flow or th
 })
 
 test('the chain record holds no password, neither from a password step that stopped nor typed as a literal', async (t) => {
-  const field = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: '', states: ['showing', 'focused', 'protected'] }
-  await daemon(t, ({ tool }) => {
-    if (tool === 'desk_windows') return JSON.stringify([notepad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field] })
-    return '{"ok":true}'
-  })
+  await daemon(t, answer(() => [notepad], secure))
   const pending = () => readFileSync(`${process.env.SHUTTLE_FLOWS}/.pending.json`, 'utf8')
   const stopped = await main({ steps: [{ app: 'Notepad' }, { type: '{{password}}', focus: { role: 'textbox', name: 'PIN', secure: true } }], params: { password: 'hunter4' } })
   assert.equal(stopped.escalate?.step, 1, JSON.stringify(stopped))
@@ -289,12 +265,7 @@ test('the chain record holds no password, neither from a password step that stop
 })
 
 test('a typed username and a typed password get distinct names whether the flow is saved from the plan or from the chain record', async (t) => {
-  const field = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: '', states: ['showing', 'focused', 'protected'] }
-  await daemon(t, ({ tool }) => {
-    if (tool === 'desk_windows') return JSON.stringify([notepad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field] })
-    return '{"ok":true}'
-  })
+  await daemon(t, answer(() => [notepad], secure))
   const steps = [{ app: 'Notepad' }, { type: 'alice' }, { type: 'pw123', focus: { secure: true } }]
   const ran = await main({ steps })
   assert.equal(ran.ok, true, JSON.stringify(ran))
@@ -310,13 +281,10 @@ test('a typed username and a typed password get distinct names whether the flow 
 })
 
 test('saving the steps of a plan that just typed a password stores them without typing again', async (t) => {
-  const field = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: '', states: ['showing', 'focused', 'protected'] }
   const typed: unknown[] = []
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_type') typed.push(args.text)
-    if (tool === 'desk_windows') return JSON.stringify([notepad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field] })
-    return '{"ok":true}'
+    return answer(() => [notepad], secure)({ tool })
   })
   for (const [steps, params] of [
     [[{ app: 'Notepad' }, { type: '{{password}}', focus: { secure: true } }], { password: 'hunter6' }],
@@ -332,13 +300,10 @@ test('saving the steps of a plan that just typed a password stores them without 
 })
 
 test('saving a plan whose password step adds a Return runs it again', async (t) => {
-  const field = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: '', states: ['showing', 'focused', 'protected'] }
   const typed: unknown[] = []
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_type' || tool === 'desk_key') typed.push(args.text ?? args.keys)
-    if (tool === 'desk_windows') return JSON.stringify([notepad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field] })
-    return '{"ok":true}'
+    return answer(() => [notepad], secure)({ tool })
   })
   const ran = await main({ steps: [{ app: 'Notepad' }, { type: 'hunter7', focus: { secure: true } }] })
   assert.equal(ran.ok, true, JSON.stringify(ran))
@@ -355,17 +320,13 @@ for (const [producer, back] of [['mask characters of its length, as on macOS', (
     const typed: unknown[] = []
     await daemon(t, ({ tool, args }) => {
       if (tool === 'desk_type') { typed.push(args.text); value = lands ? back(String(args.text)) : '•' }
-      if (tool === 'desk_windows') return JSON.stringify([notepad])
-      if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field()] })
-      if (tool === 'desk_read') return JSON.stringify(field())
-      return '{"ok":true}'
+      return answer(() => [notepad], field)({ tool })
     })
-    const disk = () => ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
     const steps = () => [{ app: 'Notepad' }, { set: 'Password', value: '{{password}}' }, { key: 'Return' }]
     const ran = await main({ steps: steps(), params: { password: 'hunter8' } })
     assert.equal(ran.ok, true, JSON.stringify(ran))
     assert.deepEqual(ran.caveats?.map((c) => c.step), back('x') ? undefined : [1], JSON.stringify(ran))
-    assert.ok(!disk().includes('hunter8'), disk())
+    assert.ok(!records().includes('hunter8'), records())
     typed.length = 0
     const saved = await main({ steps: steps(), params: { password: 'hunter8' }, save: 'login8' })
     assert.equal(saved.ran, false, JSON.stringify(saved))
@@ -375,12 +336,12 @@ for (const [producer, back] of [['mask characters of its length, as on macOS', (
     const literal = await main({ steps: [{ app: 'Notepad' }, { set: 'Password', value: 'hunter9' }], save: 'login9' })
     assert.equal(literal.ok, true, JSON.stringify(literal))
     assert.ok(!readFileSync(`${process.env.SHUTTLE_FLOWS}/login9.json`, 'utf8').includes('hunter9'))
-    assert.ok(!disk().includes('hunter9'), disk())
+    assert.ok(!records().includes('hunter9'), records())
     lands = false
     const stopped = await main({ steps: [{ app: 'Notepad' }, { set: 'Password', value: '{{password}}' }], params: { password: 'hunter10' } })
     assert.equal(stopped.escalate?.step, 1, JSON.stringify(stopped))
     assert.equal(stopped.escalate?.reason, '"Password" does not read back the value after set')
-    assert.ok(!disk().includes('hunter10') && !JSON.stringify(stopped).includes('hunter10'), disk())
+    assert.ok(!records().includes('hunter10') && !JSON.stringify(stopped).includes('hunter10'), records())
   })
 }
 
@@ -389,10 +350,8 @@ test('a value set into a password field waits out empty read-backs for its mask 
   const field = (v: string) => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'Password', states: ['showing', 'protected'], value: v })
   await daemon(t, ({ tool }) => {
     if (tool === 'desk_type') after = 0
-    if (tool === 'desk_windows') return JSON.stringify([notepad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field('')] })
     if (tool === 'desk_read') return JSON.stringify(field(after >= 0 && after++ >= bullets ? '•••••••' : ''))
-    return '{"ok":true}'
+    return answer(() => [notepad], () => field(''))({ tool })
   })
   const late = await main({ steps: [{ app: 'Notepad' }, { set: 'Password', value: 'hunter2' }] })
   assert.equal(late.ok, true, JSON.stringify(late))
@@ -410,17 +369,13 @@ test('a literal value set into a password field that reads back otherwise stops 
   const field = () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'Password', states: ['showing', 'protected'], value })
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_type') value = `rb-${String(args.text)}`
-    if (tool === 'desk_windows') return JSON.stringify([notepad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field()] })
-    if (tool === 'desk_read') return JSON.stringify(field())
-    return '{"ok":true}'
+    return answer(() => [notepad], field)({ tool })
   })
   const r = await main({ steps: [{ app: 'Notepad' }, { set: 'Password', value: 'hunter2' }] })
   assert.equal(r.escalate?.step, 1, JSON.stringify(r))
   assert.equal(r.escalate?.reason, '"Password" does not read back the value after set')
   assert.equal(r.escalate?.outline, undefined, JSON.stringify(r))
-  const disk = ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
-  for (const text of [JSON.stringify(r), disk]) assert.ok(!text.includes('hunter2'), text)
+  for (const text of [JSON.stringify(r), records()]) assert.ok(!text.includes('hunter2'), text)
 })
 
 test('a set marked secret into a field that is not protected keeps its value and read-back out of the run log, the partial result, the chain record, a saved flow and the escalation', async (t) => {
@@ -430,23 +385,19 @@ test('a set marked secret into a field that is not protected keeps its value and
   const shown: string[] = []
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_type') { value = lands ? String(args.text) : `rb-${String(args.text)}`; shown.push(readFileSync(`${run}/result.json`, 'utf8')) }
-    if (tool === 'desk_windows') return JSON.stringify([notepad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field()] })
-    if (tool === 'desk_read') return JSON.stringify(field())
-    return '{"ok":true}'
+    return answer(() => [notepad], field)({ tool })
   })
-  const disk = () => ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
   const steps = [{ app: 'Notepad' }, { set: 'Token', value: 'hunter3', secret: true }]
   const ok = await partial({ steps, save: 'token' })
   assert.equal(ok.ok, true, JSON.stringify(ok))
-  for (const text of [JSON.stringify(ok), disk(), ...shown, readFileSync(`${run}/result.json`, 'utf8'), readFileSync(`${process.env.SHUTTLE_FLOWS}/token.json`, 'utf8')]) assert.ok(!text.includes('hunter3'), text)
+  for (const text of [JSON.stringify(ok), records(), ...shown, readFileSync(`${run}/result.json`, 'utf8'), readFileSync(`${process.env.SHUTTLE_FLOWS}/token.json`, 'utf8')]) assert.ok(!text.includes('hunter3'), text)
   value = ''; lands = false
   const bad = await partial({ steps })
   assert.equal(bad.escalate?.step, 1, JSON.stringify(bad))
   assert.equal(bad.escalate?.reason, '"Token" does not read back the value after set')
   assert.equal(bad.escalate?.plan_step?.value, 'the password')
   assert.equal(bad.escalate?.outline, undefined, JSON.stringify(bad))
-  for (const text of [JSON.stringify(bad), disk(), ...shown, readFileSync(`${run}/result.json`, 'utf8')]) assert.ok(!text.includes('hunter3') && !text.includes('rb-'), text)
+  for (const text of [JSON.stringify(bad), records(), ...shown, readFileSync(`${run}/result.json`, 'utf8')]) assert.ok(!text.includes('hunter3') && !text.includes('rb-'), text)
 })
 
 test('a replay fronts the window of its own read by id among two of one title, and the saved flow holds no window id', async (t) => {
@@ -474,10 +425,7 @@ test('a flow saved with the password of a set into a password field drops it whe
   const field = () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role: 'textbox', name: 'Password', states: ['showing', 'protected'], ...(value === undefined ? {} : { value }) })
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_type') value = '•'.repeat(String(args.text).length)
-    if (tool === 'desk_windows') return JSON.stringify([notepad])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field()] })
-    if (tool === 'desk_read') return JSON.stringify(field())
-    return '{"ok":true}'
+    return answer(() => [notepad], field)({ tool })
   })
   const old = { name: 'old-login', params: { password: 'hunter11' }, steps: [{ app: 'Notepad' }, { set: 'Password', value: '{{password}}', fp: { role: 'textbox', name: 'Pass', parent: notepad.title, nth: 0 } }], idempotent: true, saved_at: '2026-11-01T00:00:00.000Z' }
   mkdirSync(String(process.env.SHUTTLE_FLOWS), { recursive: true })
@@ -495,10 +443,7 @@ test('a literal value set as a secret or into a password field is in no partial 
   const shown: string[] = []
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_type') { typed = true; value = '•'.repeat(String(args.text).length); shown.push(readFileSync(`${run}/result.json`, 'utf8')) }
-    if (tool === 'desk_windows') return JSON.stringify([{ ...notepad, ...(stale && typed ? { stale: true } : {}) }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad.title, states: ['showing'] }, field()] })
-    if (tool === 'desk_read') return JSON.stringify(field())
-    return '{"ok":true}'
+    return answer(() => [{ ...notepad, ...(stale && typed ? { stale: true } : {}) }], field)({ tool })
   })
   for (const secret of [{ secret: true }, {}]) {
     const set = { set: 'Password', value: 'hunter2', ...secret }
@@ -514,7 +459,6 @@ test('a literal value set as a secret or into a password field is in no partial 
 
 test('find names the saved flow the model picks, and no flow under 0.6 or within 0.25 of the runner-up', async (t) => {
   let probabilities: Record<string, number> = {}
-  const usage = { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }
   await daemon(t, ({ tool }) => {
     if (tool !== 'model_decide') return '{"ok":true}'
     const [choice] = Object.entries(probabilities).sort((a, b) => b[1] - a[1])[0] ?? ['none']
@@ -549,11 +493,8 @@ test('an unnamed chain never overwrites a flow saved by name under its slug, and
 })
 
 test('a chain whose auto name another caller then saves by name neither continues into that flow nor deletes it when renamed', async (t) => {
-  const was = process.env.SHUTTLE_CALLER
-  t.after(() => { if (was === undefined) delete process.env.SHUTTLE_CALLER; else process.env.SHUTTLE_CALLER = was })
   const pad = { ...notepad, title: 'a.txt - Scratchpad' }
   await daemon(t, answer(() => [pad]))
-  const as = (who: string, p: Parameters<typeof main>[0]) => { process.env.SHUTTLE_CALLER = who; return main(p) }
   assert.equal((await as('mcp-a', { steps: [{ app: 'Scratchpad' }, { type: 'memo' }] })).saved, 'scratchpad')
   assert.equal((await as('mcp-b', { steps: [{ app: 'Scratchpad' }, { type: 'theirs' }], save: 'scratchpad' })).saved, 'scratchpad')
   const before = readFileSync(`${process.env.SHUTTLE_FLOWS}/scratchpad.json`, 'utf8')
@@ -564,11 +505,8 @@ test('a chain whose auto name another caller then saves by name neither continue
 })
 
 test('a chain of another caller never overwrites the flow a live chain saved under the same auto name', async (t) => {
-  const was = process.env.SHUTTLE_CALLER
-  t.after(() => { if (was === undefined) delete process.env.SHUTTLE_CALLER; else process.env.SHUTTLE_CALLER = was })
   const pad = { ...notepad, title: 'a.txt - Quillpad' }
   await daemon(t, answer(() => [pad]))
-  const as = (who: string, p: Parameters<typeof main>[0]) => { process.env.SHUTTLE_CALLER = who; return main(p) }
   assert.equal((await as('mcp-a', { steps: [{ app: 'Quillpad' }, { type: 'memo' }] })).saved, 'quillpad')
   const before = readFileSync(`${process.env.SHUTTLE_FLOWS}/quillpad.json`, 'utf8')
   assert.equal((await as('mcp-b', { steps: [{ app: 'Quillpad' }, { type: 'theirs' }] })).saved, 'quillpad-2')
@@ -580,11 +518,8 @@ test('a chain of another caller never overwrites the flow a live chain saved und
 })
 
 test('a chain renamed right after another caller saved its auto name by name leaves that flow', async (t) => {
-  const was = process.env.SHUTTLE_CALLER
-  t.after(() => { if (was === undefined) delete process.env.SHUTTLE_CALLER; else process.env.SHUTTLE_CALLER = was })
   const pad = { ...notepad, title: 'a.txt - Jotpad' }
   await daemon(t, answer(() => [pad]))
-  const as = (who: string, p: Parameters<typeof main>[0]) => { process.env.SHUTTLE_CALLER = who; return main(p) }
   assert.equal((await as('mcp-a', { steps: [{ app: 'Jotpad' }, { type: 'memo' }] })).saved, 'jotpad')
   assert.equal((await as('mcp-b', { steps: [{ app: 'Jotpad' }, { type: 'theirs' }], save: 'jotpad' })).saved, 'jotpad')
   const before = readFileSync(`${process.env.SHUTTLE_FLOWS}/jotpad.json`, 'utf8')
