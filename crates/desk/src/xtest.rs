@@ -334,6 +334,10 @@ fn send_plan(
 ) -> Result<(), String> {
     let mut sent: Vec<VoidCookie<'_, RustConnection>> = Vec::new();
     let mut held: Vec<(u8, u8)> = Vec::new();
+    let fake = |kind, detail, (x, y)| {
+        conn.xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, root, x, y, 0)
+            .map_err(|e| format!("XTest: {e}"))
+    };
     let done = (|| {
         for &(kind, detail, pause) in plan {
             if stop.load(Ordering::Relaxed) {
@@ -346,23 +350,9 @@ fn send_plan(
                     .and_then(|c| c.reply().ok())
                     .is_none_or(|p| (p.root_x, p.root_y) != (x, y))
             {
-                sent.push(
-                    conn.xtest_fake_input(
-                        MOTION_NOTIFY_EVENT,
-                        0,
-                        x11rb::CURRENT_TIME,
-                        root,
-                        x,
-                        y,
-                        0,
-                    )
-                    .map_err(|e| format!("XTest: {e}"))?,
-                );
+                sent.push(fake(MOTION_NOTIFY_EVENT, 0, (x, y))?);
             }
-            sent.push(
-                conn.xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, root, 0, 0, 0)
-                    .map_err(|e| format!("XTest: {e}"))?,
-            );
+            sent.push(fake(kind, detail, (0, 0))?);
             match kind {
                 KEY_PRESS_EVENT => held.push((KEY_RELEASE_EVENT, detail)),
                 BUTTON_PRESS_EVENT => held.push((BUTTON_RELEASE_EVENT, detail)),
@@ -376,7 +366,7 @@ fn send_plan(
         Ok(())
     })();
     for &(kind, detail) in held.iter().rev() {
-        let _ = conn.xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, root, 0, 0, 0);
+        let _ = fake(kind, detail, (0, 0));
     }
     let went = !sent.is_empty();
     let checked = conn
