@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 
 import { daemon, onDevice, root } from './daemon.mts'
+import type { Call } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
+
+const closes = (calls: Call[]) => calls.filter((c) => c.tool === 'desk_close').map((c) => c.args)
 
 test('a step in a window whose app holds a modal dialog the screen does not show escalates with its title and types nothing', async (t) => {
   const wins = [
@@ -152,72 +155,35 @@ test('a hidden modal dialog with no title names the ways out that close it on th
 })
 
 test('a close step fails when the dialog it closes stays open', async (t) => {
-  const editor = { id: '1', title: 'a.txt - Editor', role: 'window', pid: process.pid, active: false }
-  const find = { id: '2', title: 'Find', role: 'dialog', pid: process.pid, active: true }
-  const calls: string[] = []
-  await daemon(t, ({ tool }) => {
-    calls.push(tool)
-    if (tool === 'desk_windows') return JSON.stringify([editor, find])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: find, truncated: false, nodes: [{ ref: 0, id: '2/1', parent: -1, depth: 0, role: 'dialog', name: 'Find', states: ['showing'] }] })
-    return '{"ok":true}'
-  })
+  const { calls } = await finding(t, { stays: true })
   const r = await main({ steps: [{ close: true, window: 'Find' }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.match(r.escalate?.reason ?? '', /"Find" is still open/)
-  assert.ok(calls.includes('desk_close'), calls.join(' '))
+  assert.ok(calls.some((c) => c.tool === 'desk_close'), JSON.stringify(calls))
 })
 
 test('a close step closes the dialog it read by its id, and a dialog of the same title and process stays and does not fail it', async (t) => {
-  const editor = { id: '1', title: 'a.txt - Editor', role: 'window', pid: process.pid, active: false }
-  const finds = [{ id: '2', title: 'Find', role: 'dialog', pid: process.pid, active: true }, { id: '3', title: 'Find', role: 'dialog', pid: process.pid, active: false }]
-  const closes: unknown[] = []
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([editor, ...finds])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: finds[0], truncated: false, nodes: [{ ref: 0, id: '2/1', parent: -1, depth: 0, role: 'dialog', name: 'Find', states: ['showing'] }] })
-    if (tool === 'desk_close') { closes.push(args.id); finds.splice(finds.findIndex((f) => f.id === args.id), 1); editor.active = true }
-    return '{"ok":true}'
-  })
+  const { calls, finds } = await finding(t, { twin: true })
   const r = await main({ steps: [{ close: true }] })
   assert.equal(r.ok, true, JSON.stringify(r))
-  assert.deepEqual(closes, ['2'])
+  assert.deepEqual(closes(calls).map((a) => a.id), ['2'])
   assert.deepEqual(finds.map((f) => f.id), ['3'])
 })
 
 test('a close step whose dialog no other window of the process shares a title with sends its close by title alone', async (t) => {
-  const editor = { id: '1', title: 'a.txt - Editor', role: 'window', pid: process.pid, active: false }
-  const find = { id: '2', title: 'Find', role: 'dialog', pid: process.pid, active: true }
-  let open = true
-  const sent: { tool: string; args: Record<string, unknown> }[] = []
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify(open ? [editor, find] : [{ ...editor, active: true }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: find, truncated: false, nodes: [{ ref: 0, id: '2/1', parent: -1, depth: 0, role: 'dialog', name: 'Find', states: ['showing'] }] })
-    if (tool === 'desk_close') { sent.push({ tool, args }); open = false }
-    return '{"ok":true}'
-  })
+  const { calls } = await finding(t)
   const r = await main({ steps: [{ close: true }] })
   assert.equal(r.ok, true, JSON.stringify(r))
-  assert.deepEqual(sent, [{ tool: 'desk_close', args: { window: 'Find', pid: process.pid } }])
+  assert.deepEqual(closes(calls), [{ window: 'Find', pid: process.pid }])
 })
 
 test('a close step that names its window sends the id of the window it picked when another window of the process has its title, and the title alone when none has', async (t) => {
   for (const twin of [true, false]) {
-    const editor = { id: '1', title: 'a.txt - Editor', role: 'window', pid: process.pid, active: false }
-    const finds = [{ id: '2', title: 'Find', role: 'dialog', pid: process.pid, active: true }, ...(twin ? [{ id: '3', title: 'Find', role: 'dialog', pid: process.pid, active: false }] : [])]
-    const sent: Record<string, unknown>[] = []
-    await daemon(t, ({ tool, args }) => {
-      if (tool === 'desk_windows') return JSON.stringify([{ ...editor, active: !finds.some((f) => f.active) }, ...finds])
-      if (tool === 'desk_snapshot') return JSON.stringify({ window: finds[0], truncated: false, nodes: [{ ref: 0, id: '2/1', parent: -1, depth: 0, role: 'dialog', name: 'Find', states: ['showing'] }] })
-      if (tool === 'desk_close') {
-        sent.push(args)
-        if (twin && args.id === undefined) return { text: '2 windows match the title "Find", so nothing was sent: pass the window\'s id from desk windows', error: true }
-        finds.splice(finds.findIndex((f) => f.id === (args.id ?? '2')), 1)
-      }
-      return '{"ok":true}'
-    })
+    const { calls, finds } = await finding(t, { twin })
     const r = await main({ steps: [{ close: true, window: 'Find' }] })
     assert.equal(r.ok, true, `${twin} ${JSON.stringify(r)}`)
-    assert.deepEqual(sent, [{ window: 'Find', pid: process.pid, ...(twin ? { id: '2' } : {}) }])
-    assert.deepEqual(finds.map((f) => f.id), twin ? ['3'] : [])
+    assert.deepEqual(closes(calls), [{ window: 'Find', pid: process.pid, ...(twin ? { id: '2' } : {}) }], `${twin}`)
+    assert.deepEqual(finds.map((f) => f.id), twin ? ['3'] : [], `${twin}`)
   }
 })
 
@@ -237,61 +203,52 @@ test('a close step with no window in front and a window listed as not answering 
   assert.ok(!calls.includes('desk_key') && !calls.includes('desk_close'), calls.join(' '))
 })
 
-async function unconfirmed(t: TestContext, note: string) {
-  const editor = { id: '1', title: 'a.txt - Editor', role: 'window', pid: process.pid, active: false }
+async function finding(t: TestContext, { twin = false, stays = false, note = '' } = {}) {
+  const editor = { id: '1', title: 'a.txt - Editor', role: 'window', pid: process.pid }
   const find = { id: '2', title: 'Find', role: 'dialog', pid: process.pid, active: true }
-  let open = true
-  const calls: string[] = []
-  await daemon(t, ({ tool }) => {
-    calls.push(tool)
-    if (tool === 'desk_windows') return JSON.stringify(open ? [editor, find] : [{ ...editor, active: true }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: find, truncated: false, nodes: [{ ref: 0, id: '2/1', parent: -1, depth: 0, role: 'dialog', name: 'Find', states: ['showing'] }] })
-    if (tool === 'desk_close') { open = false; return JSON.stringify({ ok: true, title: 'Find', unverified: note }) }
-    return '{"ok":true}'
+  const finds = [find, ...(twin ? [{ ...find, id: '3', active: false }] : [])]
+  const calls: Call[] = []
+  await daemon(t, (c) => {
+    calls.push(c)
+    if (c.tool === 'desk_windows') return JSON.stringify([{ ...editor, active: !finds.some((f) => f.active) }, ...finds])
+    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: find, truncated: false, nodes: [{ ref: 0, id: '2/1', parent: -1, depth: 0, role: 'dialog', name: 'Find', states: ['showing'] }] })
+    if (c.tool !== 'desk_close') return '{"ok":true}'
+    if (twin && c.args.id === undefined) return { text: '2 windows match the title "Find", so nothing was sent: pass the window\'s id from desk windows', error: true }
+    if (!stays) finds.splice(finds.findIndex((f) => f.id === (c.args.id ?? '2')), 1)
+    return JSON.stringify({ ok: true, ...(note ? { title: 'Find', unverified: note } : {}) })
   })
-  return calls
+  return { calls, finds }
 }
 
 test('an Android close step whose close answers unverified stops with that note and sends nothing after it', async (t) => {
   const note = 'the window was sent the back key and left the window list, but "com.android.settings" came to the front, not another app, so it may still be open: read the window list before closing again'
   const device = await onDevice('android-close')
-  const calls = await unconfirmed(t, note)
+  const { calls } = await finding(t, { note })
   const r = await device({ steps: [{ close: true }, { key: 'Return' }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.equal(r.escalate?.reason, `"Find" may still be open after its close: ${note}`)
-  assert.deepEqual(calls.filter((c) => c === 'desk_key' || c === 'desk_close'), ['desk_close'])
+  assert.deepEqual(calls.map((c) => c.tool).filter((x) => x === 'desk_key' || x === 'desk_close'), ['desk_close'])
 })
 
 test('a desktop close step whose close answers unverified passes once the window leaves the list', async (t) => {
-  const calls = await unconfirmed(t, 'the window did not answer the close within 500 ms, so it may still be closing, be asking to save, or not respond: read the window list before closing again')
+  const { calls } = await finding(t, { note: 'the window did not answer the close within 500 ms, so it may still be closing, be asking to save, or not respond: read the window list before closing again' })
   const r = await main({ steps: [{ close: true }] })
   assert.equal(r.ok, true, JSON.stringify(r))
-  assert.ok(calls.includes('desk_close'), calls.join(' '))
+  assert.equal(closes(calls).length, 1, JSON.stringify(calls))
 })
 
-async function deviceClose(t: TestContext, stays: boolean) {
-  const device = await onDevice(`android-close-id-${stays}`)
-  const editor = { id: '1', title: 'a.txt - Editor', role: 'window', pid: process.pid, active: false }
-  const find = { id: '2', title: 'Find', role: 'dialog', pid: process.pid, active: true }
-  let open = true
-  const sent: Record<string, unknown>[] = []
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify(open ? [editor, find] : [{ ...editor, active: true }])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: find, truncated: false, nodes: [{ ref: 0, id: '2/1', parent: -1, depth: 0, role: 'dialog', name: 'Find', states: ['showing'] }] })
-    if (tool === 'desk_close') { sent.push(args); open = stays }
-    return '{"ok":true}'
-  })
-  return { r: await device({ steps: [{ close: true }] }), sent }
-}
-
 test('an Android close step names the window it picked by id', async (t) => {
-  const { r, sent } = await deviceClose(t, false)
+  const device = await onDevice('android-close-id')
+  const { calls } = await finding(t)
+  const r = await device({ steps: [{ close: true }] })
   assert.equal(r.ok, true, JSON.stringify(r))
-  assert.deepEqual(sent, [{ window: 'Find', pid: process.pid, id: '2' }])
+  assert.deepEqual(closes(calls), [{ window: 'Find', pid: process.pid, id: '2' }])
 })
 
 test('an Android close step whose window stays says it is still open after a close, with no Escape in the text', async (t) => {
-  const { r } = await deviceClose(t, true)
+  const device = await onDevice('android-close-stays')
+  await finding(t, { stays: true })
+  const r = await device({ steps: [{ close: true }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.equal(r.escalate?.reason, '"Find" is still open after a close')
 })
