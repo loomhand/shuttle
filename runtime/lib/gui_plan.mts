@@ -1462,7 +1462,9 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const stuck = (w: Win) => own(w) || (!s.title && near(w))
     const rank = (w: Win) => { const of = [w.app, w.bundle].filter((a): a is string => !!a); return (of.some((a) => norm(a) === app) ? 0 : of.some((a) => worded(a, app)) ? 2 : 4) + (norm(w.title) === name ? 0 : 1) }
     let loose = false
-    const theirs = (w: Win) => OS === 'darwin' && (!!w.app || !!w.bundle) && !(loose && !s.title) && rank(w) >= (loose ? 4 : 2) && !(started?.pid != null && w.pid !== null && (w.pid === started.pid || (rank(w) < 4 && sameBundle(w.pid, started.pid))))
+    const bundled = new Map<number, boolean>()
+    const nested = (pid: number, launched: number) => { const same = bundled.get(pid) ?? sameBundle(pid, launched); bundled.set(pid, same); return same }
+    const theirs = (w: Win) => OS === 'darwin' && (!!w.app || !!w.bundle) && !(loose && !s.title) && rank(w) >= (loose ? 4 : 2) && !(started?.pid != null && w.pid !== null && (w.pid === started.pid || (rank(w) < 4 && nested(w.pid, started.pid))))
     const mine = (ws: Win[]) => s.title ? ws.filter((w) => titled(w) && !theirs(w)).sort((a, b) => rank(a) - rank(b)) : [...ws.filter(named).sort((a, b) => rank(a) - rank(b)), ...ws.filter((w) => own(w) && !theirs(w))]
     let started: Awaited<ReturnType<typeof desk.launch>> | undefined; let read = ws
     const opened = (ws: Win[]) => {
