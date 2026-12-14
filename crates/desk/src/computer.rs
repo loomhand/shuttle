@@ -1638,7 +1638,7 @@ impl Computer {
                     && POPUP_ROWS.iter().any(|r| role.contains(r))
                     && top.holds(rect)
             } else {
-                g.active() == Some(window) && g.top_level(window)? == top.id && !g.grabbed(true)?
+                g.active() == Some(window) && g.top_level(window)? == top.id && !g.pointer_held()?
             };
             Ok(reachable && (menu || !moved(screen, rect, &g.region(rect)?)))
         });

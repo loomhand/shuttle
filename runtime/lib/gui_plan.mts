@@ -714,6 +714,9 @@ function ownedBy(pid: number | null, app: string) {
   if (OS !== 'linux' || !pid) return false
   try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').toLowerCase().split(/[\0/\s]+/).some((x) => x.startsWith(app)) } catch { return false }
 }
+function sameBundle(a: number, b: number) {
+  try { const [x, y] = execFileSync('ps', ['-ww', '-o', 'comm=', '-p', `${a},${b}`], { encoding: 'utf8', timeout: 2000 }).trim().split('\n').map((p) => p.split('.app/')[0]); return x === y } catch { return false }
+}
 function running(app: string): number[] {
   if (OS !== 'linux') return []
   try { return readdirSync('/proc').filter((d) => /^\d+$/.test(d)).map(Number).filter((pid) => ownedBy(pid, app)) } catch { return [] }
@@ -1402,10 +1405,11 @@ async function setState(s: Step, hit: Hit, rec: Rec, w: Win) {
   rec.confirmed = true
 }
 
-async function flip(n: Node, on: boolean) {
+async function flip(n: Node, on: boolean, gtk?: () => boolean | null) {
+  const read = async () => gtk ? gtk() : checked(n)
   await act(n)
-  let now = await checked(n)
-  for (let i = 0; i < 5 && now !== on && now !== null; i++) { await sleep(30); now = await checked(n) }
+  let now = await read()
+  for (let i = 0; i < 5 && now !== on && (now !== null || gtk); i++) { await sleep(30); now = await read() }
   return now
 }
 
@@ -1458,7 +1462,9 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const stuck = (w: Win) => own(w) || (!s.title && near(w))
     const rank = (w: Win) => { const of = [w.app, w.bundle].filter((a): a is string => !!a); return (of.some((a) => norm(a) === app) ? 0 : of.some((a) => worded(a, app)) ? 2 : 4) + (norm(w.title) === name ? 0 : 1) }
     let loose = false
-    const theirs = (w: Win) => OS === 'darwin' && (!!w.app || !!w.bundle) && !(loose && !s.title) && rank(w) >= (loose ? 4 : 2) && !(started?.pid != null && w.pid === started.pid)
+    const bundled = new Map<number, boolean>()
+    const nested = (pid: number, launched: number) => { const same = bundled.get(pid) ?? sameBundle(pid, launched); bundled.set(pid, same); return same }
+    const theirs = (w: Win) => OS === 'darwin' && (!!w.app || !!w.bundle) && !(loose && !s.title) && rank(w) >= (loose ? 4 : 2) && !(started?.pid != null && w.pid !== null && (w.pid === started.pid || (rank(w) < 4 && nested(w.pid, started.pid))))
     const mine = (ws: Win[]) => s.title ? ws.filter((w) => titled(w) && !theirs(w)).sort((a, b) => rank(a) - rank(b)) : [...ws.filter(named).sort((a, b) => rank(a) - rank(b)), ...ws.filter((w) => own(w) && !theirs(w))]
     let started: Awaited<ReturnType<typeof desk.launch>> | undefined; let read = ws
     const opened = (ws: Win[]) => {
@@ -1659,21 +1665,13 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     if (hit.p !== undefined) rec.pick = [hit.p, hit.margin ?? 0]
     const pid = w.pid
     if (s.on === undefined) { if (rec.opened) rec.via = await act(hit.n); else await choose(nodes, hit.n, rec, false, w); await settle(w.title); const now = pid === null ? null : gtkToggle(pid, hit.n.name); if (now !== null) rec.now = now; return }
-    const was = pid === null ? null : gtkToggle(pid, hit.n.name)
-    if (pid !== null && was !== null) {
-      rec.was = was; rec.state = 'gtk'
-      if (was === s.on) { rec.noop = true; return }
-      await act(hit.n)
-      let now = gtkToggle(pid, hit.n.name)
-      for (let i = 0; i < 5 && now !== s.on; i++) { await sleep(30); now = gtkToggle(pid, hit.n.name) }
-      if (now !== s.on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${now ? 'on' : 'off'}`, await seen())
-      rec.confirmed = true; return
-    }
-    if ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && OS !== 'darwin') {
-      const now = await checked(hit.n); rec.was = now; rec.state = 'atspi'
-      if (now === s.on) { for (let k = 0; k < (rec.opened ?? 0); k++) await desk.key('Escape', at(w)); rec.noop = true; unheard = undefined; return }
-      if (now !== null) {
-        const got = await flip(hit.n, s.on); await settle(w.title)
+    const gtk = () => pid === null ? null : gtkToggle(pid, hit.n.name)
+    const action = gtk()
+    if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && OS !== 'darwin')) {
+      const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
+      if (was === s.on) { for (let k = 0; k < (rec.opened ?? 0); k++) await desk.key('Escape', at(w)); rec.noop = true; unheard = undefined; return }
+      if (was !== null) {
+        const got = await flip(hit.n, s.on, action === null ? undefined : gtk); if (action === null) await settle(w.title)
         if (got === null) { rec.caveat = TOGGLE_UNREAD; return }
         if (got !== s.on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${got === 'mixed' ? 'mixed' : got ? 'on' : 'off'}`, await seen())
         rec.confirmed = true; return
