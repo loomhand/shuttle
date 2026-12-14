@@ -1,28 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, rmSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 
-import { daemon, gray, notepad, root, user } from './daemon.mts'
-import type { Call, Reply, W } from './daemon.mts'
+import { daemon, desktop, gray, notepad, recorder, records, root, usage, user } from './daemon.mts'
+import type { Call, W } from './daemon.mts'
 import { calls } from '../lib/desk.mts'
 
 process.env.SHUTTLE_INPUT = 'background'
 const { main } = await import('../lib/gui_plan.mts')
-
-function desktop(ws: W[], answer: (c: Call) => Reply | undefined = () => undefined) {
-  const calls: Call[] = []
-  const reply = (c: Call): Reply => {
-    calls.push(c)
-    const own = answer(c)
-    if (own !== undefined) return own
-    if (c.tool === 'desk_windows') return JSON.stringify(ws)
-    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [], truncated: false })
-    if (c.tool === 'desk_type') return JSON.stringify({ ok: true, chars: String(c.args.text).length })
-    return '{"ok":true}'
-  }
-  return { calls, reply }
-}
 
 const sent = (calls: Call[], tool: string) => calls.filter((c) => c.tool === tool).map((c) => c.args)
 const keysBefore = (calls: Call[], tool: string) => calls.slice(0, calls.findIndex((c) => c.tool === tool)).filter((c) => c.tool === 'desk_key').map((c) => c.args)
@@ -247,7 +232,7 @@ test('a later step confirms an unconfirmed press only when it reads something th
   const d = desktop([user(), notepad()], ({ tool }) => {
     if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes, truncated: false })
     if (tool === 'desk_press') return JSON.stringify({ ok: true, how: 'click', unverified: 'unverifiable: posted a click' })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } })
+    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage, served: { model: 'm', build: null, id: null } })
     return undefined
   })
   await daemon(t, d.reply)
@@ -261,7 +246,7 @@ test('a confirmed save that left a menu open passes and returns the menu note, w
   const open = 'The File menu this call opened may still be open: press escape on the window before other input. Saved.'
   const d = desktop([user(), notepad()], ({ tool }) => {
     if (tool === 'desk_key') return JSON.stringify({ ok: true, effect: 'confirmed', menu_open: open })
-    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }, served: { model: 'm', build: null, id: null } })
+    if (tool === 'model_decide') return JSON.stringify({ answers: { ok: { probability: 0.9 } }, usage, served: { model: 'm', build: null, id: null } })
     return undefined
   })
   await daemon(t, d.reply)
@@ -411,10 +396,7 @@ async function masks(t: TestContext, type: string) {
 }
 
 test('a plain background type into a field its own read shows as a focused password field is sealed before it goes out and makes the desk calls of a secret step', async (t) => {
-  const run = mkdtempSync(`${tmpdir()}/run-`)
-  process.env.SHUTTLE_RUN = run
-  const partial = ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_RUN
+  const { run, partial } = await recorder()
   const tools: string[][] = []
   for (const step of [{ type: 'hunter13', secret: true }, { type: 'hunter13' }, { type: 'hunter13', secret: true }]) {
     let value = ''; const shown: string[] = []
@@ -426,18 +408,14 @@ test('a plain background type into a field its own read shows as a focused passw
     await daemon(t, d.reply)
     const r = await partial({ steps: [{ app: 'Notepad' }, step] })
     assert.equal(r.ok, true, JSON.stringify(r))
-    const disk = ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
-    for (const text of [JSON.stringify(r), disk, ...shown]) assert.ok(!text.includes('hunter13'), `${JSON.stringify(step)} ${text}`)
+    for (const text of [JSON.stringify(r), records(), ...shown]) assert.ok(!text.includes('hunter13'), `${JSON.stringify(step)} ${text}`)
     tools.push(d.calls.map((c) => c.tool).filter((tool, i, all) => tool !== 'desk_windows' || all[i - 1] !== tool))
   }
   assert.deepEqual(tools[1], tools[2])
 })
 
 test('a plain background type right after a press, a double or right click, or a set on a password field is sealed though the field reads as not focused, as UIA reads a window behind', async (t) => {
-  const run = mkdtempSync(`${tmpdir()}/run-`)
-  process.env.SHUTTLE_RUN = run
-  const partial = ((await import(`../lib/gui_plan.mts?${run}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_RUN
+  const { run, partial } = await recorder()
   const field = { ref: 1, id: 'p', parent: 0, depth: 1, role: 'textbox', name: 'Password', states: ['showing', 'protected'], bounds: [10, 10, 100, 20] }
   const win = { ...notepad(), bounds: [0, 0, 800, 600] }
   for (const step of [{ click: 'Password' }, ...(process.platform === 'darwin' ? [{ click: 'Password', count: 2 }, { click: 'Password', button: 'right' }] : []), ...(process.platform === 'win32' ? [] : [{ set: 'Password', value: 'pin' }])]) {
@@ -453,8 +431,7 @@ test('a plain background type right after a press, a double or right click, or a
     await daemon(t, d.reply)
     const r = await partial({ steps: [{ app: 'Notepad' }, step, { type: 'hunter2' }] })
     assert.ok(d.calls.some((c) => c.tool === 'desk_type' && c.args.text === 'hunter2'), `${JSON.stringify(step)} ${JSON.stringify(r)}`)
-    const disk = ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
-    for (const text of [JSON.stringify(r), disk, ...shown, readFileSync(`${run}/result.json`, 'utf8')]) assert.ok(!text.includes('hunter2'), `${JSON.stringify(step)} ${text}`)
+    for (const text of [JSON.stringify(r), records(), ...shown, readFileSync(`${run}/result.json`, 'utf8')]) assert.ok(!text.includes('hunter2'), `${JSON.stringify(step)} ${text}`)
   }
 })
 
@@ -472,8 +449,7 @@ test('a pressed password field stays the field a background type goes to across 
     await daemon(t, d.reply)
     const r = await main({ steps: [{ app: 'Notepad' }, { click: 'Password' }, between, { type: 'hunter2' }] })
     assert.ok(d.calls.some((c) => c.tool === 'desk_type' && c.args.text === 'hunter2'), `${JSON.stringify(between)} ${JSON.stringify(r)}`)
-    const disk = ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
-    assert.equal([JSON.stringify(r), disk].some((x) => x.includes('hunter2')), !sealed, `${JSON.stringify(between)} ${JSON.stringify(r)}`)
+    assert.equal([JSON.stringify(r), records()].some((x) => x.includes('hunter2')), !sealed, `${JSON.stringify(between)} ${JSON.stringify(r)}`)
   }
 })
 
@@ -738,23 +714,15 @@ function saveAs(start: string, o: { stuck?: boolean; hidden?: boolean; opaque?: 
   return { ...d, field }
 }
 
-test('a Windows background name typed into a file chooser replaces the name in its field with End and one Backspace per character, never Home and Shift+End', { skip: process.platform !== 'win32' }, async (t) => {
-  const d = saveAs('n93w7.txt')
-  await daemon(t, d.reply)
-  const r = await main({ steps: [{ wait: 'Save as' }, { type: 'r93.txt\n' }] })
-  assert.deepEqual(keysBefore(d.calls, 'desk_type'), [{ keys: 'end', window: 'Save as', pid: 4 }, { keys: 'backspace', window: 'Save as', pid: 4, repeat: 9 }])
-  assert.equal(d.field.saved, 'r93.txt')
-  assert.equal(r.ok, true, JSON.stringify(r))
-})
-
-test('a Windows background file chooser name with no extension replaces the name in its field and is read back before its Return', { skip: process.platform !== 'win32' }, async (t) => {
-  for (const [o, ok] of [[{}, true], [{ stuck: true }, false]] as const) {
+test('a Windows background name typed into a file chooser, with an extension or none, replaces the name in its field with End and one Backspace per character, never Home and Shift+End, and is read back before its Return', { skip: process.platform !== 'win32' }, async (t) => {
+  for (const [name, o, saved] of [['r93.txt', {}, 'r93.txt'], ['README', {}, 'README'], ['README', { stuck: true }, '']] as const) {
     const d = saveAs('n93w7.txt', o)
+    const row = `${name} ${JSON.stringify(o)}`
     await daemon(t, d.reply)
-    const r = await main({ steps: [{ wait: 'Save as' }, { type: 'README\n' }] })
-    assert.deepEqual(keysBefore(d.calls, 'desk_type').map((a) => [a.keys, a.repeat]), [['end', undefined], ['backspace', 9]])
-    assert.equal(d.field.saved, ok ? 'README' : '', JSON.stringify(r))
-    assert.equal(r.ok, ok, JSON.stringify(r))
+    const r = await main({ steps: [{ wait: 'Save as' }, { type: `${name}\n` }] })
+    assert.deepEqual(keysBefore(d.calls, 'desk_type'), [{ keys: 'end', window: 'Save as', pid: 4 }, { keys: 'backspace', window: 'Save as', pid: 4, repeat: 9 }], row)
+    assert.equal(d.field.saved, saved, `${row} ${JSON.stringify(r)}`)
+    assert.equal(r.ok, saved !== '', `${row} ${JSON.stringify(r)}`)
   }
 })
 
@@ -1040,7 +1008,7 @@ test('a window that takes the plan window id under another process is not the pl
 })
 
 test('an expect the tree does not meet fails a background plan without a look at the screen', async (t) => {
-  const d = desktop([user(), notepad()], ({ tool }) => tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: null, id: null }, usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 } }) : undefined)
+  const d = desktop([user(), notepad()], ({ tool }) => tool === 'model_decide' ? JSON.stringify({ answers: { ok: { probability: 0.2 } }, served: { model: 'm', build: null, id: null }, usage }) : undefined)
   await daemon(t, d.reply)
   const r = await main({ steps: [{ app: 'Notepad' }, { expect: 'the text is bold' }] })
   assert.equal(r.ok, false)

@@ -2,10 +2,9 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 
-import { daemon, gray, notepad, user } from './daemon.mts'
+import { daemon, desktop, gray, inMode, notepad, usage, user } from './daemon.mts'
 import type { Call, W } from './daemon.mts'
 
-type Lib = typeof import('../lib/gui_plan.mts')
 type Plan = typeof auto
 
 const NOTE = 'unverifiable: Sent 2 char(s) via PostMessage (not verified).'
@@ -14,18 +13,16 @@ const UNSEEN = 'unverifiable; the window is on another Space: the app may not re
 const LONG = `${'$ ls\nREADME.md\n'.repeat(20)}$ `
 const READ = 64 << 10
 const HUGE = LONG.repeat(250)
+const SCREENS = [['short', '$ read -s'], ['long', LONG], ['past the read limit', HUGE]] as const
 const tools = (calls: Call[]) => calls.map((c) => `${c.tool} ${JSON.stringify(c.args)}`)
 const pressed = (calls: Call[]) => calls.filter((c) => c.tool === 'desk_key').flatMap((c) => Array<unknown>(Number(c.args.repeat ?? 1)).fill(c.args.keys))
-const load = async (input: string): Promise<Lib['main']> => {
-  process.env.SHUTTLE_INPUT = input
-  return ((await import(`../lib/gui_plan.mts?${input}`)) as Lib).main
-}
-const background = await load('background')
-const auto = await load('auto')
-const foreground = await load('foreground')
+const background = await inMode('background')
+const auto = await inMode('auto')
+const foreground = await inMode('foreground')
 const modes = [['background', background], ['auto', auto]] as const
+const onScreens = modes.flatMap(([mode, plan]) => SCREENS.map(([size, screen]) => [`${mode}, ${size} screen`, plan, screen] as const))
 
-function desktop(typed: (before: string, text: string) => string, note: boolean) {
+function typing(typed: (before: string, text: string) => string, note: boolean) {
   const ws = [user(), notepad()]
   let doc = 'x'
   const calls: Call[] = []
@@ -45,7 +42,7 @@ function desktop(typed: (before: string, text: string) => string, note: boolean)
 }
 
 async function run(t: TestContext, plan: Plan, typed: (before: string, text: string) => string, note: boolean) {
-  const d = desktop(typed, note)
+  const d = typing(typed, note)
   await daemon(t, d.reply)
   const r = await plan({ steps: [{ app: 'Notepad' }, { type: 'hi' }] })
   return { r, calls: d.calls, doc: d.doc() }
@@ -102,7 +99,7 @@ test('typing that did not land and left the front alone runs once in the foregro
 })
 
 test('a foreground retype under auto that the driver suspects changed nothing carries a caveat', async (t) => {
-  const d = desktop((b) => b, true)
+  const d = typing((b) => b, true)
   await daemon(t, (c) => c.tool === 'desk_type' && c.args.delivery_mode === 'foreground' ? (d.calls.push(c), JSON.stringify({ ok: true, chars: 2, effect: 'suspected_noop' })) : d.reply(c))
   const r = await auto({ steps: [{ app: 'Notepad' }, { type: 'hi' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
@@ -118,19 +115,15 @@ test('typing that landed in part is never typed again in the foreground', async 
 })
 
 test('after auto ran a step in the foreground, a dialog of the app in front fails no later step', async (t) => {
-  const ws: (W & { owner?: string })[] = [user(), notepad()]
-  const calls: Call[] = []
-  await daemon(t, (c) => {
-    calls.push(c)
-    if (c.tool === 'desk_windows') return JSON.stringify(ws)
-    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: ws[1], nodes: [], truncated: false })
-    if (c.tool === 'desk_key') {
-      ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: false }
-      ws.push({ id: 's', title: 'Save as', role: 'dialog', pid: 4, active: true, owner: '1' })
-      return JSON.stringify({ ok: true, input: 'foreground' })
-    }
-    return JSON.stringify({ ok: true, chars: 4 })
+  const ws: W[] = [user(), notepad()]
+  const { calls, reply } = desktop(ws, ({ tool }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[1], nodes: [], truncated: false })
+    if (tool !== 'desk_key') return undefined
+    ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: false }
+    ws.push({ id: 's', title: 'Save as', role: 'dialog', pid: 4, active: true, owner: '1' })
+    return JSON.stringify({ ok: true, input: 'foreground' })
   })
+  await daemon(t, reply)
   const r = await auto({ steps: [{ app: 'Notepad' }, { key: 'ctrl+shift+s' }, { type: 'name' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.equal(r.trace?.[1]?.input, 'foreground')
@@ -146,15 +139,12 @@ test('an auto macOS menu step fronts the plan window and runs the entry in the f
   ]
   const plan = async (main: Plan) => {
     const ws = [user(), notepad()]
-    const calls: Call[] = []
-    await daemon(t, (c) => {
-      calls.push(c)
-      if (c.tool === 'desk_windows') return JSON.stringify(ws)
-      if (c.tool === 'desk_snapshot') return JSON.stringify({ window: ws[1], nodes, truncated: false })
-      if (c.tool === 'desk_focus') { ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: true }; return JSON.stringify({ ok: true, title: ws[1].title, pid: 4 }) }
-      if (c.tool === 'desk_press') return JSON.stringify({ ok: true, how: 'action' })
-      return '{"ok":true}'
+    const { calls, reply } = desktop(ws, ({ tool }) => {
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[1], nodes, truncated: false })
+      if (tool === 'desk_focus') { ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: true }; return JSON.stringify({ ok: true, title: ws[1].title, pid: 4 }) }
+      return tool === 'desk_press' ? JSON.stringify({ ok: true, how: 'action' }) : undefined
     })
+    await daemon(t, reply)
     return { r: await main({ steps: [{ app: 'Notepad' }, { menu: 'Format > Font' }] }), calls }
   }
   const bg = await plan(background)
@@ -168,15 +158,12 @@ test('an auto macOS menu step fronts the plan window and runs the entry in the f
 })
 
 test('a field auto cannot read is never typed into again in the foreground', async (t) => {
-  const calls: Call[] = []
-  await daemon(t, (c) => {
-    calls.push(c)
-    if (c.tool === 'desk_windows') return JSON.stringify([user(), notepad()])
-    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [{ ref: 0, id: 'd', parent: -1, depth: 0, role: 'document', name: '', states: [] }], truncated: false })
-    if (c.tool === 'desk_read') return { text: 'the element answers no text', error: true }
-    if (c.tool === 'desk_type') return JSON.stringify({ ok: true, chars: 2, unverified: NOTE })
-    return '{"ok":true}'
+  const { calls, reply } = desktop([user(), notepad()], ({ tool }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [{ ref: 0, id: 'd', parent: -1, depth: 0, role: 'document', name: '', states: [] }], truncated: false })
+    if (tool === 'desk_read') return { text: 'the element answers no text', error: true }
+    return tool === 'desk_type' ? JSON.stringify({ ok: true, chars: 2, unverified: NOTE }) : undefined
   })
+  await daemon(t, reply)
   const r = await auto({ steps: [{ app: 'Notepad' }, { type: 'hi' }] })
   assert.equal(r.ok, false)
   assert.match(String(r.escalate?.reason), /did not show/)
@@ -193,19 +180,16 @@ test('a menu state that needs pixels is refused in the background before any men
   ]
   const plan = async (main: Plan) => {
     const ws = [user(), notepad()]
-    const calls: Call[] = []
-    await daemon(t, (c) => {
-      calls.push(c)
-      if (c.tool === 'desk_windows') return JSON.stringify(ws)
-      if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes, truncated: false })
-      if (c.tool === 'desk_focus') { ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: true }; return JSON.stringify({ ok: true, title: ws[1].title, pid: 4 }) }
-      if (c.tool === 'desk_press') return JSON.stringify({ ok: true, how: 'action' })
-      if (c.tool === 'desk_read') return JSON.stringify(nodes.find((n) => n.id === c.args.id))
-      if (c.tool === 'desk_screen') return JSON.stringify({ width: 1280, height: 800 })
-      if (c.tool === 'desk_shot') return { text: '', image: gray(160, 28).toString('base64') }
-      if (c.tool === 'model_ask') return JSON.stringify({ text: '{"on": false}', usage: { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 } })
-      return '{"ok":true}'
+    const { calls, reply } = desktop(ws, ({ tool, args }) => {
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes, truncated: false })
+      if (tool === 'desk_focus') { ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: true }; return JSON.stringify({ ok: true, title: ws[1].title, pid: 4 }) }
+      if (tool === 'desk_press') return JSON.stringify({ ok: true, how: 'action' })
+      if (tool === 'desk_read') return JSON.stringify(nodes.find((n) => n.id === args.id))
+      if (tool === 'desk_screen') return JSON.stringify({ width: 1280, height: 800 })
+      if (tool === 'desk_shot') return { text: '', image: gray(160, 28).toString('base64') }
+      return tool === 'model_ask' ? JSON.stringify({ text: '{"on": false}', usage }) : undefined
     })
+    await daemon(t, reply)
     return { r: await main({ steps: [{ app: 'Notepad' }, { menu: 'View > Status bar', on: true }] }), calls }
   }
   const bg = await plan(background)
@@ -233,15 +217,13 @@ test('a Windows menu toggle that needs pixels is still refused under auto once a
       { ref: 4, id: 'p/2', parent: 3, depth: 2, role: 'menuitem', name: 'Status Bar', states: ['showing'], bounds: [100, 20, 140, 22] },
     ] : []),
   ]
-  const calls: Call[] = []
-  await daemon(t, (c) => {
-    calls.push(c)
-    if (c.tool === 'desk_windows') return JSON.stringify([user(), notepad()])
-    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: nodes(), truncated: false })
-    if (c.tool === 'desk_press') { state.open ||= c.args.id === '1/3'; return JSON.stringify({ ok: true, how: 'click' }) }
-    if (c.tool === 'desk_key' && c.args.keys === 'Escape') state.open = false
-    return '{"ok":true}'
+  const { calls, reply } = desktop([user(), notepad()], ({ tool, args }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: nodes(), truncated: false })
+    if (tool === 'desk_press') { state.open ||= args.id === '1/3'; return JSON.stringify({ ok: true, how: 'click' }) }
+    if (tool === 'desk_key' && args.keys === 'Escape') state.open = false
+    return undefined
   })
+  await daemon(t, reply)
   const r = await auto({ steps: [{ app: 'Notepad' }, { menu: 'View > Status Bar', on: false }] })
   assert.equal(r.ok, false)
   assert.match(String(r.escalate?.reason), /needs a look at the screen/)
@@ -252,14 +234,11 @@ test('a Windows menu toggle that needs pixels is still refused under auto once a
 })
 
 test('a window that shows auto no field to read is never typed into again in the foreground', async (t) => {
-  const calls: Call[] = []
-  await daemon(t, (c) => {
-    calls.push(c)
-    if (c.tool === 'desk_windows') return JSON.stringify([user(), notepad()])
-    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [{ ref: 0, id: 'w', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] }, { ref: 1, id: 'b', parent: 0, depth: 1, role: 'button', name: 'Send', states: ['showing'] }], truncated: false })
-    if (c.tool === 'desk_type') return JSON.stringify({ ok: true, chars: 2, unverified: NOTE })
-    return '{"ok":true}'
+  const { calls, reply } = desktop([user(), notepad()], ({ tool }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [{ ref: 0, id: 'w', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] }, { ref: 1, id: 'b', parent: 0, depth: 1, role: 'button', name: 'Send', states: ['showing'] }], truncated: false })
+    return tool === 'desk_type' ? JSON.stringify({ ok: true, chars: 2, unverified: NOTE }) : undefined
   })
+  await daemon(t, reply)
   const r = await auto({ steps: [{ app: 'Notepad' }, { type: 'hi' }] })
   assert.equal(r.ok, false)
   assert.match(String(r.escalate?.reason), /did not show/)
@@ -303,16 +282,13 @@ test('a background step that fell back to the foreground leaves the end of the p
 })
 
 test('a password auto cannot see in its field is never typed again in the foreground', async (t) => {
-  const calls: Call[] = []
   const field = { ref: 1, id: 'p', parent: 0, depth: 1, role: 'textbox', name: 'Password', states: ['showing', 'focused', 'protected'] }
-  await daemon(t, (c) => {
-    calls.push(c)
-    if (c.tool === 'desk_windows') return JSON.stringify([user(), notepad()])
-    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [{ ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: notepad().title, states: [] }, field], truncated: false })
-    if (c.tool === 'desk_read') return JSON.stringify({ ...field, value: '' })
-    if (c.tool === 'desk_type') return JSON.stringify({ ok: true, chars: 7, unverified: NOTE })
-    return '{"ok":true}'
+  const { calls, reply } = desktop([user(), notepad()], ({ tool }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [{ ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: notepad().title, states: [] }, field], truncated: false })
+    if (tool === 'desk_read') return JSON.stringify({ ...field, value: '' })
+    return tool === 'desk_type' ? JSON.stringify({ ok: true, chars: 7, unverified: NOTE }) : undefined
   })
+  await daemon(t, reply)
   const r = await auto({ steps: [{ app: 'Notepad' }, { type: '{{password}}', focus: { secure: true } }], params: { password: 'hunter2' } })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.match(String(r.escalate?.reason), /^the password did not show/)
@@ -321,8 +297,8 @@ test('a password auto cannot see in its field is never typed again in the foregr
 })
 
 test('typing a terminal does not show is never typed again in the foreground, and the plan goes on with the step unverified', async (t) => {
-  for (const [mode, plan] of modes) {
-    const { r, calls } = await terminal(t, plan, (screen) => screen)
+  for (const [mode, plan, screen] of onScreens) {
+    const { r, calls } = await terminal(t, plan, (before) => before, { screen })
     assert.equal(calls.filter((c) => c.tool === 'desk_type').length, 1, `${mode}\n${tools(calls).join('\n')}`)
     assert.ok(!calls.some((c) => c.tool === 'desk_focus'), mode)
     assert.deepEqual(calls.filter((c) => c.tool === 'desk_key').map((c) => c.args.keys), ['Return'], mode)
@@ -333,8 +309,8 @@ test('typing a terminal does not show is never typed again in the foreground, an
 })
 
 test('typing a terminal shows in part stops the plan before its next key', async (t) => {
-  for (const [mode, plan] of modes) {
-    const { r, calls } = await terminal(t, plan, (screen, text) => screen + text.slice(0, 2))
+  for (const [mode, plan, screen] of onScreens) {
+    const { r, calls } = await terminal(t, plan, (before, text) => before + text.slice(0, 2), { screen })
     assert.equal(r.ok, false, mode)
     assert.equal(r.escalate?.step, 1, mode)
     assert.match(String(r.escalate?.reason), /did not show/, mode)
@@ -344,8 +320,8 @@ test('typing a terminal shows in part stops the plan before its next key', async
 })
 
 test('typing an echoing terminal shows is confirmed', async (t) => {
-  for (const [mode, plan] of modes) {
-    const { r, calls } = await terminal(t, plan, (screen, text) => screen + text)
+  for (const [mode, plan, screen] of onScreens) {
+    const { r, calls } = await terminal(t, plan, (before, text) => before + text, { screen })
     assert.equal(r.ok, true, `${mode} ${JSON.stringify(r)}`)
     assert.equal(r.unverified, undefined, mode)
     assert.deepEqual(calls.filter((c) => c.tool === 'desk_key').map((c) => c.args.keys), ['Return'], mode)
@@ -574,7 +550,7 @@ test('a secret step drops its intent wherever the step is shown or kept', async 
     assert.equal(r.escalate?.plan_step?.intent, undefined, mode)
     assert.ok(!JSON.stringify(r).includes('example-pass'), `${mode} ${JSON.stringify(r)}`)
   }
-  const d = desktop((b, x) => b + x, false)
+  const d = typing((b, x) => b + x, false)
   await daemon(t, d.reply)
   const kept = await auto({ steps: [{ app: 'Notepad' }, { type: 'example-pass', secret: true, intent: 'type "example-pass"' }] })
   assert.equal(kept.ok, true, JSON.stringify(kept))
@@ -636,58 +612,6 @@ test('terminal confirmation preserves spaces and case before sending Return', as
   }
 })
 
-test('typing a long terminal screen shows in part at its end stops the plan before its next key', async (t) => {
-  for (const [mode, plan] of modes) {
-    const { r, calls } = await terminal(t, plan, (screen, text) => screen + text.slice(0, 2), { screen: LONG })
-    assert.equal(r.ok, false, mode)
-    assert.match(String(r.escalate?.reason), /did not show/, mode)
-    assert.ok(!calls.some((c) => c.tool === 'desk_key' || c.tool === 'desk_focus'), `${mode}\n${tools(calls).join('\n')}`)
-  }
-})
-
-test('typing a long terminal screen does not show goes on unverified', async (t) => {
-  for (const [mode, plan] of modes) {
-    const { r, calls } = await terminal(t, plan, (screen) => screen, { screen: LONG })
-    assert.deepEqual(calls.filter((c) => c.tool === 'desk_key').map((c) => c.args.keys), ['Return'], mode)
-    assert.deepEqual(r.unverified, [{ step: 1, note: TTY }], mode)
-  }
-})
-
-test('typing a terminal screen past the read limit shows in part at its end stops the plan before its next key', async (t) => {
-  for (const [mode, plan] of modes) {
-    const { r, calls } = await terminal(t, plan, (screen, text) => screen + text.slice(0, 2), { screen: HUGE })
-    assert.equal(r.ok, false, mode)
-    assert.match(String(r.escalate?.reason), /did not show/, mode)
-    assert.ok(!calls.some((c) => c.tool === 'desk_key' || c.tool === 'desk_focus'), `${mode}\n${tools(calls).join('\n')}`)
-  }
-})
-
-test('typing a terminal screen past the read limit does not show goes on unverified', async (t) => {
-  for (const [mode, plan] of modes) {
-    const { r, calls } = await terminal(t, plan, (screen) => screen, { screen: HUGE })
-    assert.deepEqual(calls.filter((c) => c.tool === 'desk_key').map((c) => c.args.keys), ['Return'], `${mode} ${JSON.stringify(r.escalate?.reason)}`)
-    assert.deepEqual(r.unverified, [{ step: 1, note: TTY }], mode)
-  }
-})
-
-test('typing a terminal screen past the read limit shows at its end is confirmed', async (t) => {
-  for (const [mode, plan] of modes) {
-    const { r, calls } = await terminal(t, plan, (screen, text) => screen + text, { screen: HUGE })
-    assert.equal(r.ok, true, `${mode} ${JSON.stringify(r.escalate?.reason)}`)
-    assert.equal(r.unverified, undefined, mode)
-    assert.deepEqual(calls.filter((c) => c.tool === 'desk_key').map((c) => c.args.keys), ['Return'], mode)
-  }
-})
-
-test('typing a long terminal screen shows at its end is confirmed', async (t) => {
-  for (const [mode, plan] of modes) {
-    const { r, calls } = await terminal(t, plan, (screen, text) => screen + text, { screen: LONG })
-    assert.equal(r.ok, true, `${mode} ${JSON.stringify(r)}`)
-    assert.equal(r.unverified, undefined, mode)
-    assert.deepEqual(calls.filter((c) => c.tool === 'desk_key').map((c) => c.args.keys), ['Return'], mode)
-  }
-})
-
 test('a typed line a terminal shows in part gets no Return', async (t) => {
   for (const [mode, plan] of modes) {
     const { r, calls } = await terminal(t, plan, (screen, text) => screen + text.slice(0, 7), { type: 'echo hello\n' })
@@ -710,16 +634,15 @@ test('a typed line a terminal does not echo is submitted with one Return and sta
 
 test('a long field whose cut tail did not change is never typed into again in the foreground', async (t) => {
   let doc = `x${HUGE}`
-  const calls: Call[] = []
-  await daemon(t, (c) => {
-    calls.push(c)
-    if (c.tool === 'desk_windows') return JSON.stringify([user(), notepad()])
+  const { calls, reply } = desktop([user(), notepad()], ({ tool, args }) => {
     const node = { ref: 0, id: 'd', parent: -1, depth: 0, role: 'document', name: '', states: [], value: doc.slice(0, 200) }
-    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [node], truncated: false })
-    if (c.tool === 'desk_read') return JSON.stringify({ ...node, value: doc.slice(-READ), truncated: true })
-    if (c.tool === 'desk_type') { doc = `${doc.slice(0, 1)}${String(c.args.text)}${doc.slice(1)}`; return JSON.stringify({ ok: true, chars: 2, unverified: NOTE }) }
-    return '{"ok":true}'
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [node], truncated: false })
+    if (tool === 'desk_read') return JSON.stringify({ ...node, value: doc.slice(-READ), truncated: true })
+    if (tool !== 'desk_type') return undefined
+    doc = `${doc.slice(0, 1)}${String(args.text)}${doc.slice(1)}`
+    return JSON.stringify({ ok: true, chars: 2, unverified: NOTE })
   })
+  await daemon(t, reply)
   const r = await auto({ steps: [{ app: 'Notepad' }, { type: 'hi' }] })
   assert.equal(r.ok, false, JSON.stringify(r.trace))
   assert.match(String(r.escalate?.reason), /did not show/)
@@ -739,7 +662,7 @@ test('a background type of several lines sends each Return once when a terminal 
 
 test('a background type of several lines into a window that is not a terminal sends the lines after the first in one call with no read between', async (t) => {
   for (const [mode, plan] of modes) {
-    const d = desktop((b, s) => b + s, false)
+    const d = typing((b, s) => b + s, false)
     await daemon(t, d.reply)
     const r = await plan({ steps: [{ app: 'Notepad' }, { type: 'one\ntwo\nthree' }] })
     assert.equal(r.ok, true, `${mode} ${JSON.stringify(r)}`)
@@ -813,30 +736,19 @@ test('a CRLF text into a terminal is typed line by line and a partial line stops
 test('leading blank lines go through the desk type that checks the focus of the last click', async (t) => {
   const REFUSED = 'type refused, nothing was typed: the keyboard focus is in textbox "Search", not in the field of the last click into this window, so the text would go there; click the field to type into, then type again'
   for (const [mode, plan] of modes) {
-    const ws = [user(), notepad()]; const calls: Call[] = []; let clicked = true
-    await daemon(t, (c) => {
-      calls.push(c)
-      if (c.tool === 'desk_windows') return JSON.stringify(ws)
-      if (c.tool === 'desk_snapshot') return JSON.stringify({ window: ws[1], nodes: [{ ref: 0, id: 'd', parent: -1, depth: 0, role: 'document', name: '', states: [], value: 'x' }], truncated: false })
-      if (c.tool === 'desk_type' && clicked) return { text: REFUSED, error: true }
-      if (c.tool !== 'desk_type' && c.tool.startsWith('desk_') && !['desk_windows', 'desk_snapshot', 'desk_read', 'desk_wait'].includes(c.tool)) clicked = false
-      return '{"ok":true}'
+    let clicked = true
+    const { calls, reply } = desktop([user(), notepad()], ({ tool }) => {
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [{ ref: 0, id: 'd', parent: -1, depth: 0, role: 'document', name: '', states: [], value: 'x' }], truncated: false })
+      if (tool === 'desk_type' && clicked) return { text: REFUSED, error: true }
+      if (tool !== 'desk_type' && tool.startsWith('desk_') && !['desk_windows', 'desk_snapshot', 'desk_read', 'desk_wait'].includes(tool)) clicked = false
+      return undefined
     })
+    await daemon(t, reply)
     const r = await plan({ steps: [{ app: 'Notepad' }, { type: '\nhello' }] })
     assert.equal(r.ok, false, mode)
     assert.match(JSON.stringify(r), /type refused, nothing was typed/, mode)
     assert.deepEqual(calls.filter((c) => c.tool === 'desk_key'), [], mode)
     assert.deepEqual(calls.filter((c) => c.tool === 'desk_type').map((c) => c.args.text), ['\n'], mode)
-  }
-})
-
-test('a background type of several lines that a later desk call stops counts the lines and Returns of the whole step', async (t) => {
-  for (const [mode, plan] of modes) {
-    const d = desktop((b, s) => b + s, false)
-    await daemon(t, (c) => c.tool === 'desk_type' && c.args.text === '\nbar' ? { text: '1 of 2 lines and the Return after line 1 were typed, then this stopped the rest: the window left the front', error: true } : d.reply(c))
-    const r = await plan({ steps: [{ app: 'Notepad' }, { type: '\n\nfoo\nbar' }] })
-    assert.equal(r.ok, false, mode)
-    assert.match(String(r.escalate?.reason), /^3 of 4 lines and the Return after line 3 were typed, then line 4 failed: the window left the front/, mode)
   }
 })
 
@@ -862,27 +774,20 @@ test('an auto right click into a window with no screen bounds fronts it and is h
   }
 })
 
-test('a background type of several lines that a later desk call stops for a front change counts the lines and Returns of the whole step', async (t) => {
+test('a background type of several lines that a desk call stops counts the lines and Returns of the whole step that went in, and passes on an error before anything went', async (t) => {
+  const SENT = '1 of 2 lines and the Return after line 1 were typed, then'
   for (const [mode, plan] of modes) {
-    const d = desktop((b, s) => b + s, false)
-    await daemon(t, (c) => c.tool === 'desk_type' && c.args.text === '\nbar' ? { text: '1 of 2 lines and the Return after line 1 were typed, then the window left the front, so the rest were not sent', error: true } : d.reply(c))
-    const r = await plan({ steps: [{ app: 'Notepad' }, { type: '\n\nfoo\nbar' }] })
-    assert.equal(r.escalate?.reason, '3 of 4 lines and the Return after line 3 were typed, then the window left the front, so the rest were not sent', mode)
-  }
-})
-
-test('a background type of several lines counts what went in when its first line or its rest fails with no count of its own, and passes on an error before anything went', async (t) => {
-  const fails = (text: string) => (c: Call) => c.tool === 'desk_type' && c.args.text === text ? { text: 'type_text: nothing was sent', error: true } : undefined
-  for (const [mode, plan] of modes) {
-    for (const [type, text, want] of [
-      ['\n\nfoo', 'foo', '2 of 3 lines and the Return after line 2 were typed, then line 3 failed: type_text: nothing was sent'],
-      ['\nfoo\nbar', '\nbar', '2 of 3 lines were typed, then the Return after line 2 failed: type_text: nothing was sent'],
-      ['foo\nbar', 'foo', 'type_text: nothing was sent'],
+    for (const [type, text, failed, want] of [
+      ['\n\nfoo\nbar', '\nbar', `${SENT} this stopped the rest: the window left the front`, '3 of 4 lines and the Return after line 3 were typed, then line 4 failed: the window left the front'],
+      ['\n\nfoo\nbar', '\nbar', `${SENT} the window left the front, so the rest were not sent`, '3 of 4 lines and the Return after line 3 were typed, then the window left the front, so the rest were not sent'],
+      ['\n\nfoo', 'foo', 'type_text: nothing was sent', '2 of 3 lines and the Return after line 2 were typed, then line 3 failed: type_text: nothing was sent'],
+      ['\nfoo\nbar', '\nbar', 'type_text: nothing was sent', '2 of 3 lines were typed, then the Return after line 2 failed: type_text: nothing was sent'],
+      ['foo\nbar', 'foo', 'type_text: nothing was sent', 'type_text: nothing was sent'],
     ] as const) {
-      const d = desktop((b, s) => b + s, false)
-      await daemon(t, (c) => fails(text)(c) ?? d.reply(c))
+      const d = typing((b, s) => b + s, false)
+      await daemon(t, (c) => c.tool === 'desk_type' && c.args.text === text ? { text: failed, error: true } : d.reply(c))
       const r = await plan({ steps: [{ app: 'Notepad' }, { type }] })
-      assert.equal(r.escalate?.reason, want, `${mode} ${JSON.stringify(type)}`)
+      assert.deepEqual([r.ok, r.escalate?.reason], [false, want], `${mode} ${JSON.stringify(type)} ${failed}`)
     }
   }
 })
@@ -918,18 +823,14 @@ test('a terminal line that did not show keeps the step unverified though a later
 
 test('a long field read in part before or after typing is never typed into again in the foreground', async (t) => {
   for (const cut of [0, 1]) {
-    const doc = HUGE
-    const calls: Call[] = []
     let reads = 0
-    await daemon(t, (c) => {
-      calls.push(c)
-      if (c.tool === 'desk_windows') return JSON.stringify([user(), notepad()])
-      const node = { ref: 0, id: 'd', parent: -1, depth: 0, role: 'document', name: '', states: [], value: doc.slice(0, 200) }
-      if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [node], truncated: false })
-      if (c.tool === 'desk_read') return JSON.stringify({ ...node, value: doc.slice(-READ), ...(reads++ === cut ? { truncated: true } : {}) })
-      if (c.tool === 'desk_type') return JSON.stringify({ ok: true, chars: 2, unverified: NOTE })
-      return '{"ok":true}'
+    const node = { ref: 0, id: 'd', parent: -1, depth: 0, role: 'document', name: '', states: [], value: HUGE.slice(0, 200) }
+    const { calls, reply } = desktop([user(), notepad()], ({ tool }) => {
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [node], truncated: false })
+      if (tool === 'desk_read') return JSON.stringify({ ...node, value: HUGE.slice(-READ), ...(reads++ === cut ? { truncated: true } : {}) })
+      return tool === 'desk_type' ? JSON.stringify({ ok: true, chars: 2, unverified: NOTE }) : undefined
     })
+    await daemon(t, reply)
     const r = await auto({ steps: [{ app: 'Notepad' }, { type: 'hi' }] })
     assert.equal(r.ok, false, `${cut} ${JSON.stringify(r.trace)}`)
     assert.ok(!calls.some((c) => c.tool === 'desk_focus'), `${cut}\n${tools(calls).join('\n')}`)
@@ -1009,23 +910,13 @@ test('a background password stops with did not show when a box that hides its va
 })
 
 test('a foreground key the driver suspects changed nothing carries a caveat, and a background one carries none', async (t) => {
-  await daemon(t, (c) => {
-    if (c.tool === 'desk_windows') return JSON.stringify([{ ...user(), active: false }, { ...notepad(), active: true }])
-    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [], truncated: false })
-    if (c.tool === 'desk_key') return JSON.stringify({ ok: true, effect: 'suspected_noop' })
-    return '{"ok":true}'
-  })
+  await daemon(t, desktop([{ ...user(), active: false }, { ...notepad(), active: true }], ({ tool }) => tool === 'desk_key' ? JSON.stringify({ ok: true, effect: 'suspected_noop' }) : undefined).reply)
   const r = await foreground({ steps: [{ app: 'Notepad' }, { key: 'ctrl+s' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(r.caveats, [{ step: 1, note: 'the input was sent, and the driver saw nothing change where it expected a change; no later step read its effect' }])
   const b = await background({ steps: [{ app: 'Notepad' }, { key: 'ctrl+s' }] })
   assert.equal(b.caveats, undefined, JSON.stringify(b))
-  await daemon(t, (c) => {
-    if (c.tool === 'desk_windows') return JSON.stringify([user(), notepad()])
-    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [], truncated: false })
-    if (c.tool === 'desk_key') return JSON.stringify({ ok: true, input: 'foreground', effect: 'suspected_noop' })
-    return '{"ok":true}'
-  })
+  await daemon(t, desktop([user(), notepad()], ({ tool }) => tool === 'desk_key' ? JSON.stringify({ ok: true, input: 'foreground', effect: 'suspected_noop' }) : undefined).reply)
   const fell = await auto({ steps: [{ app: 'Notepad' }, { key: 'ctrl+s' }] })
   assert.deepEqual(fell.caveats, r.caveats, JSON.stringify(fell))
 })

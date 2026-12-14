@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 
-import { daemon } from './daemon.mts'
+import { daemon, inMode } from './daemon.mts'
 import { main as plan } from '../lib/gui_plan.mts'
 
 test('a Linux step that only ran an accessibility action carries a caveat that no later step read its effect, and does not escalate', { skip: process.platform !== 'linux' }, async (t) => {
@@ -158,9 +158,7 @@ test('a foreground press or pointer click the driver suspects changed nothing ca
   const twice = await plan({ steps: [{ app: 'Notepad' }, { click: 'Export', count: 2 }] })
   assert.equal(twice.ok, true, JSON.stringify(twice))
   assert.deepEqual(twice.caveats, NOOP, JSON.stringify(twice))
-  process.env.SHUTTLE_INPUT = 'auto'
-  const auto = ((await import(`../lib/gui_plan.mts?${process.env.SHUTTLE_INPUT}`)) as { main: typeof plan }).main
-  delete process.env.SHUTTLE_INPUT
+  const auto = await inMode('auto')
   ws = [{ id: 'c', title: 'Calculator', role: 'window', pid: 9, active: true }, { ...doc, active: false }]
   const behind = await auto({ steps: [{ app: 'Notepad' }, { click: 'Export' }] })
   assert.equal(behind.caveats, undefined, JSON.stringify(behind))
