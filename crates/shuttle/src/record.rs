@@ -816,23 +816,16 @@ mod tests {
         let desk = Desk::new(
             json!({"found": {"role": "generic", "name": "Sidebar"}, "path": [], "pid": 3}),
         );
-        let menu = Input::Click {
-            x: 160.0,
-            y: 48.0,
-            right: false,
-            count: 1,
-            mods: Vec::new(),
-            found: Some(Hit {
-                role: "menuitem",
-                name: "New".into(),
-                description: String::new(),
-                pid: Some(7),
-                path: vec![("menu", "File".into()), ("window", "Untitled".into())],
-                secret: false,
-                page: None,
-            }),
+        let hit = Hit {
+            role: "menuitem",
+            name: "New".into(),
+            description: String::new(),
+            pid: Some(7),
+            path: vec![("menu", "File".into()), ("window", "Untitled".into())],
+            secret: false,
+            page: None,
         };
-        let r = run(&desk, &[], vec![menu]).await;
+        let r = run(&desk, &[], vec![click_on(160.0, 48.0, Some(hit))]).await;
         let e = &r["events"][0];
         assert_eq!(
             (&e["element"]["name"], &e["app"], &e["window"]["title"]),
@@ -856,20 +849,16 @@ mod tests {
     #[tokio::test]
     async fn a_click_in_a_web_page_keeps_the_page_address_and_the_dom_id() {
         let desk = Desk::new(Value::Null);
-        let field = |page| Input::Click {
-            x: 120.0,
-            y: 80.0,
-            right: false,
-            count: 1,
-            mods: Vec::new(),
-            found: Some(Hit {
+        let field = |page| {
+            let hit = Hit {
                 role: "button",
                 name: "Pay".into(),
                 pid: Some(7),
                 path: vec![("window", "Untitled".into())],
                 page,
                 ..Hit::default()
-            }),
+            };
+            click_on(120.0, 80.0, Some(hit))
         };
         let r = run(
             &desk,
@@ -896,41 +885,29 @@ mod tests {
         let desk = Desk::new(
             json!({"found": {"role": "button", "name": "Save"}, "path": [{"id": "7/1", "role": "window", "name": "report.rtf"}], "pid": 7}),
         );
-        let dir = tempfile::tempdir().unwrap();
-        let (tx, made, s) = session(dir.path().join("r.json"), &[]);
-        let worker = async { work(&desk, s).await };
-        let user = async {
+        let r = run_live(&desk, async |tx| {
             tokio::time::sleep(Duration::from_millis(50)).await;
             *lock(&desk.front) = "report.rtf";
             tx.send(click(10.0, 10.0)).unwrap();
-            drop(tx);
-        };
-        tokio::join!(worker, user);
-        let r = made.await.unwrap();
+        })
+        .await;
         assert_eq!(r["events"][0]["window"]["title"], "report.rtf", "{r}");
     }
 
     #[tokio::test]
     async fn a_password_field_clicked_or_focused_is_marked() {
         let desk = Desk::new(Value::Null);
-        let field = Input::Click {
-            x: 20.0,
-            y: 20.0,
-            right: false,
-            count: 1,
-            mods: Vec::new(),
-            found: Some(Hit {
-                role: "textbox",
-                pid: Some(7),
-                secret: true,
-                ..Hit::default()
-            }),
+        let hit = Hit {
+            role: "textbox",
+            pid: Some(7),
+            secret: true,
+            ..Hit::default()
         };
         let r = run(
             &desk,
             &[],
             vec![
-                field,
+                click_on(20.0, 20.0, Some(hit)),
                 click(5.0, 5.0),
                 Input::Password {
                     pid: Some(7),
@@ -1005,20 +982,13 @@ mod tests {
             ],
             ..Desk::new(Value::Null)
         };
-        let ok = Input::Click {
-            x: 100.0,
-            y: 80.0,
-            right: false,
-            count: 1,
-            mods: Vec::new(),
-            found: Some(Hit {
-                role: "button",
-                pid: Some(7),
-                path: vec![("dialog", "Confirm".into())],
-                ..Hit::default()
-            }),
+        let hit = Hit {
+            role: "button",
+            pid: Some(7),
+            path: vec![("dialog", "Confirm".into())],
+            ..Hit::default()
         };
-        let r = run(&desk, &[], vec![ok]).await;
+        let r = run(&desk, &[], vec![click_on(100.0, 80.0, Some(hit))]).await;
         let e = &r["events"][0];
         assert_eq!(
             e["window"],
@@ -1040,20 +1010,13 @@ mod tests {
                 ],
                 ..Desk::new(Value::Null)
             };
-            let save = Input::Click {
-                x: 100.0,
-                y: 80.0,
-                right: false,
-                count: 1,
-                mods: Vec::new(),
-                found: Some(Hit {
-                    role: "button",
-                    pid: Some(7),
-                    path: vec![("dialog", named.into()), ("window", "Untitled".into())],
-                    ..Hit::default()
-                }),
+            let hit = Hit {
+                role: "button",
+                pid: Some(7),
+                path: vec![("dialog", named.into()), ("window", "Untitled".into())],
+                ..Hit::default()
             };
-            let r = run(&desk, &[], vec![save]).await;
+            let r = run(&desk, &[], vec![click_on(100.0, 80.0, Some(hit))]).await;
             let e = &r["events"][0];
             assert_eq!(
                 e["window"],
@@ -1072,18 +1035,14 @@ mod tests {
             ],
             ..Desk::new(Value::Null)
         };
-        let at = |x| Input::Click {
-            x,
-            y: 80.0,
-            right: false,
-            count: 1,
-            mods: Vec::new(),
-            found: Some(Hit {
+        let at = |x| {
+            let hit = Hit {
                 role: "textbox",
                 pid: Some(7),
                 path: vec![("window", "Untitled".into())],
                 ..Hit::default()
-            }),
+            };
+            click_on(x, 80.0, Some(hit))
         };
         let r = run(&desk, &[], vec![at(500.0), at(100.0)]).await;
         let e = &r["events"];
@@ -1183,15 +1142,7 @@ mod tests {
     #[tokio::test]
     async fn a_key_in_a_localized_app_named_by_its_bundle_is_recorded() {
         let desk = Desk::new(json!({}));
-        let typed = Input::Key {
-            code: 0,
-            text: "x".into(),
-            mods: Vec::new(),
-            secret: false,
-            pid: Some(5),
-            focus: None,
-            read: false,
-        };
+        let typed = key_to(Some(5), "x", false);
         let r = run(&desk, &["TextEdit"], vec![typed]).await;
         assert_eq!(r["events"][0]["kind"], "key", "{r}");
     }
@@ -1368,15 +1319,7 @@ mod tests {
         let kinds = each(&r, "kind");
         assert_eq!(kinds, [&json!("skipped"), &json!("skipped")]);
         assert!(lock(&only.shots).is_empty());
-        let vault = Input::Key {
-            code: 0,
-            text: "p".into(),
-            mods: Vec::new(),
-            secret: false,
-            pid: Some(9),
-            focus: None,
-            read: false,
-        };
+        let vault = key_to(Some(9), "p", false);
         let r = run(&only, &[], vec![key("a", false), vault]).await;
         let kinds = each(&r, "kind");
         assert_eq!(kinds, [&json!("key"), &json!("skipped")], "{r}");
@@ -1395,15 +1338,7 @@ mod tests {
         let desk = Desk::new(
             json!({"found": {"role": "textbox", "name": "Search"}, "path": [], "pid": 42}),
         );
-        let panel = Input::Key {
-            code: 0,
-            text: "p".into(),
-            mods: Vec::new(),
-            secret: false,
-            pid: Some(42),
-            focus: None,
-            read: false,
-        };
+        let panel = key_to(Some(42), "p", false);
         let r = run(&desk, &[], vec![click(5.0, 5.0), panel, key("a", false)]).await;
         let seen: Vec<(&Value, &Value)> = r["events"]
             .as_array()
@@ -1481,17 +1416,12 @@ mod tests {
     #[tokio::test]
     async fn a_window_that_came_after_the_last_input_settled_is_kept_when_the_recording_stops() {
         let desk = Desk::new(Value::Null);
-        let dir = tempfile::tempdir().unwrap();
-        let (tx, made, s) = session(dir.path().join("r.json"), &[]);
-        let worker = async { work(&desk, s).await };
-        let user = async {
+        let r = run_live(&desk, async |tx| {
             tx.send(key("s", false)).unwrap();
             tokio::time::sleep(SETTLE + Duration::from_millis(300)).await;
             *lock(&desk.front) = "Paid";
-            drop(tx);
-        };
-        tokio::join!(worker, user);
-        let r = made.await.unwrap();
+        })
+        .await;
         let last = &r["events"][1];
         assert_eq!(
             (&last["kind"], &last["window"]),
@@ -1503,19 +1433,14 @@ mod tests {
     #[tokio::test]
     async fn a_new_front_window_after_input_is_kept_with_notes_in_order() {
         let desk = Desk::new(Value::Null);
-        let dir = tempfile::tempdir().unwrap();
-        let (tx, made, s) = session(dir.path().join("r.json"), &[]);
-        let worker = async { work(&desk, s).await };
-        let user = async {
+        let r = run_live(&desk, async |tx| {
             tx.send(Input::Note("the name is a parameter".into()))
                 .unwrap();
             tx.send(key("s", false)).unwrap();
             *lock(&desk.front) = "report.rtf";
             tokio::time::sleep(SETTLE + Duration::from_millis(300)).await;
-            drop(tx);
-        };
-        tokio::join!(worker, user);
-        let r = made.await.unwrap();
+        })
+        .await;
         let kinds = each(&r, "kind");
         assert_eq!(
             kinds,
@@ -1629,6 +1554,13 @@ mod tests {
             .collect()
     }
 
+    async fn run_live(desk: &Desk, user: impl AsyncFnOnce(UnboundedSender<Input>)) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, made, s) = session(dir.path().join("r.json"), &[]);
+        tokio::join!(work(desk, s), user(tx));
+        made.await.unwrap()
+    }
+
     async fn run(desk: &Desk, apps: &[&str], inputs: Vec<Input>) -> Value {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rec/r.json");
@@ -1659,23 +1591,31 @@ mod tests {
     }
 
     fn click(x: f64, y: f64) -> Input {
+        click_on(x, y, None)
+    }
+
+    fn click_on(x: f64, y: f64, found: Option<Hit>) -> Input {
         Input::Click {
             x,
             y,
             right: false,
             count: 1,
             mods: Vec::new(),
-            found: None,
+            found,
         }
     }
 
     fn key(text: &str, secret: bool) -> Input {
+        key_to(None, text, secret)
+    }
+
+    fn key_to(pid: Option<u32>, text: &str, secret: bool) -> Input {
         Input::Key {
             code: 0,
             text: text.into(),
             mods: Vec::new(),
             secret,
-            pid: None,
+            pid,
             focus: None,
             read: false,
         }

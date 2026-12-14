@@ -1802,10 +1802,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_element_its_last_swipe_brings_into_view_is_tapped() {
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
+        let fake = Fake::ready();
         fake.put("show.answer", "false");
-        fake.windows("");
         list(&fake, "dump.xml", "[0,1300][720,1400]");
         list(&fake, "last-swipe.xml", "[0,600][720,700]");
         fake.put("swipes.left", "6");
@@ -1945,10 +1943,8 @@ mod tests {
     async fn a_press_whose_read_after_its_scroll_fails_says_it_scrolled_and_sends_no_tap() {
         let id = "com.android.settings:0.0.1:button:Target";
         for after in ["empty", "gone"] {
-            let fake = Fake::new();
-            fake.put("inject.answer", "true");
+            let fake = Fake::ready();
             fake.put("show.answer", "false");
-            fake.windows("");
             list(&fake, "dump.xml", "[0,1300][720,1400]");
             match after {
                 "empty" => fake.put("after-swipe.xml", "<hierarchy></hierarchy>"),
@@ -2332,7 +2328,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_close_with_the_keyboard_up_hides_it_then_closes_the_window() {
-        let close = || serde_json::json!({"window": "Settings"});
         let keyboard_then = |after: &str| {
             let fake = Fake::new();
             fake.put("inject.answer", "true");
@@ -2346,22 +2341,22 @@ mod tests {
             log(&fake, "windows.json")
         };
         let fake = keyboard_then(&layout(""));
-        let out = desk(&fake, "desk_close", close()).await.unwrap();
+        let out = close(&fake).await.unwrap();
         assert_eq!(out["title"], "Settings - com.android.settings");
         assert_eq!(log(&fake, "requests").matches("key 4").count(), 2);
         let fake = keyboard_then(&documents(false));
-        let out = desk(&fake, "desk_close", close()).await.unwrap();
+        let out = close(&fake).await.unwrap();
         assert_eq!(out["title"], "Settings - com.android.settings");
         assert_eq!(log(&fake, "requests").matches("key 4").count(), 1);
         let fake = keyboard_then(&layout("shade"));
-        let err = desk(&fake, "desk_close", close()).await.unwrap_err();
+        let err = close(&fake).await.unwrap_err();
         assert_eq!(
             err,
             "Settings - com.android.settings left the front after a back key to hide the keyboard, so no closing back was sent"
         );
         assert_eq!(log(&fake, "requests").matches("key 4").count(), 1);
         let fake = keyboard_then(&layout("keyboard"));
-        let err = desk(&fake, "desk_close", close()).await.unwrap_err();
+        let err = close(&fake).await.unwrap_err();
         assert_eq!(
             err,
             "the keyboard stayed up after a back key, so Settings - com.android.settings was not closed"
@@ -2372,12 +2367,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_close_that_fails_after_the_back_that_hid_the_keyboard_says_it_was_sent() {
-        let close = || serde_json::json!({"window": "Settings"});
         let fake = Fake::new();
         fake.put("inject.answer", "true");
         fake.put("after-input.json", "not json");
         fake.windows("keyboard");
-        let err = desk(&fake, "desk_close", close()).await.unwrap_err();
+        let err = close(&fake).await.unwrap_err();
         assert!(err.starts_with("decode windows: "), "{err}");
         assert!(
             err.ends_with(", after a back key to hide the keyboard, so no closing back was sent"),
@@ -2389,7 +2383,7 @@ mod tests {
         fake.windows("");
         fake.put("after-input.json", &log(&fake, "windows.json"));
         fake.windows("keyboard");
-        let err = desk(&fake, "desk_close", close()).await.unwrap_err();
+        let err = close(&fake).await.unwrap_err();
         assert_eq!(
             err,
             "key back is unconfirmed (the injection was not confirmed) and was not repeated, since it may have reached the device; a back key had hidden the keyboard before it"
@@ -2427,13 +2421,7 @@ mod tests {
         fake.windows("unsettled");
         fake.put("after-input.json", &log(&fake, "windows.json"));
         fake.windows("keyboard");
-        let err = desk(
-            &fake,
-            "desk_close",
-            serde_json::json!({"window": "Settings"}),
-        )
-        .await
-        .unwrap_err();
+        let err = close(&fake).await.unwrap_err();
         assert!(err.contains("was not closed"), "{err}");
         assert_eq!(log(&fake, "requests").matches("key 4").count(), 1);
     }
@@ -2441,9 +2429,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_close_whose_back_a_popup_took_answers_ok_with_the_window_still_open() {
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
-        fake.windows("");
+        let fake = Fake::ready();
         let app = log(&fake, "windows.json");
         fake.put("after-input.json", &app);
         let popup = r#"{"id":12,"type":1,"layer":1,"title":"","package":"com.android.settings","active":false,"focused":false,"bounds":[40,180,680,600]},"#;
@@ -2492,13 +2478,7 @@ mod tests {
             } else {
                 fake.put("after-input.json", &behind);
             }
-            let out = desk(
-                &fake,
-                "desk_close",
-                serde_json::json!({"window": "Settings"}),
-            )
-            .await
-            .unwrap();
+            let out = close(&fake).await.unwrap();
             assert_eq!(
                 out["unverified"],
                 "the window was sent the back key and is still open behind \"Discard changes? - com.android.settings\", which came to the front: read that window before closing again",
@@ -2513,41 +2493,41 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_close_whose_window_leaves_the_list_under_a_dialog_of_its_app_says_it_may_still_be_open()
+    async fn a_close_whose_window_leaves_the_list_with_no_other_app_in_front_says_it_may_still_be_open()
      {
-        let fake = Fake::new();
-        let out = closed_into(&fake, DIALOG).await;
-        assert_eq!(
-            out["unverified"],
-            "the window was sent the back key and left the window list, but \"com.android.settings\" came to the front, not another app, so it may still be open: read the window list before closing again",
-            "{out}"
-        );
-        let requests = log(&fake, "requests");
-        assert_eq!(requests.matches("windows").count(), 11, "{requests}");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_close_whose_window_leaves_the_list_under_the_notification_shade_says_it_may_still_be_open()
-     {
-        let out = closed_into(&Fake::new(), SHADE).await;
-        assert_eq!(
-            out["unverified"],
-            "the window was sent the back key and left the window list, but \"Shade - com.android.systemui\" came to the front, not another app, so it may still be open: read the window list before closing again",
-            "{out}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_close_whose_window_loses_its_package_as_the_screen_goes_off_says_it_may_still_be_open()
-     {
-        let out = closed_into(&Fake::new(), r#"{"id":7,"type":1,"layer":0,"title":"Settings","package":"","active":true,"focused":true,"bounds":[0,0,720,1280]}"#).await;
-        assert_eq!(
-            out["unverified"],
-            "the window was sent the back key and left the window list with no window in front, so it may still be open: read the window list before closing again",
-            "{out}"
-        );
+        for (case, after, left) in [
+            (
+                "a dialog of its app",
+                DIALOG,
+                ", but \"com.android.settings\" came to the front, not another app",
+            ),
+            (
+                "the notification shade",
+                SHADE,
+                ", but \"Shade - com.android.systemui\" came to the front, not another app",
+            ),
+            (
+                "a screen that goes off",
+                r#"{"id":7,"type":1,"layer":0,"title":"Settings","package":"","active":true,"focused":true,"bounds":[0,0,720,1280]}"#,
+                " with no window in front",
+            ),
+        ] {
+            let fake = Fake::ready();
+            let out = closed_into(&fake, after).await;
+            assert_eq!(
+                out["unverified"],
+                format!(
+                    "the window was sent the back key and left the window list{left}, so it may still be open: read the window list before closing again"
+                ),
+                "{case}: {out}"
+            );
+            let requests = log(&fake, "requests");
+            assert_eq!(
+                requests.matches("windows").count(),
+                11,
+                "{case}: {requests}"
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -2558,13 +2538,7 @@ mod tests {
         fake.put("inject.answer", "true");
         fake.windows("keyboard");
         fake.put("after-input.json", &format!("[{BAR},{DIALOG}]"));
-        let out = desk(
-            &fake,
-            "desk_close",
-            serde_json::json!({"window": "Settings"}),
-        )
-        .await
-        .unwrap();
+        let out = close(&fake).await.unwrap();
         assert_eq!(
             out["unverified"],
             "only the back key that hides the keyboard was sent, and the window left the window list, but \"com.android.settings\" came to the front, not another app, so it may still be open: read the window list before closing again",
@@ -2578,17 +2552,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_close_into_an_empty_window_list_reads_the_list_once_per_poll() {
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
-        fake.windows("");
+        let fake = Fake::ready();
         fake.put("after-input.json", "[]");
-        let out = desk(
-            &fake,
-            "desk_close",
-            serde_json::json!({"window": "Settings"}),
-        )
-        .await
-        .unwrap();
+        let out = close(&fake).await.unwrap();
         assert_eq!(
             out["unverified"],
             "the window was sent the back key and left the window list with no window in front, so it may still be open: read the window list before closing again",
@@ -2605,7 +2571,7 @@ mod tests {
             r#"{"id":3,"type":1,"layer":0,"title":"","package":"com.android.launcher3","active":true,"focused":true,"bounds":[0,0,720,1280]}"#,
             r#"{"id":13,"type":1,"layer":0,"title":"Network","package":"com.android.settings","active":true,"focused":true,"bounds":[0,0,720,1280]}"#,
         ] {
-            let fake = Fake::new();
+            let fake = Fake::ready();
             let out = closed_into(&fake, after).await;
             assert!(out.get("unverified").is_none(), "{out}");
             assert_eq!(log(&fake, "requests"), "windows\nkey 4\nwindows\n");
@@ -2622,13 +2588,7 @@ mod tests {
         let unsettled = log(&fake, "windows.json");
         fake.put("after-input.json", &unsettled);
         fake.windows("");
-        let out = desk(
-            &fake,
-            "desk_close",
-            serde_json::json!({"window": "Settings"}),
-        )
-        .await
-        .unwrap();
+        let out = close(&fake).await.unwrap();
         assert_eq!(
             out["unverified"],
             "the window was sent the back key and is still listed 1 s later, while the device lists no window in front: read the window list before closing again",
@@ -2639,17 +2599,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_close_whose_window_leaves_at_the_first_read_answers_ok_after_one_more_list() {
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
+        let fake = Fake::ready();
         fake.put("after-input.json", &documents(false));
-        fake.windows("");
-        let out = desk(
-            &fake,
-            "desk_close",
-            serde_json::json!({"window": "Settings"}),
-        )
-        .await
-        .unwrap();
+        let out = close(&fake).await.unwrap();
         assert_eq!(
             out,
             serde_json::json!({"ok": true, "title": "Settings - com.android.settings"})
@@ -2660,20 +2612,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_close_whose_list_read_after_the_back_fails_says_the_back_was_sent() {
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
+        let fake = Fake::ready();
         fake.put(
             "after-input.json",
             "<error>java.lang.IllegalStateException: UiAutomation not connected</error>",
         );
-        fake.windows("");
-        let err = desk(
-            &fake,
-            "desk_close",
-            serde_json::json!({"window": "Settings"}),
-        )
-        .await
-        .unwrap_err();
+        let err = close(&fake).await.unwrap_err();
         assert_eq!(
             err,
             "UI server: java.lang.IllegalStateException: UiAutomation not connected; the closing back key was sent before it"
@@ -2734,9 +2678,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_crlf_text_types_its_lines_without_the_carriage_returns() {
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
-        fake.windows("");
+        let fake = Fake::ready();
         fake.put("focus.json", &focused(7, ""));
         let pasted = acked(&fake).await;
         let typed = desk(&fake, "desk_type", serde_json::json!({"text": "\r\n\r\n"})).await;
@@ -2792,9 +2734,7 @@ mod tests {
             (stale, "no field of the window holds the input focus"),
             (parent, "the input focus is in another window"),
         ] {
-            let fake = Fake::new();
-            fake.put("inject.answer", "true");
-            fake.windows("");
+            let fake = Fake::ready();
             fake.put("focus.json", focus);
             let err = desk(
                 &fake,
@@ -2825,9 +2765,7 @@ mod tests {
             ("native field", native, false, 0),
             ("no field in the tree", web, false, 1),
         ] {
-            let fake = Fake::new();
-            fake.put("inject.answer", "true");
-            fake.windows("");
+            let fake = Fake::ready();
             fake.put("focus.json", &start);
             fake.put("after-paste.json", &after_one);
             fake.put("after-paste-2.json", &after_two);
@@ -2868,9 +2806,7 @@ mod tests {
                 "{case} {requests}"
             );
         }
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
-        fake.windows("");
+        let fake = Fake::ready();
         fake.put("focus.json", &view);
         fake.put("after-dump-focus.json", &focused(7, ""));
         fake.put("after-paste.json", &focused(7, "pass"));
@@ -2896,9 +2832,7 @@ mod tests {
             (view, None, &shown, None, 1),
             (&field, None, &view.to_owned(), Some(Value::Null), 0),
         ] {
-            let fake = Fake::new();
-            fake.put("inject.answer", "true");
-            fake.windows("");
+            let fake = Fake::ready();
             fake.put("focus.json", &field);
             fake.put("after-key-focus.json", after_return);
             if let Some(focus) = after_dump {
@@ -2934,9 +2868,7 @@ mod tests {
         let view = r#"{"editable":false,"password":false,"window":true,"id":7,"len":0,"hash":0,"tail":"","bounds":[0,160,720,658]}"#;
         let secret = r#"{"editable":true,"password":true,"window":true,"id":7,"len":0,"hash":0,"tail":"","bounds":[0,0,720,100]}"#;
         let pasted = r#"{"editable":true,"password":true,"window":true,"id":7,"len":2,"hash":0,"tail":"","bounds":[0,0,720,100]}"#;
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
-        fake.windows("");
+        let fake = Fake::ready();
         fake.put("focus.json", view);
         fake.put("after-dump-focus.json", secret);
         fake.put("after-paste.json", pasted);
@@ -2949,22 +2881,16 @@ mod tests {
             "{requests}"
         );
         assert_eq!(requests.matches("dump 7").count(), 1, "{requests}");
-        let fake = Fake::new();
-        fake.put("inject.answer", "true");
-        fake.windows("");
+        let fake = Fake::ready();
         fake.put("focus.json", view);
         fake.put("after-dump-focus.json", secret);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let mut peer = controlled(&fake.android).await;
         let device = tokio::spawn(async move {
             let mut set = vec![0; clipboard_message("pw", 1).len()];
             peer.read_exact(&mut set).await.unwrap();
-            let (mut fresh, _) = listener.accept().await.unwrap();
-            fresh.write_all(&[0]).await.unwrap();
-            let mut clear = vec![0; clipboard_message("", 1).len()];
-            fresh.read_exact(&mut clear).await.unwrap();
-            fresh.write_all(&ack(1)).await.unwrap();
+            let (fresh, _) = listener.accept().await.unwrap();
+            let clear = cleared(fresh, 5).await;
             drop(peer);
             clear
         });
@@ -2978,7 +2904,7 @@ mod tests {
         );
         assert_eq!(requests.matches("dump 7").count(), 1, "{requests}");
         assert_eq!(requests.matches("paste").count(), 0, "{requests}");
-        assert_eq!(device.await.unwrap(), clipboard_message("", 1));
+        assert_eq!(device.await.unwrap(), Some(clipboard_message("", 1)));
     }
 
     #[cfg(unix)]
@@ -2998,9 +2924,7 @@ mod tests {
                 serde_json::json!({"ok": true, "chars": 2, "typed": true}),
             ),
         ] {
-            let fake = Fake::new();
-            fake.put("inject.answer", "true");
-            fake.windows("");
+            let fake = Fake::ready();
             fake.put("focus.json", &focus);
             fake.put("after-paste.json", &after);
             acked(&fake).await;
@@ -3070,29 +2994,23 @@ mod tests {
             ),
             ("pw", focused(7, ""), failed.to_owned()),
         ] {
-            let fake = Fake::new();
-            fake.put("inject.answer", "true");
-            fake.windows("");
+            let fake = Fake::ready();
             fake.put("focus.json", &focus);
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            fake.put("port", &listener.local_addr().unwrap().port().to_string());
+            let listener = fake.listen().await;
             let mut peer = controlled(&fake.android).await;
             let device = tokio::spawn(async move {
                 let mut set = vec![0; clipboard_message("pw", 1).len()];
                 peer.read_exact(&mut set).await.unwrap();
                 drop(peer);
-                let (mut fresh, _) = listener.accept().await.unwrap();
-                fresh.write_all(&[0]).await.unwrap();
-                let mut clear = vec![0; clipboard_message("", 1).len()];
-                fresh.read_exact(&mut clear).await.unwrap();
-                fresh.write_all(&ack(1)).await.unwrap();
+                let (fresh, _) = listener.accept().await.unwrap();
+                assert!(cleared(fresh, 5).await.is_some());
             });
             let typed = fake
                 .android
                 .type_text(text, None, || async { Ok(None) })
                 .await;
             assert_eq!(typed, Err(want), "{text:?}");
-            tokio::time::timeout(Duration::from_secs(5), device)
+            soon(device)
                 .await
                 .expect("no clear through a new session")
                 .unwrap();
@@ -3103,9 +3021,7 @@ mod tests {
     #[tokio::test]
     async fn an_unnamed_type_pastes_after_a_return_only_into_the_window_its_first_line_went_into() {
         for (after_return, want) in [(focused(9, ""), false), (focused(7, "a"), true)] {
-            let fake = Fake::new();
-            fake.put("inject.answer", "true");
-            fake.windows("");
+            let fake = Fake::ready();
             fake.put("focus.json", &focused(7, ""));
             fake.put("after-paste.json", &focused(7, "a"));
             fake.put("after-key-focus.json", &after_return);
@@ -3376,13 +3292,7 @@ mod tests {
         let fake = Fake::new();
         fake.put("inject.answer", "true");
         fake.windows("shade");
-        let err = desk(
-            &fake,
-            "desk_close",
-            serde_json::json!({"window": "Settings"}),
-        )
-        .await
-        .unwrap_err();
+        let err = close(&fake).await.unwrap_err();
         assert_eq!(
             err,
             "Settings - com.android.settings is not in front, and back closes only the front window"
@@ -3441,7 +3351,7 @@ mod tests {
         });
         let typed = android.type_text("", None, || async { Ok(None) }).await;
         assert_eq!(typed, Ok((Some(true), false)));
-        let sent = tokio::time::timeout(Duration::from_secs(5), device).await;
+        let sent = soon(device).await;
         assert_eq!(sent.unwrap().unwrap(), clipboard_message("", 1));
         assert!(android.control.lock().await.is_some());
     }
@@ -3450,15 +3360,11 @@ mod tests {
     #[tokio::test]
     async fn a_close_during_a_slow_first_session_start_lets_the_paste_send_no_text() {
         let fake = Fake::new();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let (accepted, on_accept) = tokio::sync::oneshot::channel();
         let (closed, on_close) = tokio::sync::oneshot::channel::<()>();
         let device = tokio::spawn(async move {
-            let (mut peer, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
+            let (mut peer, _) = soon(listener.accept()).await.unwrap().unwrap();
             let _ = accepted.send(());
             let _ = on_close.await;
             peer.write_all(&[0]).await.unwrap();
@@ -3469,10 +3375,7 @@ mod tests {
         let android = Arc::new(fake.android);
         let paster = Arc::clone(&android);
         let pasting = tokio::spawn(async move { paster.paste("secret").await });
-        tokio::time::timeout(Duration::from_secs(5), on_accept)
-            .await
-            .unwrap()
-            .unwrap();
+        soon(on_accept).await.unwrap().unwrap();
         android.close().await;
         let _ = closed.send(());
         let sent = device.await.unwrap();
@@ -3488,23 +3391,14 @@ mod tests {
     async fn a_close_after_a_paste_whose_ack_failed_empties_the_clipboard_through_the_new_session()
     {
         let fake = Fake::new();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let mut peer = controlled(&fake.android).await;
         let device = tokio::spawn(async move {
             let mut set = vec![0; clipboard_message("secret", 1).len()];
             peer.read_exact(&mut set).await.unwrap();
             drop(peer);
-            let (mut fresh, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
-            fresh.write_all(&[0]).await.unwrap();
-            let mut clear = vec![0; clipboard_message("", 1).len()];
-            let read =
-                tokio::time::timeout(Duration::from_secs(5), fresh.read_exact(&mut clear)).await;
-            let _ = fresh.write_all(&ack(1)).await;
-            read.is_ok_and(|r| r.is_ok()).then_some(clear)
+            let (fresh, _) = soon(listener.accept()).await.unwrap().unwrap();
+            cleared(fresh, 5).await
         });
         assert!(fake.android.paste("secret").await.is_err());
         fake.android.close().await;
@@ -3515,53 +3409,24 @@ mod tests {
     #[tokio::test]
     async fn a_close_during_a_new_session_after_a_dead_filled_one_still_empties_the_clipboard() {
         let fake = Fake::new();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let peer = controlled(&fake.android).await;
         fake.android.owed.store(true, Ordering::Relaxed);
         drop(peer);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while fake
-                .android
-                .control
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(Control::is_open)
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        ended(&fake.android).await;
         let (accepted, on_accept) = tokio::sync::oneshot::channel();
         let (closing, on_close) = tokio::sync::oneshot::channel::<()>();
         let device = tokio::spawn(async move {
-            let (mut fresh, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
+            let (fresh, _) = soon(listener.accept()).await.unwrap().unwrap();
             let _ = accepted.send(());
             let _ = on_close.await;
-            fresh.write_all(&[0]).await.unwrap();
-            let mut clear = vec![0; clipboard_message("", 1).len()];
-            let read =
-                tokio::time::timeout(Duration::from_secs(3), fresh.read_exact(&mut clear)).await;
-            let _ = fresh.write_all(&ack(1)).await;
-            read.is_ok_and(|r| r.is_ok()).then_some(clear)
+            cleared(fresh, 3).await
         });
         let android = Arc::new(fake.android);
         let paster = Arc::clone(&android);
         let pasting = tokio::spawn(async move { paster.paste("line 2").await });
-        tokio::time::timeout(Duration::from_secs(5), on_accept)
-            .await
-            .unwrap()
-            .unwrap();
-        let closer = Arc::clone(&android);
-        let close = tokio::spawn(async move { closer.close().await });
-        while !android.closed.load(Ordering::Relaxed) {
-            tokio::task::yield_now().await;
-        }
+        soon(on_accept).await.unwrap().unwrap();
+        let close = begun_close(&android).await;
         let _ = closing.send(());
         close.await.unwrap();
         assert_eq!(device.await.unwrap(), Some(clipboard_message("", 1)));
@@ -3573,15 +3438,11 @@ mod tests {
     async fn a_close_during_the_first_session_open_of_a_type_sends_the_device_nothing() {
         let fake = Fake::new();
         fake.put("focus.json", &focused(7, ""));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let (accepted, on_accept) = tokio::sync::oneshot::channel();
         let (closing, on_close) = tokio::sync::oneshot::channel::<()>();
         let device = tokio::spawn(async move {
-            let (mut fresh, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
+            let (mut fresh, _) = soon(listener.accept()).await.unwrap().unwrap();
             let _ = accepted.send(());
             let _ = on_close.await;
             fresh.write_all(&[0]).await.unwrap();
@@ -3598,15 +3459,8 @@ mod tests {
                 .type_text("secret", None, || async { Ok(None) })
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(5), on_accept)
-            .await
-            .unwrap()
-            .unwrap();
-        let closer = Arc::clone(&android);
-        let close = tokio::spawn(async move { closer.close().await });
-        while !android.closed.load(Ordering::Relaxed) {
-            tokio::task::yield_now().await;
-        }
+        soon(on_accept).await.unwrap().unwrap();
+        let close = begun_close(&android).await;
         let _ = closing.send(());
         assert_eq!(typing.await.unwrap(), Err(CLOSED.to_owned()));
         close.await.unwrap();
@@ -3636,9 +3490,7 @@ mod tests {
     #[tokio::test]
     async fn a_clear_owed_after_a_failed_reconnect_is_sent_once_adb_answers_again() {
         let fake = Fake::new();
-        let refused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &refused.local_addr().unwrap().port().to_string());
-        drop(refused);
+        drop(fake.listen().await);
         let peer = controlled(&fake.android).await;
         let mut set = vec![0; clipboard_message("line 1", 1).len()];
         let device = tokio::spawn(async move {
@@ -3651,35 +3503,13 @@ mod tests {
             c.set_clipboard("line 1", &fake.android.owed).await.unwrap();
         }
         assert_eq!(device.await.unwrap(), clipboard_message("line 1", 1));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while fake
-                .android
-                .control
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(Control::is_open)
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        ended(&fake.android).await;
         assert!(fake.android.paste("line 2").await.is_err());
         assert!(fake.android.control.lock().await.is_none());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let device = tokio::spawn(async move {
-            let (mut fresh, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .ok()?
-                .ok()?;
-            fresh.write_all(&[0]).await.ok()?;
-            let mut clear = vec![0; clipboard_message("", 1).len()];
-            let read =
-                tokio::time::timeout(Duration::from_secs(3), fresh.read_exact(&mut clear)).await;
-            let _ = fresh.write_all(&ack(1)).await;
-            read.is_ok_and(|r| r.is_ok()).then_some(clear)
+            let (fresh, _) = soon(listener.accept()).await.unwrap().unwrap();
+            cleared(fresh, 3).await
         });
         fake.android.close().await;
         assert_eq!(device.await.unwrap(), Some(clipboard_message("", 1)));
@@ -3714,25 +3544,14 @@ mod tests {
     #[tokio::test]
     async fn a_later_type_retries_the_clear_owed_after_a_failed_reconnect() {
         let fake = Fake::new();
-        let refused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &refused.local_addr().unwrap().port().to_string());
-        drop(refused);
+        drop(fake.listen().await);
         fake.android.owed.store(true, Ordering::Relaxed);
         assert!(fake.android.paste("line 2").await.is_err());
         assert!(fake.android.control.lock().await.is_none());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let device = tokio::spawn(async move {
-            let (mut fresh, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .ok()?
-                .ok()?;
-            fresh.write_all(&[0]).await.ok()?;
-            let mut clear = vec![0; clipboard_message("", 1).len()];
-            let read =
-                tokio::time::timeout(Duration::from_secs(3), fresh.read_exact(&mut clear)).await;
-            let _ = fresh.write_all(&ack(1)).await;
-            read.is_ok_and(|r| r.is_ok()).then_some(clear)
+            let (fresh, _) = soon(listener.accept()).await.unwrap().unwrap();
+            cleared(fresh, 3).await
         });
         let typed = fake
             .android
@@ -3747,35 +3566,23 @@ mod tests {
     #[tokio::test]
     async fn a_close_during_a_cleanup_reconnect_waits_for_it_and_opens_no_second_session() {
         let fake = Fake::new();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         fake.android.owed.store(true, Ordering::Relaxed);
         let (accepted, on_accept) = tokio::sync::oneshot::channel();
         let (closing, on_close) = tokio::sync::oneshot::channel::<()>();
         let device = tokio::spawn(async move {
-            let (mut fresh, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
+            let (fresh, _) = soon(listener.accept()).await.unwrap().unwrap();
             let _ = accepted.send(());
             let _ = on_close.await;
-            fresh.write_all(&[0]).await.unwrap();
-            let mut clear = vec![0; clipboard_message("", 1).len()];
-            let read =
-                tokio::time::timeout(Duration::from_secs(3), fresh.read_exact(&mut clear)).await;
-            let _ = fresh.write_all(&ack(1)).await;
-            read.is_ok_and(|r| r.is_ok()).then_some(clear)
+            cleared(fresh, 3).await
         });
         let android = Arc::new(fake.android);
         let typist = Arc::clone(&android);
         let typing =
             tokio::spawn(async move { typist.type_text("", None, || async { Ok(None) }).await });
-        tokio::time::timeout(Duration::from_secs(5), on_accept)
-            .await
-            .unwrap()
-            .unwrap();
+        soon(on_accept).await.unwrap().unwrap();
         let starts = fake.dir.path().join("starts");
-        tokio::time::timeout(Duration::from_secs(5), async {
+        soon(async {
             while std::fs::read_to_string(&starts)
                 .unwrap_or_default()
                 .is_empty()
@@ -3786,11 +3593,7 @@ mod tests {
         .await
         .unwrap();
         let started = std::time::Instant::now();
-        let closer = Arc::clone(&android);
-        let close = tokio::spawn(async move { closer.close().await });
-        while !android.closed.load(Ordering::Relaxed) {
-            tokio::task::yield_now().await;
-        }
+        let close = begun_close(&android).await;
         let _ = closing.send(());
         close.await.unwrap();
         assert!(!android.owed.load(Ordering::Relaxed));
@@ -3807,33 +3610,21 @@ mod tests {
     async fn a_close_during_a_cleanup_reconnect_longer_than_its_bound_returns_in_time_and_opens_no_second_session()
      {
         let fake = Fake::new();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         fake.android.owed.store(true, Ordering::Relaxed);
         let (accepted, on_accept) = tokio::sync::oneshot::channel();
         let (closed, on_close) = tokio::sync::oneshot::channel::<()>();
         let device = tokio::spawn(async move {
-            let (mut fresh, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
+            let (fresh, _) = soon(listener.accept()).await.unwrap().unwrap();
             let _ = accepted.send(());
             let _ = on_close.await;
-            fresh.write_all(&[0]).await.unwrap();
-            let mut clear = vec![0; clipboard_message("", 1).len()];
-            let read =
-                tokio::time::timeout(Duration::from_secs(3), fresh.read_exact(&mut clear)).await;
-            let _ = fresh.write_all(&ack(1)).await;
-            read.is_ok_and(|r| r.is_ok()).then_some(clear)
+            cleared(fresh, 3).await
         });
         let android = Arc::new(fake.android);
         let typist = Arc::clone(&android);
         let typing =
             tokio::spawn(async move { typist.type_text("", None, || async { Ok(None) }).await });
-        tokio::time::timeout(Duration::from_secs(5), on_accept)
-            .await
-            .unwrap()
-            .unwrap();
+        soon(on_accept).await.unwrap().unwrap();
         let started = std::time::Instant::now();
         let returned = tokio::time::timeout(CLOSE_WAIT * 2, android.close()).await;
         let took = started.elapsed();
@@ -3881,15 +3672,8 @@ mod tests {
         let android = Arc::new(android);
         let paster = Arc::clone(&android);
         let pasting = tokio::spawn(async move { paster.paste("secret").await });
-        tokio::time::timeout(Duration::from_secs(5), on_read)
-            .await
-            .unwrap()
-            .unwrap();
-        let closer = Arc::clone(&android);
-        let close = tokio::spawn(async move { closer.close().await });
-        while !android.closed.load(Ordering::Relaxed) {
-            tokio::task::yield_now().await;
-        }
+        soon(on_read).await.unwrap().unwrap();
+        let close = begun_close(&android).await;
         let _ = closing.send(());
         close.await.unwrap();
         let (set, clear) = device.await.unwrap();
@@ -3940,13 +3724,8 @@ mod tests {
                 })
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(5), on_check.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), android.close())
-            .await
-            .expect("the close did not end");
+        soon(on_check.recv()).await.unwrap().unwrap();
+        soon(android.close()).await.expect("the close did not end");
         assert_eq!(android.paste("next").await, Err(CLOSED.to_owned()));
         let (clear, more) = device.await.unwrap();
         assert_eq!(clear, clipboard_message("", 1));
@@ -3966,7 +3745,7 @@ mod tests {
                 .is_err()
         );
         let mut buf = [0; 64];
-        let n = tokio::time::timeout(Duration::from_secs(5), peer.read(&mut buf))
+        let n = soon(peer.read(&mut buf))
             .await
             .expect("no clear after the dropped type")
             .unwrap();
@@ -3992,7 +3771,7 @@ mod tests {
         assert_eq!(set, clipboard_message("secret", 1));
         peer.write_all(&ack(1)).await.unwrap();
         let mut clear = vec![0; clipboard_message("", 2).len()];
-        tokio::time::timeout(Duration::from_secs(5), peer.read_exact(&mut clear))
+        soon(peer.read_exact(&mut clear))
             .await
             .expect("no clear after the dropped type")
             .unwrap();
@@ -4004,19 +3783,14 @@ mod tests {
     async fn a_clipboard_set_without_an_ack_is_emptied_through_a_new_session() {
         let fake = Fake::new();
         fake.put("focus.json", &focused(7, ""));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let mut peer = controlled(&fake.android).await;
         let device = tokio::spawn(async move {
             let mut set = vec![0; clipboard_message("secret", 1).len()];
             peer.read_exact(&mut set).await.unwrap();
             drop(peer);
-            let (mut fresh, _) = listener.accept().await.unwrap();
-            fresh.write_all(&[0]).await.unwrap();
-            let mut clear = vec![0; clipboard_message("", 1).len()];
-            fresh.read_exact(&mut clear).await.unwrap();
-            fresh.write_all(&ack(1)).await.unwrap();
-            (set, clear)
+            let (fresh, _) = listener.accept().await.unwrap();
+            (set, cleared(fresh, 5).await)
         });
         let typed = fake
             .android
@@ -4026,13 +3800,16 @@ mod tests {
             typed,
             Err("read scrcpy control: unexpected end of file".to_owned())
         );
-        let sent = tokio::time::timeout(Duration::from_secs(5), device)
+        let sent = soon(device)
             .await
             .expect("no clear through a new session")
             .unwrap();
         assert_eq!(
             sent,
-            (clipboard_message("secret", 1), clipboard_message("", 1))
+            (
+                clipboard_message("secret", 1),
+                Some(clipboard_message("", 1))
+            )
         );
     }
 
@@ -4041,38 +3818,35 @@ mod tests {
     async fn a_clear_through_a_session_that_ended_after_the_paste_goes_through_a_new_one() {
         let fake = Fake::new();
         fake.put("focus.json", &focused(7, ""));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let mut peer = controlled(&fake.android).await;
         let device = tokio::spawn(async move {
             let mut set = vec![0; clipboard_message("secret", 1).len()];
             peer.read_exact(&mut set).await.unwrap();
             peer.write_all(&ack(1)).await.unwrap();
             drop(peer);
-            let (mut fresh, _) = listener.accept().await.unwrap();
-            fresh.write_all(&[0]).await.unwrap();
-            let mut clear = vec![0; clipboard_message("", 1).len()];
-            fresh.read_exact(&mut clear).await.unwrap();
-            fresh.write_all(&ack(1)).await.unwrap();
-            (set, clear)
+            let (fresh, _) = listener.accept().await.unwrap();
+            (set, cleared(fresh, 5).await)
         });
         let typed = fake
             .android
             .type_text("secret", None, || async { Ok(None) })
             .await;
         assert!(typed.is_ok(), "{typed:?}");
-        let sent = tokio::time::timeout(Duration::from_secs(5), device)
+        let sent = soon(device)
             .await
             .expect("no clear through a new session")
             .unwrap();
         assert_eq!(
             sent,
-            (clipboard_message("secret", 1), clipboard_message("", 1))
+            (
+                clipboard_message("secret", 1),
+                Some(clipboard_message("", 1))
+            )
         );
         assert!(fake.android.control.lock().await.is_some());
         drop(controlled(&fake.android).await);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        fake.put("port", &listener.local_addr().unwrap().port().to_string());
+        let listener = fake.listen().await;
         let typed = fake
             .android
             .type_text("", None, || async { Ok(None) })
@@ -4335,19 +4109,7 @@ mod tests {
     async fn a_session_the_server_closed_is_reopened_before_anything_is_sent() {
         let (android, mut peer) = session("/nonexistent/adb").await;
         peer.shutdown().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while android
-                .control
-                .lock()
-                .await
-                .as_ref()
-                .is_none_or(Control::is_open)
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        ended(&android).await;
         let err = android.paste("hi").await.unwrap_err();
         assert!(err.contains("run adb"), "{err}");
         let mut sent = Vec::new();
@@ -4403,167 +4165,68 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_refused_paste_key_is_pressed_again_until_one_is_delivered() {
-        let pastes = std::cell::Cell::new(0);
-        let out = type_with(
-            "abc",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| {
-                let f = field(if pastes.get() < 2 { "" } else { "abc" });
-                async move { Ok(Some(f)) }
-            },
-            || {
-                pastes.set(pastes.get() + 1);
-                let delivered = pastes.get() > 1;
-                async move { Ok(delivered) }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!((out, pastes.get()), (Some(true), 2));
+        let read = |_, n| Ok(Some(field(if n < 2 { "" } else { "abc" })));
+        let out = typing("abc", None, read, |n| Ok(n > 1)).await;
+        assert_eq!(out, (Ok(Some(true)), 2));
     }
 
     #[tokio::test(start_paused = true)]
     async fn an_unchecked_paste_returns_only_once_the_field_took_it_or_the_settle_passed() {
-        let pastes = std::cell::Cell::new(0);
         let after = std::cell::Cell::new(0);
-        let out = type_with(
-            "secret",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| {
-                if pastes.get() > 0 {
-                    after.set(after.get() + 1);
-                }
-                let f = secret(if after.get() < 3 { "" } else { "secret" });
-                async move { Ok(Some(f)) }
-            },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await;
-        assert_eq!((out, pastes.get()), (Ok(None), 1));
+        let read = |_, n| {
+            if n > 0 {
+                after.set(after.get() + 1);
+            }
+            Ok(Some(secret(if after.get() < 3 { "" } else { "secret" })))
+        };
+        let out = typing("secret", None, read, |_| Ok(true)).await;
+        assert_eq!(out, (Ok(None), 1));
         assert_eq!(after.get(), 3);
-        let pastes = std::cell::Cell::new(0);
         let began = tokio::time::Instant::now();
-        let same = type_with(
-            "new",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| {
-                let f = secret(if pastes.get() == 0 { "old" } else { "new" });
-                async move { Ok(Some(f)) }
-            },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await;
-        assert_eq!((same, pastes.get()), (Ok(None), 1));
+        let read = |_, n| Ok(Some(secret(if n == 0 { "old" } else { "new" })));
+        let same = typing("new", None, read, |_| Ok(true)).await;
+        assert_eq!(same, (Ok(None), 1));
         assert!(began.elapsed() >= TYPE_WAIT, "{:?}", began.elapsed());
         let started = tokio::time::Instant::now();
-        let blind = type_with(
-            "secret",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| async { Ok(None) },
-            || async { Ok(true) },
-        )
-        .await;
-        assert_eq!(blind, Ok(None));
+        let blind = typing("secret", None, |_, _| Ok(None), |_| Ok(true)).await;
+        assert_eq!(blind, (Ok(None), 1));
         assert!(started.elapsed() >= TYPE_WAIT + PASTE_SETTLE);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_sent_paste_whose_field_cannot_be_read_back_is_unchecked_not_failed() {
-        let pastes = std::cell::Cell::new(0);
-        let out = type_with(
-            "abc",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| {
-                let read = if pastes.get() == 0 {
-                    Ok(Some(field("")))
-                } else {
-                    Err("decode focus: EOF".to_owned())
-                };
-                async move { read }
-            },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await;
-        assert_eq!((out, pastes.get()), (Ok(None), 1));
+        let read = |_, n| match n {
+            0 => Ok(Some(field(""))),
+            _ => Err("decode focus: EOF".to_owned()),
+        };
+        let out = typing("abc", None, read, |_| Ok(true)).await;
+        assert_eq!(out, (Ok(None), 1));
     }
 
     #[tokio::test(start_paused = true)]
     async fn an_unchecked_paste_waits_past_a_lagging_cached_read_and_ends_on_a_failed_one() {
-        let pastes = std::cell::Cell::new(0);
         let after = std::cell::Cell::new(0);
-        let out = type_with(
-            "secret",
-            None,
-            None,
-            true,
-            &mut None,
-            |live| {
-                if pastes.get() > 0 {
-                    after.set(after.get() + 1);
-                }
-                let text = match (live, pastes.get(), after.get()) {
-                    (true, _, _) => "",
-                    (false, 0, _) => "old",
-                    (false, _, n) if n < 3 => "old",
-                    _ => "secret",
-                };
-                let f = secret(text);
-                async move { Ok(Some(f)) }
-            },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await;
-        assert_eq!((out, pastes.get()), (Ok(None), 1));
+        let read = |live, n| {
+            if n > 0 {
+                after.set(after.get() + 1);
+            }
+            let text = match (live, n, after.get()) {
+                (true, _, _) => "",
+                (false, 0, _) => "old",
+                (false, _, n) if n < 3 => "old",
+                _ => "secret",
+            };
+            Ok(Some(secret(text)))
+        };
+        let out = typing("secret", None, read, |_| Ok(true)).await;
+        assert_eq!(out, (Ok(None), 1));
         assert_eq!(after.get(), 3);
-        let pastes = std::cell::Cell::new(0);
-        let failed = type_with(
-            "secret",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| {
-                let read = if pastes.get() == 0 {
-                    Ok(Some(secret("")))
-                } else {
-                    Err("decode focus: EOF".to_owned())
-                };
-                async move { read }
-            },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await;
-        assert_eq!((failed, pastes.get()), (Ok(None), 1));
+        let read = |_, n| match n {
+            0 => Ok(Some(secret(""))),
+            _ => Err("decode focus: EOF".to_owned()),
+        };
+        let failed = typing("secret", None, read, |_| Ok(true)).await;
+        assert_eq!(failed, (Ok(None), 1));
     }
 
     #[tokio::test(start_paused = true)]
@@ -4666,67 +4329,27 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn paste_keys_refused_until_the_deadline_fail_as_not_injected() {
-        let pastes = std::cell::Cell::new(0);
-        let err = type_with(
-            "abc",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| async { Ok(Some(field(""))) },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(false) }
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err, NOT_INJECTED);
-        assert!(pastes.get() > 2);
+        let (out, pastes) = typing("abc", None, |_, _| Ok(Some(field(""))), |_| Ok(false)).await;
+        assert_eq!(out, Err(NOT_INJECTED.to_owned()));
+        assert!(pastes > 2);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_refused_paste_after_the_focus_moved_fails_as_not_injected() {
         let reads = std::cell::Cell::new(0);
-        let err = type_with(
-            "abc",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| {
-                reads.set(reads.get() + 1);
-                let text = if reads.get() > 2 { "other" } else { "" };
-                async move { Ok(Some(field(text))) }
-            },
-            || async { Ok(false) },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err, NOT_INJECTED);
+        let read = |_, _| {
+            reads.set(reads.get() + 1);
+            Ok(Some(field(if reads.get() > 2 { "other" } else { "" })))
+        };
+        let (out, _) = typing("abc", None, read, |_| Ok(false)).await;
+        assert_eq!(out, Err(NOT_INJECTED.to_owned()));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_paste_that_fails_is_not_pasted_again() {
-        let pastes = std::cell::Cell::new(0);
-        let err = type_with(
-            "abc",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| async { Ok(Some(field(""))) },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Err("the paste key was not injected".to_owned()) }
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            (err.as_str(), pastes.get()),
-            ("the paste key was not injected", 1)
-        );
+        let failed = Err("the paste key was not injected".to_owned());
+        let out = typing("abc", None, |_, _| Ok(Some(field(""))), |_| failed.clone()).await;
+        assert_eq!(out, (Err("the paste key was not injected".to_owned()), 1));
     }
 
     #[test]
@@ -4770,77 +4393,33 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_delivered_paste_is_never_pasted_again_and_may_show_late() {
         assert_eq!(typed("abc", None, "", &[""]).await, (Some(false), 1));
-        let pastes = std::cell::Cell::new(0);
         let started = tokio::time::Instant::now();
-        let out = type_with(
-            "abc",
-            None,
-            None,
-            true,
-            &mut None,
-            |_| {
-                let late = started.elapsed() >= Duration::from_millis(800);
-                let f = field(if pastes.get() > 0 && late { "abc" } else { "" });
-                async move { Ok(Some(f)) }
-            },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!((out, pastes.get()), (Some(true), 1));
+        let read = |_, n| {
+            let late = started.elapsed() >= Duration::from_millis(800);
+            Ok(Some(field(if n > 0 && late { "abc" } else { "" })))
+        };
+        let out = typing("abc", None, read, |_| Ok(true)).await;
+        assert_eq!(out, (Ok(Some(true)), 1));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_lagging_cached_answer_is_read_live_before_a_repeat() {
-        let pastes = std::cell::Cell::new(0);
-        let out = type_with(
-            "abc",
-            None,
-            None,
-            true,
-            &mut None,
-            |live| {
-                let f = match (live, pastes.get()) {
-                    (false, _) => field("x"),
-                    (true, 0) => field(""),
-                    (true, _) => field("abc"),
-                };
-                async move { Ok(Some(f)) }
-            },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!((out, pastes.get()), (Some(true), 1));
+        let read = |live, n| {
+            Ok(Some(match (live, n) {
+                (false, _) => field("x"),
+                (true, 0) => field(""),
+                (true, _) => field("abc"),
+            }))
+        };
+        let out = typing("abc", None, read, |_| Ok(true)).await;
+        assert_eq!(out, (Ok(Some(true)), 1));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_cached_answer_that_still_shows_older_text_is_no_proof_of_the_paste() {
-        let pastes = std::cell::Cell::new(0);
-        let out = type_with(
-            "abc",
-            None,
-            None,
-            true,
-            &mut None,
-            |live| {
-                let f = field(if live { "" } else { "abc" });
-                async move { Ok(Some(f)) }
-            },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!((out, pastes.get()), (Some(false), 1));
+        let read = |live, _| Ok(Some(field(if live { "" } else { "abc" })));
+        let out = typing("abc", None, read, |_| Ok(true)).await;
+        assert_eq!(out, (Ok(Some(false)), 1));
     }
 
     #[tokio::test(start_paused = true)]
@@ -4869,48 +4448,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_type_after_a_tap_beside_the_focused_field_fails_without_a_paste() {
-        let pastes = std::cell::Cell::new(0);
-        let err = type_with(
-            "abc",
-            Some((360, 350)),
-            None,
-            true,
-            &mut None,
-            |_| async { Ok(Some(field(""))) },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            (err.as_str(), pastes.get()),
-            (
-                "the field at (360,350) has no input focus; another field does",
-                0
-            )
-        );
+        let at = Some((360, 350));
+        let out = typing("abc", at, |_, _| Ok(Some(field(""))), |_| Ok(true)).await;
+        let want = "the field at (360,350) has no input focus; another field does";
+        assert_eq!(out, (Err(want.to_owned()), 0));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_type_after_a_tap_with_no_accessible_field_gets_one_unverified_paste() {
-        let pastes = std::cell::Cell::new(0);
-        let out = type_with(
-            "abc",
-            Some((360, 350)),
-            None,
-            true,
-            &mut None,
-            |_| async { Ok(None) },
-            || {
-                pastes.set(pastes.get() + 1);
-                async { Ok(true) }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!((out, pastes.get()), (None, 1));
+        let out = typing("abc", Some((360, 350)), |_, _| Ok(None), |_| Ok(true)).await;
+        assert_eq!(out, (Ok(None), 1));
     }
 
     #[cfg(unix)]
@@ -4937,16 +4484,63 @@ mod tests {
 
     #[cfg(unix)]
     async fn closed_into(fake: &Fake, after: &str) -> Value {
-        fake.put("inject.answer", "true");
-        fake.windows("");
         fake.put("after-input.json", &format!("[{BAR},{after}]"));
+        close(fake).await.unwrap()
+    }
+
+    #[cfg(unix)]
+    async fn close(fake: &Fake) -> Result<Value, String> {
         desk(
             fake,
             "desk_close",
             serde_json::json!({"window": "Settings"}),
         )
         .await
-        .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn soon<F: Future>(step: F) -> tokio::time::Timeout<F> {
+        tokio::time::timeout(Duration::from_secs(5), step)
+    }
+
+    #[cfg(unix)]
+    async fn cleared(mut fresh: TcpStream, secs: u64) -> Option<Vec<u8>> {
+        fresh.write_all(&[0]).await.unwrap();
+        let mut clear = vec![0; clipboard_message("", 1).len()];
+        let read = fresh.read_exact(&mut clear);
+        tokio::time::timeout(Duration::from_secs(secs), read)
+            .await
+            .ok()?
+            .ok()?;
+        fresh.write_all(&ack(1)).await.unwrap();
+        Some(clear)
+    }
+
+    #[cfg(unix)]
+    async fn ended(android: &Android) {
+        soon(async {
+            while android
+                .control
+                .lock()
+                .await
+                .as_ref()
+                .is_none_or(Control::is_open)
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    async fn begun_close(android: &Arc<Android>) -> tokio::task::JoinHandle<()> {
+        let closer = Arc::clone(android);
+        let close = tokio::spawn(async move { closer.close().await });
+        while !android.closed.load(Ordering::Relaxed) {
+            tokio::task::yield_now().await;
+        }
+        close
     }
 
     #[cfg(unix)]
@@ -4990,6 +4584,19 @@ mod tests {
             );
             let android = android_at(adb);
             Self { dir, android }
+        }
+
+        fn ready() -> Self {
+            let fake = Self::new();
+            fake.put("inject.answer", "true");
+            fake.windows("");
+            fake
+        }
+
+        async fn listen(&self) -> tokio::net::TcpListener {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            self.put("port", &listener.local_addr().unwrap().port().to_string());
+            listener
         }
 
         fn put(&self, name: &str, text: &str) {
@@ -5208,6 +4815,22 @@ mod tests {
         before: &str,
         after: &[&str],
     ) -> (Option<bool>, usize) {
+        let read = |_, n| {
+            Ok(Some(field(match n {
+                0 => before,
+                n => after[(n - 1).min(after.len() - 1)],
+            })))
+        };
+        let (out, pastes) = typing(line, at, read, |_| Ok(true)).await;
+        (out.unwrap(), pastes)
+    }
+
+    async fn typing(
+        line: &str,
+        at: Option<(i32, i32)>,
+        read: impl Fn(bool, usize) -> Result<Option<Focus>, String>,
+        paste: impl Fn(usize) -> Result<bool, String>,
+    ) -> (Result<Option<bool>, String>, usize) {
         let pastes = std::cell::Cell::new(0);
         let out = type_with(
             line,
@@ -5215,21 +4838,13 @@ mod tests {
             None,
             true,
             &mut None,
-            |_| {
-                let text = match pastes.get() {
-                    0 => before,
-                    n => after[(n - 1).min(after.len() - 1)],
-                };
-                let f = field(text);
-                async move { Ok(Some(f)) }
-            },
+            |live| std::future::ready(read(live, pastes.get())),
             || {
                 pastes.set(pastes.get() + 1);
-                async { Ok(true) }
+                std::future::ready(paste(pastes.get()))
             },
         )
-        .await
-        .unwrap();
+        .await;
         (out, pastes.get())
     }
 

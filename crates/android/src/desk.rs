@@ -1392,20 +1392,6 @@ mod tests {
 
     #[test]
     fn input_by_a_title_two_windows_share_names_the_pid_alone_as_the_way_out() {
-        let twins = || {
-            frames_of(
-                vec![
-                    window([0, 0, 720, 1280]),
-                    WindowInfo {
-                        id: 9,
-                        active: false,
-                        focused: false,
-                        ..window([0, 0, 720, 1280])
-                    },
-                ],
-                REDROID,
-            )
-        };
         let title = "Settings - com.android.settings";
         let refused = |ending: &str| {
             Err(format!(
@@ -1425,20 +1411,6 @@ mod tests {
 
     #[test]
     fn focus_or_close_by_id_takes_that_one_of_two_same_titled_windows() {
-        let twins = || {
-            frames_of(
-                vec![
-                    window([0, 0, 720, 1280]),
-                    WindowInfo {
-                        id: 9,
-                        active: false,
-                        focused: false,
-                        ..window([0, 0, 720, 1280])
-                    },
-                ],
-                REDROID,
-            )
-        };
         let args = |id: Option<&str>| WindowArgs {
             window: "Settings - com.android.settings".into(),
             pid: None,
@@ -1568,13 +1540,7 @@ mod tests {
             None,
             "the keyboard covers the field"
         );
-        let closed = frames_of(
-            vec![
-                bar(5, 3, 2, [0, 1184, 720, 1280]),
-                window([0, 0, 720, 1280]),
-            ],
-            REDROID,
-        );
+        let closed = phone();
         assert_eq!(
             closed[0].span(360, 760, 820),
             Some((760, 820)),
@@ -1602,13 +1568,7 @@ mod tests {
 
     #[test]
     fn a_saved_point_is_covered_once_the_keyboard_is_up() {
-        let closed = frames_of(
-            vec![
-                bar(5, 3, 2, [0, 1184, 720, 1280]),
-                window([0, 0, 720, 1280]),
-            ],
-            REDROID,
-        );
+        let closed = phone();
         let typing = frames_of(
             vec![
                 bar(9, 2, 3, [0, 700, 720, 1184]),
@@ -1650,13 +1610,7 @@ mod tests {
 
     #[test]
     fn a_list_swipe_runs_in_its_open_band_and_needs_room() {
-        let phone = frames_of(
-            vec![
-                bar(5, 3, 2, [0, 1184, 720, 1280]),
-                window([0, 0, 720, 1280]),
-            ],
-            REDROID,
-        );
+        let phone = phone();
         assert_eq!(
             phone[0].swipe([0, 600, 720, 680], 1224),
             Some((360, 1038, 746))
@@ -1870,13 +1824,8 @@ mod tests {
 
     #[test]
     fn computer_state_lists_the_shown_elements() {
-        let lines: Vec<String> = elements(DUMP, &settings())
-            .iter()
-            .enumerate()
-            .map(|(i, e)| e.line(i))
-            .collect();
         assert_eq!(
-            lines,
+            lines(DUMP, &settings()),
             [
                 "[0] checkbox \"Dark theme\" at 360,350 checked",
                 "[1] text \"Dark theme\" at 220,350",
@@ -1910,13 +1859,8 @@ mod tests {
 
     #[test]
     fn computer_state_points_into_the_shown_part_and_drops_clipped_rows() {
-        let lines: Vec<String> = elements(&list_dump(), &settings())
-            .iter()
-            .enumerate()
-            .map(|(i, e)| e.line(i))
-            .collect();
         assert_eq!(
-            lines,
+            lines(&list_dump(), &settings()),
             [
                 "[0] button \"0.0\" at 360,692",
                 "[1] button \"0.0.0\" at 360,230",
@@ -1956,22 +1900,8 @@ mod tests {
             row("0.0.1", false, "[0,1190][720,1280]"),
             row("0.0.2", false, "[0,600][720,700]"),
         );
-        let lines = |frames: Vec<Frame>| -> Vec<String> {
-            elements(&dump, &frames[0])
-                .iter()
-                .enumerate()
-                .map(|(i, e)| e.line(i))
-                .collect()
-        };
-        let closed = lines(frames_of(
-            vec![
-                bar(5, 3, 2, [0, 1184, 720, 1280]),
-                window([0, 0, 720, 1280]),
-            ],
-            REDROID,
-        ));
         assert_eq!(
-            closed,
+            lines(&dump, &phone()[0]),
             [
                 "[0] button \"0.0\" at 360,672",
                 "[1] button \"0.0.0\" at 360,1159",
@@ -1979,16 +1909,16 @@ mod tests {
             ],
             "a row cut by the navigation bar is tapped above it; one under it is gone"
         );
-        let typing = lines(frames_of(
+        let typing = frames_of(
             vec![
                 bar(9, 2, 3, [0, 640, 720, 1184]),
                 bar(5, 3, 2, [0, 1184, 720, 1280]),
                 window([0, 0, 720, 1280]),
             ],
             REDROID,
-        ));
+        );
         assert_eq!(
-            typing,
+            lines(&dump, &typing[0]),
             [
                 "[0] button \"0.0\" at 360,400",
                 "[1] button \"0.0.2\" at 360,620",
@@ -2061,57 +1991,18 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_zero_timeout_reads_the_list_once_at_once() {
-        let since = json!([{"title": "Settings"}]);
-        let lists = std::cell::Cell::new(0);
-        let started = tokio::time::Instant::now();
-        let out = wait_for(since.clone(), Duration::ZERO, || {
-            lists.set(lists.get() + 1);
-            let since = since.clone();
-            async move { Ok(since) }
-        })
-        .await
-        .unwrap();
-        assert_eq!(out["changed"], false);
-        assert_eq!(lists.get(), 1);
-        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(waited(0, |_| 0).await, (1, Duration::ZERO));
     }
 
     #[tokio::test(start_paused = true)]
     async fn after_a_slow_first_read_the_last_read_starts_at_the_deadline() {
-        let since = json!([{"title": "Settings"}]);
-        let lists = std::cell::Cell::new(0);
-        let started = tokio::time::Instant::now();
-        let out = wait_for(since.clone(), Duration::from_millis(150), || {
-            lists.set(lists.get() + 1);
-            let slow = lists.get() == 1;
-            let since = since.clone();
-            async move {
-                tokio::time::sleep(Duration::from_millis(if slow { 100 } else { 1 })).await;
-                Ok(since)
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(out["changed"], false);
-        assert_eq!(lists.get(), 2);
-        assert_eq!(started.elapsed(), Duration::from_millis(151));
+        let read = |n| if n == 1 { 100 } else { 1 };
+        assert_eq!(waited(150, read).await, (2, Duration::from_millis(151)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_wait_whose_lists_take_a_millisecond_ends_at_its_timeout_in_wall_time() {
-        let since = json!([{"title": "Settings"}]);
-        let started = tokio::time::Instant::now();
-        let out = wait_for(since.clone(), Duration::from_millis(480), || {
-            let since = since.clone();
-            async move {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-                Ok(since)
-            }
-        })
-        .await
-        .unwrap();
-        let t = started.elapsed();
-        assert_eq!(out["changed"], false);
+        let (_, t) = waited(480, |_| 1).await;
         assert!(
             t >= Duration::from_millis(480) && t <= Duration::from_millis(491),
             "{t:?}"
@@ -2141,22 +2032,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_first_read_longer_than_the_timeout_is_the_only_read() {
-        let since = json!([{"title": "Settings"}]);
-        let lists = std::cell::Cell::new(0);
-        let started = tokio::time::Instant::now();
-        let out = wait_for(since.clone(), Duration::from_millis(150), || {
-            lists.set(lists.get() + 1);
-            let since = since.clone();
-            async move {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                Ok(since)
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(out["changed"], false);
-        assert_eq!(lists.get(), 1);
-        assert_eq!(started.elapsed(), Duration::from_millis(310));
+        assert_eq!(waited(150, |_| 300).await, (1, Duration::from_millis(310)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -2206,6 +2082,50 @@ mod tests {
                 "{verb}"
             );
         }
+    }
+
+    async fn waited(timeout: u64, read: impl Fn(usize) -> u64) -> (usize, Duration) {
+        let since = json!([{"title": "Settings"}]);
+        let lists = std::cell::Cell::new(0);
+        let started = tokio::time::Instant::now();
+        let out = wait_for(since.clone(), Duration::from_millis(timeout), || {
+            lists.set(lists.get() + 1);
+            let took = Duration::from_millis(read(lists.get()));
+            let since = since.clone();
+            async move {
+                tokio::time::sleep(took).await;
+                Ok(since)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(out["changed"], false);
+        (lists.get(), started.elapsed())
+    }
+
+    fn lines(dump: &str, frame: &Frame) -> Vec<String> {
+        let shown = elements(dump, frame);
+        shown.iter().enumerate().map(|(i, e)| e.line(i)).collect()
+    }
+
+    fn phone() -> Vec<Frame> {
+        frames_of(
+            vec![
+                bar(5, 3, 2, [0, 1184, 720, 1280]),
+                window([0, 0, 720, 1280]),
+            ],
+            REDROID,
+        )
+    }
+
+    fn twins() -> Vec<Frame> {
+        let behind = WindowInfo {
+            id: 9,
+            active: false,
+            focused: false,
+            ..window([0, 0, 720, 1280])
+        };
+        frames_of(vec![window([0, 0, 720, 1280]), behind], REDROID)
     }
 
     fn window(bounds: [i32; 4]) -> WindowInfo {

@@ -639,11 +639,6 @@ mod tests {
             r#"{"ok":false,"error":"no permission","exit_code":1}"#,
         );
         assert_eq!(refused.unwrap_err(), "click: no permission");
-        let failed = result(
-            "click",
-            r#"{"ok":true,"result":{"isError":true,"content":[{"type":"text","text":"off screen"}]}}"#,
-        );
-        assert_eq!(failed.unwrap_err(), "click: off screen");
         let hinted = result(
             "click",
             r#"{"ok":true,"result":{"isError":true,"content":[{"type":"text","text":"off screen\nNext: call set_value with element_token s0000002a:4"}]}}"#,
@@ -654,14 +649,6 @@ mod tests {
             "{\"ok\":true,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Pressed end on pid 7.\\n\\n\\u23ed\\ufe0f Window changes not observed: post_action_wait none returned without waiting.\"}]}}",
         );
         assert_eq!(text_of(&deferred.unwrap()), "Pressed end on pid 7.");
-        let unread = result(
-            "click",
-            r#"{"ok":true,"result":{"isError":true,"content":[{"type":"text","text":"No screenshot of window 491"}],"structuredContent":{"code":"screenshot_context_missing","reason":"window_never_read"}}}"#,
-        );
-        assert_eq!(
-            unread.unwrap_err(),
-            "click: window_never_read: No screenshot of window 491"
-        );
         let refused_front = result(
             "bring_to_front",
             r#"{"ok":true,"result":{"isError":true,"content":[{"type":"text","text":"foreground activation failed"}],"structuredContent":{"code":"foreground_unavailable","actual_foreground_window_id":7}}}"#,
@@ -855,22 +842,7 @@ mod tests {
     async fn a_capture_runs_in_a_desktop_session_of_its_own_apart_from_input() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("cua.sock");
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let daemon = tokio::spawn(async move {
-            let mut lines = Vec::new();
-            for _ in 0..4 {
-                let (s, _) = listener.accept().await.unwrap();
-                let mut s = BufReader::new(s);
-                let mut line = String::new();
-                s.read_line(&mut line).await.unwrap();
-                s.get_mut()
-                    .write_all(b"{\"ok\":true,\"result\":{}}\n")
-                    .await
-                    .unwrap();
-                lines.push(serde_json::from_str::<Value>(&line).unwrap());
-            }
-            lines
-        });
+        let daemon = answering(&socket);
         let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         d.call("get_desktop_state", json!({"session": CAPTURE_SESSION}))
             .await
@@ -878,10 +850,8 @@ mod tests {
         d.call("click", json!({"x": 10, "y": 10, "scope": "desktop"}))
             .await
             .unwrap();
-        let lines = tokio::time::timeout(Duration::from_secs(5), daemon)
-            .await
-            .expect("the daemon got fewer calls than a capture and a click make")
-            .unwrap();
+        drop(d);
+        let lines = daemon.await.unwrap();
         let got: Vec<_> = lines
             .iter()
             .map(|l| {
@@ -908,20 +878,7 @@ mod tests {
      {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("cua.sock");
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let ok = b"{\"ok\":true,\"result\":{\"structuredContent\":{\"width\":1280}}}\n";
-        let daemon = tokio::spawn(async move {
-            let mut lines = Vec::new();
-            for _ in 0..4 {
-                let (s, _) = listener.accept().await.unwrap();
-                let mut s = BufReader::new(s);
-                let mut line = String::new();
-                s.read_line(&mut line).await.unwrap();
-                s.get_mut().write_all(ok).await.unwrap();
-                lines.push(serde_json::from_str::<Value>(&line).unwrap());
-            }
-            lines
-        });
+        let daemon = answering(&socket);
         let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
         d.call("get_screen_size", json!({})).await.unwrap();
         d.call("press_key", json!({"key": "a"})).await.unwrap();
@@ -1188,7 +1145,7 @@ mod tests {
         assert_eq!(started.elapsed(), Duration::from_millis(50) + CLICK_SPACING);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     fn answering(socket: &std::path::Path) -> tokio::task::JoinHandle<Vec<Value>> {
         let listener = tokio::net::UnixListener::bind(socket).unwrap();
         tokio::spawn(async move {

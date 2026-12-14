@@ -5,9 +5,9 @@ import { daemon } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 const UNANSWERED = ['hotkey: input_delivery_stalled: input was inserted and may still appear in the target', 'hotkey: cua-driver closed the connection without an answer, as it does when it stops, so whether the call ran is not known: read the window before sending it again', 'cua-driver hotkey timed out, and it may still take effect: read the window before sending it again']
-for (const error of [...UNANSWERED, 'hotkey: foreground_unavailable: no input was sent']) {
-  const stalled = UNANSWERED.includes(error)
-  test(`a menu shortcut ${stalled ? `that may have run stops without another action: ${error.slice(0, 40)}` : 'refused before sending falls back to its action'}`, { skip: process.platform === 'darwin' }, async (t) => {
+for (const error of [...UNANSWERED, 'declined by the user', 'hotkey: foreground_unavailable: no input was sent']) {
+  const stops = error !== 'hotkey: foreground_unavailable: no input was sent'
+  test(`a menu shortcut ${stops ? `${UNANSWERED.includes(error) ? 'that may have run' : 'the user declines'} stops without another action: ${error.slice(0, 40)}` : 'refused before sending falls back to its action'}`, { skip: process.platform === 'darwin' }, async (t) => {
     const win = { id: '1', title: 'Untitled', role: 'window', pid: process.pid, active: true }
     const nodes = [
       { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
@@ -23,32 +23,11 @@ for (const error of [...UNANSWERED, 'hotkey: foreground_unavailable: no input wa
       return '{"ok":true}'
     })
     const r = await main({ steps: [{ click: 'Undo' }] })
-    assert.equal(r.ok, !stalled, JSON.stringify(r))
-    if (stalled) assert.equal(r.escalate?.reason, error)
-    assert.deepEqual(calls, stalled ? ['Escape', 'ctrl+z'] : ['Escape', 'ctrl+z', '1/3'])
+    assert.equal(r.ok, !stops, JSON.stringify(r))
+    if (stops) assert.equal(r.escalate?.reason, error)
+    assert.deepEqual(calls, stops ? ['Escape', 'ctrl+z'] : ['Escape', 'ctrl+z', '1/3'])
   })
 }
-
-test('a menu shortcut the user declines stops the plan without a press of the entry', { skip: process.platform === 'darwin' }, async (t) => {
-  const win = { id: '1', title: 'Untitled', role: 'window', pid: process.pid, active: true }
-  const nodes = [
-    { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
-    { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menu', name: 'Edit', states: ['showing'] },
-    { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'menuitem', name: 'Undo', states: ['showing'], shortcut: 'ctrl+z' },
-  ]
-  const calls: string[] = []
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') return JSON.stringify([win])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes })
-    if (tool === 'desk_key') { calls.push(String(args.keys)); if (args.keys === 'ctrl+z') return { text: 'declined by the user', error: true } }
-    if (tool === 'desk_press') { calls.push(String(args.id)); return '{"ok":true,"how":"action"}' }
-    return '{"ok":true}'
-  })
-  const r = await main({ steps: [{ click: 'Undo' }] })
-  assert.equal(r.ok, false, JSON.stringify(r))
-  assert.equal(r.escalate?.reason, 'declined by the user')
-  assert.deepEqual(calls, ['Escape', 'ctrl+z'])
-})
 
 for (const open of [false, true]) {
   test(`a click on a menu entry ${open ? 'in an open menu closes it' : 'in a closed menu sends no Escape'} before the entry's shortcut`, { skip: process.platform === 'darwin' }, async (t) => {

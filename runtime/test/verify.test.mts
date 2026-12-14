@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { daemon, gray } from './daemon.mts'
+import { daemon, gray, inMode, usage } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 const win = { id: '1', title: 'Format', role: 'dialog', pid: process.pid, active: true }
 const root = { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'dialog', name: 'Format', states: ['showing'] }
-const usage = { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }
 
 test('a verify that finds no element fails, whatever state it asks for', async (t) => {
   await daemon(t, ({ tool }) => {
@@ -93,10 +92,7 @@ test('an expect reads a window that answers with no element again, then checks t
   const shown = await main({ steps: [{ expect: 'the error is gone' }] })
   assert.equal(shown.ok, true, JSON.stringify(shown))
   assert.deepEqual([asked, looked], [0, 1])
-  process.env.SHUTTLE_INPUT = 'background'
-  const mode = 'expect-bg'
-  const background = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_INPUT
+  const background = await inMode('background', 'expect-bg')
   const busy = await background({ steps: [{ wait: 'Format' }, { expect: 'the error is gone' }] })
   assert.equal(busy.ok, false, JSON.stringify(busy))
   assert.match(busy.escalate?.reason ?? '', /"Format" gave no answer to the accessibility read for 3\.\d s/)
@@ -235,10 +231,7 @@ test('a waiting verify asks no model until its last read, and one that had to wa
     }
     return '{"ok":true}'
   })
-  process.env.SHUTTLE_INPUT = 'background'
-  const mode = 'verify-bg'
-  const background = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_INPUT
+  const background = await inMode('background', 'verify-bg')
   const r = await background({ steps: [{ wait: 'Format' }, { click: 'Show' }, { verify: 'Done', role: 'text', timeout_ms: 3000 }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.equal(asked, 0)
@@ -271,10 +264,7 @@ test('a macOS waiting verify counts a read whose menu bar was cut after the whol
     if (tool === 'desk_click' || tool === 'desk_press' || tool === 'desk_act') { shown = Date.now() + 600; return JSON.stringify({ ok: true, unverified: 'unverifiable: posted click' }) }
     return '{"ok":true}'
   })
-  process.env.SHUTTLE_INPUT = 'background'
-  const mode = 'verify-menubar'
-  const background = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_INPUT
+  const background = await inMode('background', 'verify-menubar')
   const plan = { steps: [{ wait: 'Format' }, { click: 'Show' }, { verify: 'Done', role: 'text', timeout_ms: 3000 }] }
   const r = await background(plan)
   assert.equal(r.ok, true, JSON.stringify(r))
@@ -295,10 +285,7 @@ test('a waiting verify whose misses came from truncated snapshots does not confi
     if (tool === 'desk_click' || tool === 'desk_press' || tool === 'desk_act') { shown = Date.now() + 600; return JSON.stringify({ ok: true, unverified: 'unverifiable: posted click' }) }
     return '{"ok":true}'
   })
-  process.env.SHUTTLE_INPUT = 'background'
-  const mode = 'verify-cut'
-  const background = ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main
-  delete process.env.SHUTTLE_INPUT
+  const background = await inMode('background', 'verify-cut')
   const plan = { steps: [{ wait: 'Format' }, { click: 'Show' }, { verify: 'Done', role: 'text', timeout_ms: 3000 }] }
   const r = await background(plan)
   assert.equal(r.escalate?.step, 1, JSON.stringify(r))

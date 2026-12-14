@@ -409,18 +409,14 @@ while True:
 
     #[tokio::test]
     async fn the_driver_draws_its_cursor_and_glides_it_in_one_millisecond() {
-        let (_dir, endpoint, driver) = started(FAKE, true).await;
-        let argv = std::fs::read_to_string(format!("{endpoint}.argv")).unwrap_or_default();
-        driver.stop().await;
+        let argv = seen("argv", true, false, false).await;
         assert!(argv.contains("--glide-ms 1"), "{argv}");
         assert!(!argv.contains("--no-overlay"), "{argv}");
     }
 
     #[tokio::test]
     async fn with_the_overlay_off_the_driver_starts_without_its_cursor_except_on_macos() {
-        let (_dir, endpoint, driver) = started(FAKE, false).await;
-        let argv = std::fs::read_to_string(format!("{endpoint}.argv")).unwrap_or_default();
-        driver.stop().await;
+        let argv = seen("argv", false, false, false).await;
         assert_eq!(
             argv.contains("--no-overlay"),
             !cfg!(target_os = "macos"),
@@ -430,56 +426,27 @@ while True:
 
     #[tokio::test]
     async fn foreground_input_bounds_the_window_watch_of_the_macos_driver() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = fake(dir.path(), FAKE).unwrap();
         let bounded = if cfg!(target_os = "macos") { "50" } else { "" };
         for (foreground, want) in [(true, bounded), (false, "")] {
-            let sock = dir.path().join(format!("{foreground}.sock"));
-            let endpoint = endpoint(&sock.to_string_lossy());
-            let driver = Bundled::start(&exe, &endpoint, true, false, foreground, &[])
-                .await
-                .unwrap()
-                .unwrap();
-            let watch = std::fs::read_to_string(format!("{endpoint}.watch")).unwrap_or_default();
-            driver.stop().await;
+            let watch = seen("watch", true, false, foreground).await;
             assert_eq!(watch, want, "foreground {foreground}");
         }
     }
 
     #[tokio::test]
     async fn only_a_macos_driver_shuttle_owns_may_raise_the_capture_consent_alert() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = fake(dir.path(), FAKE).unwrap();
         let own = if cfg!(target_os = "macos") { "1" } else { "" };
         for (embedded, want) in [(false, own), (true, "")] {
-            let sock = dir.path().join(format!("{embedded}.sock"));
-            let endpoint = endpoint(&sock.to_string_lossy());
-            let driver = Bundled::start(&exe, &endpoint, true, embedded, false, &[])
-                .await
-                .unwrap()
-                .unwrap();
-            let consent =
-                std::fs::read_to_string(format!("{endpoint}.consent")).unwrap_or_default();
-            driver.stop().await;
+            let consent = seen("consent", true, embedded, false).await;
             assert_eq!(consent, want, "embedded {embedded}");
         }
     }
 
     #[tokio::test]
     async fn a_linux_driver_removes_its_mpx_masters_whether_shuttle_owns_it_or_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = fake(dir.path(), FAKE).unwrap();
         let want = if cfg!(target_os = "linux") { "1" } else { "" };
         for embedded in [false, true] {
-            let sock = dir.path().join(format!("{embedded}.sock"));
-            let endpoint = endpoint(&sock.to_string_lossy());
-            let driver = Bundled::start(&exe, &endpoint, true, embedded, false, &[])
-                .await
-                .unwrap()
-                .unwrap();
-            let masters =
-                std::fs::read_to_string(format!("{endpoint}.masters")).unwrap_or_default();
-            driver.stop().await;
+            let masters = seen("masters", true, embedded, false).await;
             assert_eq!(masters, want, "embedded {embedded}");
         }
     }
@@ -487,9 +454,7 @@ while True:
     #[tokio::test]
     async fn a_macos_driver_gets_only_the_allowed_variables_and_its_own() {
         assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
-        let (_dir, endpoint, driver) = started(FAKE, true).await;
-        let environ = std::fs::read_to_string(format!("{endpoint}.environ")).unwrap_or_default();
-        driver.stop().await;
+        let environ = seen("environ", true, false, false).await;
         let names: Vec<&str> = environ.lines().collect();
         assert!(
             names.contains(&"HOME") && names.contains(&"PATH") && names.contains(&TELEMETRY),
@@ -520,13 +485,11 @@ while True:
         // SAFETY: the pid is the fake driver this test started.
         unsafe { libc::kill(first, libc::SIGKILL) };
         let mut second = first;
-        for _ in 0..50 {
-            tokio::time::sleep(POLL).await;
+        crate::until(100, || {
             second = pid(&endpoint).unwrap_or(first);
-            if second != first {
-                break;
-            }
-        }
+            second != first
+        })
+        .await;
         driver.stop().await;
         assert_ne!(second, first, "the driver was restarting");
         assert!(
@@ -664,11 +627,27 @@ while True:
         crate::until(100, || !alive(pid)).await
     }
 
+    async fn seen(file: &str, overlay: bool, embedded: bool, foreground: bool) -> String {
+        let (_dir, endpoint, driver) = launched(FAKE, overlay, embedded, foreground).await;
+        let text = std::fs::read_to_string(format!("{endpoint}.{file}")).unwrap_or_default();
+        driver.stop().await;
+        text
+    }
+
     async fn started(script: &str, overlay: bool) -> (tempfile::TempDir, String, Bundled) {
+        launched(script, overlay, false, false).await
+    }
+
+    async fn launched(
+        script: &str,
+        overlay: bool,
+        embedded: bool,
+        foreground: bool,
+    ) -> (tempfile::TempDir, String, Bundled) {
         let dir = tempfile::tempdir().unwrap();
         let exe = fake(dir.path(), script).unwrap();
         let endpoint = endpoint(&dir.path().join("desk.sock").to_string_lossy());
-        let driver = Bundled::start(&exe, &endpoint, overlay, false, false, &[])
+        let driver = Bundled::start(&exe, &endpoint, overlay, embedded, foreground, &[])
             .await
             .unwrap()
             .unwrap();

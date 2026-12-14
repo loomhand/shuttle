@@ -14,6 +14,7 @@ type Decide = { state: unknown; questions: Record<string, { type: string }>; ima
 type RunStep = { checked?: string; p?: number; p_zoom?: number | null; p_full?: number | null; served?: unknown[] }
 
 const win = { id: '1.1/1', title: 'Portal', role: 'frame', pid: process.pid, active: true }
+const PORTAL: Spec[] = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
 const nodes: El[] = []
 const shell: { win: { id: string; title: string; role: string; pid: number; active: boolean; owner?: string }; nodes: El[] }[] = []
 const pressed: string[] = []
@@ -231,22 +232,21 @@ test('a jev pick on the screenshot that fails falls back to the pick on the text
 })
 
 test('a grounded click is taken when jev sees the target at the point in a crop, and without that answer when jev says the element under it is the target; the run log keeps the check and its score', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = 0.92
-  const seen = await plan('the yellow star', tree, {})
+  const seen = await plan('the yellow star', PORTAL, {})
   assert.equal(seen.ok, true, JSON.stringify(seen))
   assert.deepEqual(clicked, ['640,400'])
   const step = lastStep()
   assert.deepEqual([step?.checked, step?.p, step?.served?.length], ['jev-image', 0.92, 1], JSON.stringify(step))
   on = 0.2
-  const unseen = await plan('the yellow star', tree, {})
+  const unseen = await plan('the yellow star', PORTAL, {})
   assert.equal(unseen.ok, false, JSON.stringify(unseen))
   assert.deepEqual(clicked, [])
   build = null
   under = { role: 'push button', name: 'Yellow star' }
   yes = 0.9
-  const checked = await plan('the yellow star', tree, {})
+  const checked = await plan('the yellow star', PORTAL, {})
   assert.equal(checked.ok, true, JSON.stringify(checked))
   assert.deepEqual(clicked, ['640,400'])
   assert.deepEqual(asked, [{ image: true }, { image: false }])
@@ -322,28 +322,27 @@ test('locate gives a LibreOffice toolbar or tab row element the menu bar height 
 })
 
 test('a grounded click the 640x400 crop refuses is checked on the small element\'s crop scaled up, then on the screen with a ring at the point, unless DESK_FULL_CHECK=off; the run log keeps each score and the path', async (t) => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = [0.3, 0.7]
-  const zoomed = await plan('the yellow star', tree, {})
+  const zoomed = await plan('the yellow star', PORTAL, {})
   assert.equal(zoomed.ok, true, JSON.stringify(zoomed))
   assert.deepEqual(clicked, ['640,400'])
   assert.deepEqual(looks, ['640x400', '384x288'])
   const zoomStep = lastStep()
   assert.deepEqual([zoomStep?.checked, zoomStep?.p, zoomStep?.p_zoom, zoomStep?.p_full], ['jev-image+zoom', 0.3, 0.7, undefined])
   on = [0.3, 0.6, 0.96]
-  const full = await plan('the yellow star', tree, {})
+  const full = await plan('the yellow star', PORTAL, {})
   assert.equal(full.ok, true, JSON.stringify(full))
   assert.deepEqual(looks, ['640x400', '384x288', '1280x800 ring'])
   const fullStep = lastStep()
   assert.deepEqual([fullStep?.checked, fullStep?.p, fullStep?.p_zoom, fullStep?.p_full], ['jev-image+zoom+full', 0.3, 0.6, 0.96])
   on = [0.3, 0.6, 0.9]
-  const refused = await plan('the yellow star', tree, {})
+  const refused = await plan('the yellow star', PORTAL, {})
   assert.equal(refused.ok, false, JSON.stringify(refused))
   assert.deepEqual(clicked, [])
   under = { role: 'drawing area', name: 'Canvas', bounds: [0, 0, 800, 600] }
   on = [0.3, 0.96]
-  const big = await plan('the yellow star', tree, {})
+  const big = await plan('the yellow star', PORTAL, {})
   assert.equal(big.ok, true, JSON.stringify(big))
   assert.deepEqual(looks, ['640x400', '1280x800 ring'])
   assert.equal(lastStep()?.checked, 'jev-image+full')
@@ -351,18 +350,17 @@ test('a grounded click the 640x400 crop refuses is checked on the small element\
   process.env.DESK_FULL_CHECK = 'off'
   t.after(() => { delete process.env.DESK_FULL_CHECK })
   on = [0.3, 0.6, 0.96]
-  const off = await plan('the yellow star', tree, {})
+  const off = await plan('the yellow star', PORTAL, {})
   assert.equal(off.ok, false, JSON.stringify(off))
   assert.deepEqual(looks, ['640x400', '384x288'])
   assert.equal(lastStep()?.checked, 'jev-image+zoom')
 })
 
 test('a grounded point with no accessible element under it is refused before any check, and the trace says so', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = 0.99
   under = null
-  const missing = await plan('Zzqx missing control', tree, {})
+  const missing = await plan('Zzqx missing control', PORTAL, {})
   assert.equal(missing.ok, false, JSON.stringify(missing))
   assert.match(missing.escalate?.reason ?? '', /^no element matches "Zzqx missing control"; grounding pointed at no accessible element/)
   assert.deepEqual([clicked, looks], [[], []])
@@ -370,140 +368,131 @@ test('a grounded point with no accessible element under it is refused before any
 })
 
 test('a grounded point whose element is a window or document root, belongs to another process, or has no known process is refused before any check', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = 0.99
   for (const role of ['frame', 'window', 'application', 'dialog', 'document']) {
     under = { role, name: 'Portal' }
-    const root = await plan('Zzqx missing control', tree, {})
+    const root = await plan('Zzqx missing control', PORTAL, {})
     assert.equal(root.ok, false, JSON.stringify(root))
     assert.match(root.escalate?.reason ?? '', new RegExp(`grounding pointed at ${role} "Portal", a window or document root`))
     assert.deepEqual([clicked, looks, root.trace?.[0]?.ground?.check], [[], [], 'root-hit'])
   }
   under = { role: 'push button', name: 'Pay' }
   hitPid = process.pid + 1
-  const foreign = await plan('the pay button', tree, {})
+  const foreign = await plan('the pay button', PORTAL, {})
   assert.equal(foreign.ok, false, JSON.stringify(foreign))
   assert.match(foreign.escalate?.reason ?? '', /grounding pointed at push button "Pay", which lies outside the plan window/)
   assert.deepEqual([clicked, looks, foreign.trace?.[0]?.ground?.check], [[], [], 'foreign-hit'])
   hitPid = null
-  const unknown = await plan('the pay button', tree, {})
+  const unknown = await plan('the pay button', PORTAL, {})
   assert.equal(unknown.ok, false, JSON.stringify(unknown))
   assert.match(unknown.escalate?.reason ?? '', /grounding pointed at push button "Pay", whose process is unknown/)
   assert.deepEqual([clicked, looks, unknown.trace?.[0]?.ground?.check], [[], [], 'unknown-pid'])
   hitPid = process.pid
-  const own = await plan('the pay button', tree, {})
+  const own = await plan('the pay button', PORTAL, {})
   assert.equal(own.ok, true, JSON.stringify(own))
   assert.deepEqual(clicked, ['640,400'])
   under = { id: '1.1/1', role: 'panel', name: 'Portal' }
-  const self = await plan('the pay button', tree, {})
+  const self = await plan('the pay button', PORTAL, {})
   assert.deepEqual([self.ok, self.trace?.[0]?.ground?.check], [false, 'root-hit'])
 })
 
 test('a grounded point inside the plan window counts as its own whatever the process, as a UWP app shows its content from another process', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = 0.99
   under = { role: 'push button', name: 'Multiply by' }
   hitPid = process.pid + 1
   path = [{ id: '1.1/9', role: 'group', name: '' }, { id: '1.1/1', role: 'window', name: 'Portal' }]
-  const uwp = await plan('the multiply key', tree, {})
+  const uwp = await plan('the multiply key', PORTAL, {})
   assert.equal(uwp.ok, true, JSON.stringify(uwp))
   assert.deepEqual(clicked, ['640,400'])
   hitPid = null
-  const unknown = await plan('the multiply key', tree, {})
+  const unknown = await plan('the multiply key', PORTAL, {})
   assert.equal(unknown.ok, true, JSON.stringify(unknown))
 })
 
 test('a grounded point in another window of the plan\'s own process is refused, unless the plan window owns that window', async (t) => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = 0.99
   under = { role: 'push button', name: 'OK' }
   path = [{ id: '1.1/7', role: 'dialog', name: 'Options' }]
-  const other = await plan('the OK button', tree, {})
+  const other = await plan('the OK button', PORTAL, {})
   assert.equal(other.ok, false, JSON.stringify(other))
   assert.deepEqual([clicked, looks, other.trace?.[0]?.ground?.check], [[], [], 'foreign-hit'])
   t.after(() => { shell.length = 0 })
   shell.push({ win: { id: '1.1/7', title: 'Options', role: 'dialog', pid: process.pid, active: false, owner: '1.1/1' }, nodes: [] })
-  const owned = await plan('the OK button', tree, {})
+  const owned = await plan('the OK button', PORTAL, {})
   assert.equal(owned.ok, true, JSON.stringify(owned))
   assert.deepEqual(clicked, ['640,400'])
 })
 
 test('a grounded point that another window covers is refused before any check and names that window', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = 0.99
   under = { role: 'push button', name: 'Pay' }
   covered = { title: 'tmp - Thunar', pid: 4242 }
-  const out = await plan('the pay button', tree, {})
+  const out = await plan('the pay button', PORTAL, {})
   assert.equal(out.ok, false, JSON.stringify(out))
   assert.match(out.escalate?.reason ?? '', /grounding pointed at push button "Pay", under the window "tmp - Thunar"/)
   assert.deepEqual([clicked, looks, out.trace?.[0]?.ground?.check], [[], [], 'covered-hit'])
 })
 
 test('a grounded point is placed again right before the click, so a window that covers it during the check takes no click', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = 0.99
   under = { role: 'push button', name: 'Pay' }
   coverLater = { title: 'tmp - Thunar', pid: 4242 }
-  const out = await plan('the pay button', tree, {})
+  const out = await plan('the pay button', PORTAL, {})
   assert.equal(out.ok, false, JSON.stringify(out))
   assert.match(out.escalate?.reason ?? '', /push button "Pay", under the window "tmp - Thunar"/)
   assert.deepEqual(clicked, [])
 })
 
 test('a failed read of the element under a grounded point is refused with its reason, not as no element', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = 0.99
   atFails = true
-  const out = await plan('the pay button', tree, {})
+  const out = await plan('the pay button', PORTAL, {})
   assert.equal(out.ok, false, JSON.stringify(out))
   assert.match(out.escalate?.reason ?? '', /grounding pointed at a point whose element could not be read: .*access call timed out/)
   assert.deepEqual([clicked, looks, out.trace?.[0]?.ground?.check], [[], [], 'at-error'])
 })
 
 test('a 640x400 crop answer below 0.9 leaves a grounded click to the zoom and ring checks, and the trace carries every score and the element under the point', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = [0.56, 0.5, 0.6]
-  const missing = await plan('Zzqx missing control', tree, {})
+  const missing = await plan('Zzqx missing control', PORTAL, {})
   assert.equal(missing.ok, false, JSON.stringify(missing))
   assert.deepEqual(clicked, [])
   assert.deepEqual(looks, ['640x400', '384x288', '1280x800 ring'])
   assert.deepEqual(missing.trace?.[0]?.ground, { check: 'jev-image+zoom+full', p: 0.56, p_zoom: 0.5, p_full: 0.6, hit: 'image' })
   under = { role: 'push button', name: 'Open Parent', bounds: [700, 380, 40, 40] }
   on = [0.3, 0.74]
-  const real = await plan('the up arrow icon in the toolbar', tree, {})
+  const real = await plan('the up arrow icon in the toolbar', PORTAL, {})
   assert.equal(real.ok, true, JSON.stringify(real))
   assert.deepEqual(clicked, ['640,400'])
   assert.deepEqual(real.trace?.[0], { i: 0, op: 'click', how: 'ground', ms: real.trace?.[0]?.ms, ground: { check: 'jev-image+zoom', p: 0.3, p_zoom: 0.74, p_full: undefined, hit: 'push button "Open Parent"' } })
 })
 
 test('a grounded step checks fresh captures taken after grounding: the crop, then one screen capture that the zoom and ring are cut from', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = [0.3, 0.6, 0.96]
   tones = [60, 200, 200]
-  const full = await plan('the yellow star', tree, {})
+  const full = await plan('the yellow star', PORTAL, {})
   assert.equal(full.ok, true, JSON.stringify(full))
   assert.deepEqual(looks, ['640x400', '384x288', '1280x800 ring'])
   assert.deepEqual([shots, shades], [3, [200, 200, 200]])
   on = 0.92
   tones = [60, 200]
-  await plan('the yellow star', tree, {})
+  await plan('the yellow star', PORTAL, {})
   assert.deepEqual([shots, shades], [2, [200]])
 })
 
 test('a grounded check places the point in capture pixels on a 2x capture', async () => {
-  const tree = [{ id: '1.1/1', parent: -1, role: 'frame', name: 'Portal' }]
   build = BUILD
   on = [0.3, 0.6, 0.96]
   scale = 2
-  const retina = await plan('the yellow star', tree, {})
+  const retina = await plan('the yellow star', PORTAL, {})
   assert.equal(retina.ok, true, JSON.stringify(retina))
   assert.deepEqual(looks, ['1280x800', '384x288', '2560x1600 ring'])
   assert.match(prompts[0] ?? '', /pixel \(640, 400\)/)

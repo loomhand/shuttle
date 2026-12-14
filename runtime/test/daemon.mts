@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -12,6 +12,7 @@ export type Reply = string | { text: string; error?: boolean; image?: string }
 export type W = { id: string; title: string; role: string; pid: number; active: boolean; owner?: string; app?: string; bounds?: number[] }
 
 export const BUILD = 'typesafe/jev-1.14-20261014'
+export const usage = { model: 'm', input_tokens: 1, output_tokens: 1, cached_tokens: 0 }
 export const endpoint = (dir: string): string => process.platform === 'win32' ? `\\\\.\\pipe\\${dir.replace(/[\\/:]/g, '-')}` : `${dir}/daemon.sock`
 export const user = (): W => ({ id: 'c', title: 'Calculator', role: 'window', pid: 9, active: true })
 export const notepad = (): W => ({ id: '1', title: 'Untitled - Notepad', role: 'window', pid: 4, active: false })
@@ -40,13 +41,55 @@ export async function daemon(t: { after(fn: () => void): void }, answer: (c: Cal
   Object.assign(process.env, { SHUTTLE_SOCKET: endpoint(dir), HOME: dir, USERPROFILE: dir })
 }
 
-export async function onDevice(mode: string): Promise<typeof main> {
-  process.env.SHUTTLE_DESK = 'android'
-  try { return ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main } finally { delete process.env.SHUTTLE_DESK }
+export function desktop(ws: W[], answer: (c: Call) => Reply | undefined = () => undefined): { calls: Call[]; reply: (c: Call) => Reply } {
+  const calls: Call[] = []
+  const reply = (c: Call): Reply => {
+    calls.push(c)
+    const own = answer(c)
+    if (own !== undefined) return own
+    if (c.tool === 'desk_windows') return JSON.stringify(ws)
+    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [], truncated: false })
+    if (c.tool === 'desk_type') return JSON.stringify({ ok: true, chars: String(c.args.text).length })
+    return '{"ok":true}'
+  }
+  return { calls, reply }
+}
+
+export function onDevice(mode: string): Promise<typeof main> {
+  return loaded('SHUTTLE_DESK', 'android', mode)
+}
+
+export function inMode(input: string, mode = input): Promise<typeof main> {
+  return loaded('SHUTTLE_INPUT', input, mode)
+}
+
+export async function recorder(): Promise<{ run: string; partial: typeof main }> {
+  const run = mkdtempSync(`${tmpdir()}/run-`)
+  return { run, partial: await loaded('SHUTTLE_RUN', run, run) }
+}
+
+export function records(): string {
+  return ['.pending.json', '.runs.jsonl'].map((n) => readFileSync(`${process.env.SHUTTLE_FLOWS}/${n}`, 'utf8')).join('\n')
 }
 
 export function gray(w: number, h: number, tone = 128): Buffer {
   return png(w, h, 6, 4, Buffer.alloc(w * h * 4, tone))
+}
+
+export function pattern(w: number, h: number, at: [number, number]): Buffer {
+  const px = Buffer.alloc(w * h * 4, 200)
+  let seed = 7
+  for (let y = 0; y < 60; y++) for (let x = 0; x < 120; x++) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    const i = ((at[1] + y) * w + at[0] + x) * 4
+    px[i] = px[i + 1] = px[i + 2] = seed % 256
+  }
+  return png(w, h, 6, 4, px)
+}
+
+async function loaded(key: string, value: string, mode: string): Promise<typeof main> {
+  process.env[key] = value
+  try { return ((await import(`../lib/gui_plan.mts?${mode}`)) as { main: typeof main }).main } finally { delete process.env[key] }
 }
 
 function unanswered(r: Reply): Reply {
