@@ -35,8 +35,7 @@ const MIN_SWIPE: i32 = 48;
 const WAIT_MAX: Duration = Duration::from_secs(5);
 const WAIT_POLL: Duration = Duration::from_millis(10);
 const UNSETTLED: &str = "the device lists no window in front at this moment, as while a window opens or closes, so the input was refused: retry once the screen settles";
-const FRONT_BY_PID: &str = "input on a device reaches only the front window, so send it with pid alone, which reaches the one of them in front";
-const FRONT_BY_ITS_PID: &str = "input on a device reaches only the front window, so send it with the window's pid from desk windows alone, which reaches the one of them in front";
+const FRONT_BY_PID: &str = "input on a device reaches only the front window, so send it with the window's pid from desk windows alone, which reaches the one of them in front";
 const STILL_LISTED: &str = "the window was sent the back key and is still listed 1 s later, while the device lists no window in front: read the window list before closing again";
 const BACK_SENT: &str = "the window was sent the back key and left the window list";
 const KEYBOARD_SENT: &str =
@@ -1145,14 +1144,7 @@ fn front_id(
                 )
             })?,
         None => match window {
-            Some(want) => {
-                let way_out = if pid.is_some() {
-                    FRONT_BY_PID
-                } else {
-                    FRONT_BY_ITS_PID
-                };
-                window::pick_input(frames, want, pid, way_out)?
-            }
+            Some(want) => window::pick_input(frames, want, pid, FRONT_BY_PID)?,
             None => window::pick(frames, None, pid)?,
         },
     };
@@ -1429,14 +1421,13 @@ mod tests {
             ))
         };
         let pid = package_pid("com.android.settings");
-        assert_eq!(
-            front_id(twins(), Some(title), None, None),
-            refused(FRONT_BY_ITS_PID)
-        );
-        assert_eq!(
-            front_id(twins(), Some(title), Some(pid), None),
-            refused(FRONT_BY_PID)
-        );
+        for by in [None, Some(pid)] {
+            assert_eq!(
+                front_id(twins(), Some(title), by, None),
+                refused(FRONT_BY_PID),
+                "{by:?}"
+            );
+        }
         assert_eq!(front_id(twins(), None, Some(pid), None), Ok(Some(7)));
     }
 
