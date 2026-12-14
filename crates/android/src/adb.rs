@@ -180,8 +180,8 @@ impl Android {
         }
         let mut out = shot?;
         let saved = Saved {
-            window: front.window().to_owned(),
-            screen: front.screen(),
+            window: front.id.clone(),
+            screen: front.screen,
             points: elements.iter().map(Node::center).collect(),
         };
         self.saved().insert(args.session, saved);
@@ -297,13 +297,7 @@ impl Android {
 
     pub async fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
-        let clear = async {
-            drop(self.control.lock().await);
-            if self.owed.load(Ordering::Relaxed) {
-                self.clear().await;
-            }
-        };
-        let _ = tokio::time::timeout(CLOSE_WAIT, clear).await;
+        let _ = tokio::time::timeout(CLOSE_WAIT, self.clear()).await;
     }
 
     pub fn release(&self, session: &str) {
@@ -705,12 +699,12 @@ impl Android {
         };
         let front = desk::front(self).await?;
         front.settled()?;
-        if window.is_empty() || front.window().is_empty() {
+        if window.is_empty() || front.id.is_empty() {
             return Err(
                 "the window list is unavailable; use x,y or call computer_state again".to_owned(),
             );
         }
-        if front.window() != window || front.screen() != screen {
+        if front.id != window || front.screen != screen {
             return Err("the screen changed since computer_state; call it again".to_owned());
         }
         if front.covered(point) {
@@ -1331,16 +1325,10 @@ where
         if now.as_ref().is_some_and(shows) {
             return Ok(Some(true));
         }
-        if !now.is_some_and(|f| f.same_text(&before)) {
+        let same = now.is_some_and(|f| f.same_text(&before));
+        if !same || start.elapsed() >= TYPE_DEADLINE {
             return if delivered {
-                Ok(None)
-            } else {
-                Err(NOT_INJECTED.to_owned())
-            };
-        }
-        if start.elapsed() >= TYPE_DEADLINE {
-            return if delivered {
-                Ok(Some(false))
+                Ok(same.then_some(false))
             } else {
                 Err(NOT_INJECTED.to_owned())
             };
