@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { test, type TestContext } from 'node:test'
 
@@ -45,7 +45,7 @@ esac
 `, { mode: 0o755 })
   const path = process.env.PATH
   process.env.PATH = bin
-  t.after(() => { process.env.PATH = path })
+  t.after(() => { process.env.PATH = path; rmSync(bin, { recursive: true, force: true }) })
   let presses = 0; let after = ''
   await editor(t, 'menuitem', false, () => { presses++; writeFileSync(`${bin}/state`, `${after}\n`) })
   for (const [before, then, sent, reason, caveat] of [['false', 'true', 1, undefined, undefined], ['true', 'true', 0, undefined, undefined], ['false', 'false', 1, /"Status Bar" is still off/, undefined], ['false', 'late', 1, undefined, undefined], ['false', 'gone', 1, undefined, /could not be read/]] as const) {
