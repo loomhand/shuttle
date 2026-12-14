@@ -1402,10 +1402,11 @@ async function setState(s: Step, hit: Hit, rec: Rec, w: Win) {
   rec.confirmed = true
 }
 
-async function flip(n: Node, on: boolean) {
+async function flip(n: Node, on: boolean, gtk?: () => boolean | null) {
+  const read = async () => gtk ? gtk() : checked(n)
   await act(n)
-  let now = await checked(n)
-  for (let i = 0; i < 5 && now !== on && now !== null; i++) { await sleep(30); now = await checked(n) }
+  let now = await read()
+  for (let i = 0; i < 5 && now !== on && (now !== null || gtk); i++) { await sleep(30); now = await read() }
   return now
 }
 
@@ -1659,21 +1660,13 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     if (hit.p !== undefined) rec.pick = [hit.p, hit.margin ?? 0]
     const pid = w.pid
     if (s.on === undefined) { if (rec.opened) rec.via = await act(hit.n); else await choose(nodes, hit.n, rec, false, w); await settle(w.title); const now = pid === null ? null : gtkToggle(pid, hit.n.name); if (now !== null) rec.now = now; return }
-    const was = pid === null ? null : gtkToggle(pid, hit.n.name)
-    if (pid !== null && was !== null) {
-      rec.was = was; rec.state = 'gtk'
-      if (was === s.on) { rec.noop = true; return }
-      await act(hit.n)
-      let now = gtkToggle(pid, hit.n.name)
-      for (let i = 0; i < 5 && now !== s.on; i++) { await sleep(30); now = gtkToggle(pid, hit.n.name) }
-      if (now !== s.on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${now ? 'on' : 'off'}`, await seen())
-      rec.confirmed = true; return
-    }
-    if ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && OS !== 'darwin') {
-      const now = await checked(hit.n); rec.was = now; rec.state = 'atspi'
-      if (now === s.on) { for (let k = 0; k < (rec.opened ?? 0); k++) await desk.key('Escape', at(w)); rec.noop = true; unheard = undefined; return }
-      if (now !== null) {
-        const got = await flip(hit.n, s.on); await settle(w.title)
+    const gtk = () => pid === null ? null : gtkToggle(pid, hit.n.name)
+    const action = gtk()
+    if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && OS !== 'darwin')) {
+      const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
+      if (was === s.on) { for (let k = 0; k < (rec.opened ?? 0); k++) await desk.key('Escape', at(w)); rec.noop = true; unheard = undefined; return }
+      if (was !== null) {
+        const got = await flip(hit.n, s.on, action === null ? undefined : gtk); if (action === null) await settle(w.title)
         if (got === null) { rec.caveat = TOGGLE_UNREAD; return }
         if (got !== s.on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${got === 'mixed' ? 'mixed' : got ? 'on' : 'off'}`, await seen())
         rec.confirmed = true; return
