@@ -189,7 +189,7 @@ impl Window {
     }
 }
 
-#[derive(Clone, Copy, Default, Serialize)]
+#[derive(Clone, Copy, Default)]
 struct Tokens {
     input: u64,
     output: u64,
@@ -237,6 +237,17 @@ struct Bucket {
     sessions: HashSet<u64>,
 }
 
+impl Bucket {
+    fn row(self, mut row: Value) -> Value {
+        row["input"] = self.tokens.input.into();
+        row["output"] = self.tokens.output.into();
+        row["cache_read"] = self.tokens.cache_read.into();
+        row["cache_write"] = self.tokens.cache_write.into();
+        row["sessions"] = self.sessions.len().into();
+        row
+    }
+}
+
 impl AddAssign<(Tokens, u64)> for Bucket {
     fn add_assign(&mut self, (tokens, session): (Tokens, u64)) {
         self.tokens += tokens;
@@ -257,56 +268,34 @@ impl Tally {
     }
 
     fn json(self) -> Value {
-        let days: Vec<DayRow> = self
+        let days: Vec<Value> = self
             .days
             .into_iter()
-            .map(|((day, model), b)| DayRow {
-                day,
-                model,
-                tokens: b.tokens,
-                sessions: b.sessions.len(),
-            })
+            .map(|((day, model), b)| b.row(json!({"day": day, "model": model})))
             .collect();
-        let row = |(project, b): (String, Bucket)| ProjectRow {
-            project,
-            tokens: b.tokens,
-            sessions: b.sessions.len(),
-        };
         let mut ranked: Vec<(String, Bucket)> = self.projects.into_iter().collect();
         ranked.sort_by_key(|(_, b)| std::cmp::Reverse(b.tokens.total()));
         let rest = ranked.split_off(ranked.len().min(TOP_PROJECTS));
-        let mut projects: Vec<ProjectRow> = ranked.into_iter().map(row).collect();
         if !rest.is_empty() {
             let mut other = Bucket::default();
             for (_, b) in rest {
                 other.tokens += b.tokens;
                 other.sessions.extend(b.sessions);
             }
-            projects.push(row(("other".to_owned(), other)));
+            ranked.push(("other".to_owned(), other));
         }
+        let projects: Vec<Value> = ranked
+            .into_iter()
+            .map(|(project, b)| b.row(json!({"project": project})))
+            .collect();
         json!({"days": days, "projects": projects})
     }
 }
 
-#[derive(Serialize)]
-struct DayRow {
-    day: String,
-    model: String,
-    #[serde(flatten)]
-    tokens: Tokens,
-    sessions: usize,
-}
-
-#[derive(Serialize)]
-struct ProjectRow {
-    project: String,
-    #[serde(flatten)]
-    tokens: Tokens,
-    sessions: usize,
-}
-
 #[derive(Default, Serialize)]
 struct Calls {
+    tool: String,
+    client: String,
     calls: u64,
     errors: u64,
     ms: u64,
@@ -322,36 +311,24 @@ struct Calls {
     model_tokens: Option<u64>,
 }
 
-#[derive(Serialize)]
-struct ToolRow {
-    tool: String,
-    client: String,
-    #[serde(flatten)]
-    calls: Calls,
-}
-
 #[derive(Deserialize)]
 struct ClaudeLine<'a> {
     #[serde(rename = "type", borrow)]
     kind: Cow<'a, str>,
     #[serde(borrow)]
     timestamp: Cow<'a, str>,
-    #[serde(rename = "requestId", default, borrow)]
-    request_id: Option<Cow<'a, str>>,
-    #[serde(rename = "sessionId", default, borrow)]
-    session_id: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
-    cwd: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    message: ClaudeMessage<'a>,
+    #[serde(rename = "requestId")]
+    request_id: Option<String>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    cwd: Option<String>,
+    message: ClaudeMessage,
 }
 
 #[derive(Deserialize)]
-struct ClaudeMessage<'a> {
-    #[serde(default, borrow)]
-    id: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
-    model: Option<Cow<'a, str>>,
+struct ClaudeMessage {
+    id: Option<String>,
+    model: Option<String>,
     usage: Option<ClaudeUsage>,
 }
 
@@ -369,21 +346,16 @@ struct CodexLine<'a> {
     timestamp: Cow<'a, str>,
     #[serde(rename = "type", borrow)]
     kind: Cow<'a, str>,
-    #[serde(borrow)]
-    payload: CodexPayload<'a>,
+    payload: CodexPayload,
 }
 
 #[derive(Deserialize)]
-struct CodexPayload<'a> {
-    #[serde(rename = "type", default, borrow)]
-    kind: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
-    cwd: Option<Cow<'a, str>>,
-    #[serde(default, borrow)]
-    model: Option<Cow<'a, str>>,
-    #[serde(default)]
+struct CodexPayload {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    cwd: Option<String>,
+    model: Option<String>,
     info: Option<CodexInfo>,
-    #[serde(default)]
     rate_limits: Option<RateLimits>,
 }
 
@@ -540,10 +512,10 @@ fn codex(root: &Path, w: &Window, salt: &str) -> (Tally, Option<(i64, RateLimits
             match (l.kind.as_ref(), p.kind.as_deref()) {
                 ("session_meta", _) | ("turn_context", _) => {
                     if let Some(c) = p.cwd {
-                        cwd = c.into_owned();
+                        cwd = c;
                     }
                     if let Some(m) = p.model {
-                        model = m.into_owned();
+                        model = m;
                     }
                 }
                 ("event_msg", Some("token_count")) => {
@@ -599,7 +571,8 @@ fn tools(dir: &Path, w: &Window) -> (Value, Option<i64>) {
             if !w.holds(e.at) {
                 return;
             }
-            let c = rows.entry((e.tool, e.client)).or_default();
+            let c = (rows.entry((e.tool.clone(), e.client.clone()))).or_default();
+            (c.tool, c.client) = (e.tool, e.client);
             let add = |sum: &mut u64, n: u64| *sum = sum.saturating_add(n);
             add(&mut c.calls, 1);
             add(&mut c.errors, u64::from(!e.ok));
@@ -620,14 +593,7 @@ fn tools(dir: &Path, w: &Window) -> (Value, Option<i64>) {
             }
         });
     }
-    let rows: Vec<ToolRow> = rows
-        .into_iter()
-        .map(|((tool, client), calls)| ToolRow {
-            tool,
-            client,
-            calls,
-        })
-        .collect();
+    let rows: Vec<Calls> = rows.into_values().collect();
     (json!(rows), since)
 }
 
