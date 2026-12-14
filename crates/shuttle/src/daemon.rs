@@ -942,14 +942,7 @@ mod tests {
                 let _ = tx.send(yes);
                 rx
             });
-            let d = daemon(
-                allowed.clone(),
-                Guard {
-                    confirm: Confirm::Every,
-                    asker: Some(asker),
-                    ..Guard::default()
-                },
-            );
+            let d = guarded(allowed.clone(), Confirm::Every, Some(asker));
             d.answer(call("desk_key", json!({"keys": "ctrl+s"}))).await;
             assert_eq!(allowed.0.load(Ordering::Relaxed), want, "{yes}");
         }
@@ -1118,19 +1111,10 @@ mod tests {
                 rx
             })
         };
-        let guarded = |confirm, asker: Option<Asker>| {
-            daemon(
-                Echo,
-                Guard {
-                    confirm,
-                    asker,
-                    ..Guard::default()
-                },
-            )
-        };
         let click = || call("desk_click", json!({"x": 10, "y": 20}));
         let key = || call("desk_key", json!({"keys": "ctrl+s"}));
-        let no = guarded(Confirm::Coordinate, Some(asker(false, asked.clone())));
+        let refuse = asker(false, asked.clone());
+        let no = guarded(Echo, Confirm::Coordinate, Some(refuse));
         assert_eq!(no.answer(click()).await.text, DECLINED);
         assert!(!no.answer(key()).await.is_error);
         assert!(!no.answer(call("desk_windows", json!({}))).await.is_error);
@@ -1221,10 +1205,10 @@ mod tests {
                 "Allow shuttle to run 2 actions: key \"ctrl+l\", left_click at (3, 4)?"
             ]
         );
-        let yes = guarded(Confirm::Every, Some(asker(true, asked.clone())));
+        let yes = guarded(Echo, Confirm::Every, Some(asker(true, asked.clone())));
         assert!(!yes.answer(key()).await.is_error);
         assert!(asked.lock().unwrap().last().unwrap().contains("ctrl+s"));
-        let none = guarded(Confirm::Coordinate, None);
+        let none = guarded(Echo, Confirm::Coordinate, None);
         assert_eq!(none.answer(click()).await.text, NO_ASK);
         assert!(!none.acting() && !none.halted());
     }
@@ -1239,14 +1223,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_confirm_dialog_opens_only_once_the_actions_queued_before_it_are_done() {
         let (asker, pending) = held();
-        let d = daemon(
-            Typing,
-            Guard {
-                confirm: Confirm::Coordinate,
-                asker: Some(asker),
-                ..Guard::default()
-            },
-        );
+        let d = guarded(Typing, Confirm::Coordinate, Some(asker));
         let pause = |ms| tokio::time::sleep(Duration::from_millis(ms));
         let (typed, queued, (asked, open_while_typing)) = tokio::join!(
             d.answer(call("desk_type", json!({"text": "a"}))),
@@ -1284,14 +1261,7 @@ mod tests {
     #[tokio::test]
     async fn an_action_waiting_for_the_turn_never_opens_its_dialog() {
         let (asker, pending) = held();
-        let mut d = daemon(
-            Echo,
-            Guard {
-                confirm: Confirm::Coordinate,
-                asker: Some(asker),
-                ..Guard::default()
-            },
-        );
+        let mut d = guarded(Echo, Confirm::Coordinate, Some(asker));
         d.wait = Duration::from_millis(100);
         let held = d.turn.lock().await;
         let out = tokio::time::timeout(
@@ -1308,14 +1278,7 @@ mod tests {
     #[tokio::test]
     async fn every_desk_call_fails_at_once_while_a_confirm_dialog_is_open() {
         let (asker, pending) = held();
-        let d = daemon(
-            Echo,
-            Guard {
-                confirm: Confirm::Coordinate,
-                asker: Some(asker),
-                ..Guard::default()
-            },
-        );
+        let d = guarded(Echo, Confirm::Coordinate, Some(asker));
         let click = || call("desk_click", json!({"x": 10, "y": 20}));
         let both = async {
             tokio::join!(d.answer(click()), async {
@@ -1430,15 +1393,8 @@ mod tests {
             let _ = tx.send(false);
             rx
         });
-        let d = daemon(
-            Echo,
-            Guard {
-                confirm: Confirm::Coordinate,
-                asker: Some(asker),
-                ..Guard::default()
-            },
-        )
-        .with_recordings(std::env::temp_dir());
+        let d =
+            guarded(Echo, Confirm::Coordinate, Some(asker)).with_recordings(std::env::temp_dir());
         let out = d.answer(call("record_start", json!({}))).await;
         assert_eq!(out.text, DECLINED);
         assert!(!d.recording());
@@ -1451,15 +1407,8 @@ mod tests {
     #[tokio::test]
     async fn record_start_asks_only_once_it_holds_the_desk() {
         let (asker, pending) = held();
-        let mut d = daemon(
-            Echo,
-            Guard {
-                confirm: Confirm::Coordinate,
-                asker: Some(asker),
-                ..Guard::default()
-            },
-        )
-        .with_recordings(std::env::temp_dir());
+        let mut d =
+            guarded(Echo, Confirm::Coordinate, Some(asker)).with_recordings(std::env::temp_dir());
         d.wait = Duration::from_millis(100);
         let held = d.turn.lock().await;
         let out = tokio::time::timeout(
@@ -1476,15 +1425,8 @@ mod tests {
     #[tokio::test]
     async fn a_stop_while_record_start_waits_for_the_desk_ends_it_before_it_asks() {
         let (asker, pending) = held();
-        let d = daemon(
-            Echo,
-            Guard {
-                confirm: Confirm::Coordinate,
-                asker: Some(asker),
-                ..Guard::default()
-            },
-        )
-        .with_recordings(std::env::temp_dir());
+        let d =
+            guarded(Echo, Confirm::Coordinate, Some(asker)).with_recordings(std::env::temp_dir());
         let held = d.turn.lock().await;
         let (out, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(d.answer(call("record_start", json!({}))), async {
@@ -1505,15 +1447,8 @@ mod tests {
     #[tokio::test]
     async fn a_stop_closes_an_open_record_start_question() {
         let (asker, pending) = held();
-        let d = daemon(
-            Echo,
-            Guard {
-                confirm: Confirm::Coordinate,
-                asker: Some(asker),
-                ..Guard::default()
-            },
-        )
-        .with_recordings(std::env::temp_dir());
+        let d =
+            guarded(Echo, Confirm::Coordinate, Some(asker)).with_recordings(std::env::temp_dir());
         let (out, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(d.answer(call("record_start", json!({}))), async {
                 while pending.lock().unwrap().is_none() {
@@ -1602,25 +1537,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_run_dropped_mid_flight_is_no_longer_acting() {
-        let d = Arc::new(daemon(Echo, Guard::default()));
-        let run = tokio::spawn({
-            let d = d.clone();
-            async move {
-                d.answer(call(
-                    "script_run",
-                    json!({"code": "export async function main() { await new Promise((r) => setTimeout(r, 30000)) }"}),
-                ))
-                .await
-            }
-        });
-        assert!(crate::until(40, || d.acting()).await);
-        run.abort();
-        let _ = run.await;
-        assert!(!d.acting());
-    }
-
-    #[tokio::test]
     async fn a_run_lets_go_of_its_desk_holds_when_it_ends_or_is_dropped() {
         let released = Releases::default();
         let d = Arc::new(daemon(released.clone(), Guard::default()));
@@ -1643,6 +1559,7 @@ mod tests {
         assert!(crate::until(40, || d.acting()).await);
         run.abort();
         let _ = run.await;
+        assert!(!d.acting());
         let holders = released.0.lock().unwrap().clone();
         assert_eq!(holders.len(), 2, "{holders:?}");
         assert!(holders.iter().all(|h| h.starts_with("run-")), "{holders:?}");
@@ -2016,6 +1933,15 @@ mod tests {
         Daemon::new(desk, Ok(Models::new(Config::default())), runner(), guard)
     }
 
+    fn guarded<H: Handler>(desk: H, confirm: Confirm, asker: Option<Asker>) -> Daemon<H> {
+        let guard = Guard {
+            confirm,
+            asker,
+            ..Guard::default()
+        };
+        daemon(desk, guard)
+    }
+
     struct Flag(Arc<AtomicBool>);
 
     impl Drop for Flag {
@@ -2085,12 +2011,7 @@ mod tests {
                 let _ = tx.send(true);
                 rx
             });
-            let guard = Guard {
-                confirm,
-                asker: Some(asker),
-                ..Guard::default()
-            };
-            daemon(Echo, guard).with_recordings(std::env::temp_dir())
+            guarded(Echo, confirm, Some(asker)).with_recordings(std::env::temp_dir())
         })
     }
 
