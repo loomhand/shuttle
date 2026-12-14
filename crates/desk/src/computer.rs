@@ -2838,23 +2838,8 @@ mod tests {
     async fn computer_input_takes_the_same_user_check_and_counts_as_the_drivers_own() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("cua.sock");
-        let fake = Fake::bind(&socket).unwrap();
-        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
-        tokio::spawn({
-            let lines = lines.clone();
-            async move {
-                while let Ok((s, ())) = fake.accept().await {
-                    let mut s = BufReader::new(s);
-                    let mut line = String::new();
-                    s.read_line(&mut line).await.unwrap();
-                    lines.lock().unwrap().push(line);
-                    s.get_mut()
-                        .write_all(b"{\"ok\":true,\"result\":{}}\n")
-                        .await
-                        .unwrap();
-                }
-            }
-        });
+        let calls = std::sync::Arc::default();
+        let daemon = window_driver(&socket, &calls, usize::MAX);
         let cua = cua(&socket);
         crate::driver::user_input_since(0.2);
         let refused = cua
@@ -2865,29 +2850,15 @@ mod tests {
             refused.contains("the user used the mouse or keyboard"),
             "{refused}"
         );
-        assert!(lines.lock().unwrap().is_empty());
+        assert!(calls.lock().unwrap().is_empty());
         crate::driver::user_input_since(f64::INFINITY);
         cua.call("s", "click", json!({"x": 1, "y": 1}))
             .await
             .unwrap();
         crate::driver::user_input_since(0.5);
         cua.driver.admit("click", &json!({})).await.unwrap();
-        assert_eq!(lines.lock().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn background_input_refuses_computer_actions_before_any_driver_call() {
-        let dir = tempfile::tempdir().unwrap();
-        let cua = cua(&dir.path().join("none.sock")).background(true);
-        let err = cua
-            .run(
-                "a",
-                "desk_computer_act",
-                json!({"action": "click", "x": 10, "y": 10}),
-            )
-            .await
-            .unwrap_err();
-        assert!(err.contains("needs the foreground"), "{err}");
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        daemon.abort();
     }
 
     #[tokio::test]
@@ -2907,7 +2878,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn background_input_never_reaches_the_xtest_typer() {
+    async fn background_input_refuses_computer_actions_before_the_xtest_typer_or_any_driver_call() {
         let dir = tempfile::tempdir().unwrap();
         let socket = endpoint(dir.path());
         let calls = std::sync::Arc::default();
@@ -2915,13 +2886,16 @@ mod tests {
         let mut cua = cua(&socket).background(true);
         cua.typer = |_, _, _| panic!("the XTest typer ran in background");
         for args in [
+            json!({"action": "click", "x": 10, "y": 10}),
             json!({"action": "type", "text": "Ab3!x"}),
             json!({"actions": [{"action": "type", "text": "Ab3!x"}]}),
         ] {
-            let err = cua.run("a", "desk_computer_act", args).await.unwrap_err();
-            assert!(err.contains("needs the foreground"), "{err}");
+            let act = cua.run("a", "desk_computer_act", args.clone());
+            let err = act.await.expect_err(&args.to_string());
+            assert!(err.contains("needs the foreground"), "{args}: {err}");
         }
-        assert!(types(&calls).is_empty(), "{:?}", calls.lock().unwrap());
+        let calls = calls.lock().unwrap();
+        assert!(calls.is_empty(), "{calls:?}");
         driver.abort();
     }
 
@@ -3032,20 +3006,7 @@ mod tests {
     async fn a_click_near_the_last_one_waits_out_the_double_click_time() {
         let dir = tempfile::tempdir().unwrap();
         let socket = endpoint(dir.path());
-        let listener = Fake::bind(&socket).unwrap();
-        let driver = tokio::spawn(async move {
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                reader
-                    .into_inner()
-                    .write_all(b"{\"ok\":true,\"result\":{}}\n")
-                    .await
-                    .unwrap();
-            }
-        });
+        let driver = window_driver(&socket, &std::sync::Arc::default(), usize::MAX);
         let cua = cua(&socket);
         let click = |x: f64| json!({"x": x, "y": 300.0});
         cua.request("s", "click", click(300.0)).await.unwrap();
@@ -3328,24 +3289,10 @@ mod tests {
         let listener = Fake::bind(&socket).unwrap();
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let log = std::sync::Arc::clone(&calls);
-        let driver = tokio::spawn(async move {
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut reader = BufReader::new(stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                log.lock()
-                    .unwrap()
-                    .push(serde_json::from_str::<Value>(&line).unwrap());
-                reader
-                    .into_inner()
-                    .write_all(
-                        b"{\"ok\":true,\"result\":{\"structuredContent\":{\"windows\":[]}}}\n",
-                    )
-                    .await
-                    .unwrap();
-            }
-        });
+        let driver = tokio::spawn(listener.serve(move |req| {
+            log.lock().unwrap().push(req.clone());
+            json!({"ok": true, "result": {"structuredContent": {"windows": []}}})
+        }));
         let cua = cua(&socket);
         let out = cua
             .act(json!({"action": "key", "key": "escape"}))
@@ -4398,68 +4345,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_dropped_human_click_holds_the_input_until_the_hand_lets_go() {
+    async fn a_dropped_human_click_or_type_holds_the_input_until_the_hand_lets_go() {
         static PRESSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         static LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let dir = tempfile::tempdir().unwrap();
-        let (socket, _, driver) = scaling_driver(dir.path(), 640);
-        let mut cua = cua(&socket);
-        cua.hand = |_, stop| {
-            PRESSING.store(true, Ordering::SeqCst);
-            while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(1));
+        for act in [
+            json!({"action": "click", "x": 100.0, "y": 40.0, "human": true}),
+            json!({"action": "type", "x": 100.0, "y": 40.0, "text": "hi", "human": true}),
+        ] {
+            PRESSING.store(false, Ordering::SeqCst);
+            LET_GO.store(false, Ordering::SeqCst);
+            let dir = tempfile::tempdir().unwrap();
+            let (socket, _, driver) = scaling_driver(dir.path(), 640);
+            let mut cua = cua(&socket);
+            cua.hand = |_, stop| {
+                PRESSING.store(true, Ordering::SeqCst);
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                LET_GO.store(true, Ordering::SeqCst);
+                Ok(true)
+            };
+            cua.state(json!({})).await.unwrap();
+            let pressing = async {
+                while !PRESSING.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            tokio::select! {
+                out = cua.act(act.clone()) => panic!("{act}: {out:?}"),
+                () = pressing => {}
             }
-            std::thread::sleep(Duration::from_millis(100));
-            LET_GO.store(true, Ordering::SeqCst);
-            Ok(true)
-        };
-        cua.state(json!({})).await.unwrap();
-        let click = cua.act(json!({"action": "click", "x": 100.0, "y": 40.0, "human": true}));
-        let pressing = async {
-            while !PRESSING.load(Ordering::SeqCst) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        };
-        tokio::select! {
-            out = click => panic!("{out:?}"),
-            () = pressing => {}
+            let _input = cua.input.clone().lock_owned().await;
+            assert!(LET_GO.load(Ordering::SeqCst), "{act}");
+            driver.abort();
         }
-        let _input = cua.input.clone().lock_owned().await;
-        assert!(LET_GO.load(Ordering::SeqCst));
-        driver.abort();
-    }
-
-    #[tokio::test]
-    async fn a_human_type_dropped_in_its_focus_click_holds_the_input_until_the_hand_lets_go() {
-        static PRESSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        static LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let dir = tempfile::tempdir().unwrap();
-        let (socket, _, driver) = scaling_driver(dir.path(), 640);
-        let mut cua = cua(&socket);
-        cua.hand = |_, stop| {
-            PRESSING.store(true, Ordering::SeqCst);
-            while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            LET_GO.store(true, Ordering::SeqCst);
-            Ok(true)
-        };
-        cua.state(json!({})).await.unwrap();
-        let typed =
-            cua.act(json!({"action": "type", "x": 100.0, "y": 40.0, "text": "hi", "human": true}));
-        let pressing = async {
-            while !PRESSING.load(Ordering::SeqCst) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        };
-        tokio::select! {
-            out = typed => panic!("{out:?}"),
-            () = pressing => {}
-        }
-        let _input = cua.input.clone().lock_owned().await;
-        assert!(LET_GO.load(Ordering::SeqCst));
-        driver.abort();
     }
 
     #[tokio::test]
@@ -5414,13 +5334,7 @@ mod tests {
                 .step_by(COLOR_STRIDE)
                 .any(|p| seen.insert(*p) && seen.len() > PHOTO_COLORS)
         };
-        let mut seed = 11u32;
-        let mut next = || {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-            (seed >> 16) as u8
-        };
         let pixels = 1280 * 800;
-        let noise: Vec<u8> = (0..pixels * 3).map(|_| next()).collect();
         let flat = vec![230u8; pixels * 3];
         let ui: Vec<u8> = (0..pixels)
             .flat_map(|i| {
@@ -5441,7 +5355,7 @@ mod tests {
                 .collect()
         };
         for (name, rgb) in [
-            ("noise", noise),
+            ("noise", noise(11, pixels * 3)),
             ("flat", flat),
             ("ui", ui),
             ("below", blocks(PHOTO_COLORS - 1)),
@@ -5480,13 +5394,8 @@ mod tests {
         assert_eq!(decoded, rgb);
         assert!(shrink(&B64.decode("iVBORw0KGgoAAAANSUhEUg==").unwrap()).is_none());
 
-        let mut seed = 7u32;
-        let noise: Vec<u8> = (0..w * h * 4)
-            .map(|i| {
-                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                if i % 4 == 3 { 255 } else { (seed >> 24) as u8 }
-            })
-            .collect();
+        let mut noise = noise(7, flat.len());
+        noise.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
         let photo = B64
             .decode(shrink(&fast_png(w, h, &noise)).unwrap())
             .unwrap();
@@ -5497,13 +5406,6 @@ mod tests {
     fn a_screenshot_reports_its_format_size_and_input_tokens() {
         let (w, h) = (1024u32, 640u32);
         let flat = vec![200u8; (w * h * 3) as usize];
-        let mut seed = 7u32;
-        let noise: Vec<u8> = (0..w * h * 3)
-            .map(|_| {
-                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                (seed >> 24) as u8
-            })
-            .collect();
         let rgba: Vec<u8> = flat
             .as_chunks::<3>()
             .0
@@ -5512,7 +5414,7 @@ mod tests {
             .collect();
         for (format, image) in [
             ("webp", encode(w, h, &flat).unwrap()),
-            ("jpeg", encode(w, h, &noise).unwrap()),
+            ("jpeg", encode(w, h, &noise(7, flat.len())).unwrap()),
             ("png", fast_png(w, h, &rgba)),
         ] {
             assert_eq!(image_size(&image), Some((format, w, h)));
@@ -5593,13 +5495,7 @@ mod tests {
 
     #[test]
     fn rgb_drops_the_alpha_of_every_pixel_as_a_per_pixel_copy_does() {
-        let mut seed = 0x2545_f491_u32;
-        let rgba: Vec<u8> = (0..4 * 1001)
-            .map(|_| {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (seed >> 24) as u8
-            })
-            .collect();
+        let rgba = noise(0x2545_f491, 4 * 1001);
         let copied: Vec<u8> = rgba
             .as_chunks::<4>()
             .0
@@ -5751,50 +5647,37 @@ mod tests {
 
     #[test]
     fn a_left_click_a_navigation_key_or_a_typed_newline_commits() {
-        let act = |action: &str, key: Option<&str>, keys: Option<&[&str]>, button: Option<&str>| {
-            ActArgs {
-                action: action.to_owned(),
-                key: key.map(str::to_owned),
-                keys: keys.map(|k| k.iter().map(|s| (*s).to_owned()).collect()),
-                button: button.map(str::to_owned),
-                ..ActArgs::default()
-            }
-        };
-        assert!(commits(&act("click", None, None, None)));
-        assert!(commits(&act("double_click", None, None, Some("left"))));
-        assert!(!commits(&act("click", None, None, Some("right"))));
-        assert!(!commits(&act("right_click", None, None, None)));
-        assert!(commits(&act("key", Some("Return"), None, None)));
-        assert!(!commits(&act("key", Some("Tab"), None, None)));
-        assert!(commits(&act("hotkey", None, Some(&["alt", "Left"]), None)));
-        assert!(!commits(&act("hotkey", None, Some(&["ctrl", "l"]), None)));
-        assert!(!commits(&act("type", None, None, None)));
-        let typed = |text: &str| ActArgs {
-            action: "type".to_owned(),
-            text: Some(text.to_owned()),
-            ..ActArgs::default()
-        };
-        assert!(commits(&typed("https://example.com\n")));
-        assert!(!commits(&typed("Ada Lovelace")));
+        for (act, want) in [
+            (json!({"action": "click"}), true),
+            (json!({"action": "double_click", "button": "left"}), true),
+            (json!({"action": "click", "button": "right"}), false),
+            (json!({"action": "right_click"}), false),
+            (json!({"action": "key", "key": "Return"}), true),
+            (json!({"action": "key", "key": "Tab"}), false),
+            (json!({"action": "hotkey", "keys": ["alt", "Left"]}), true),
+            (json!({"action": "hotkey", "keys": ["ctrl", "l"]}), false),
+            (json!({"action": "type"}), false),
+            (
+                json!({"action": "type", "text": "https://example.com\n"}),
+                true,
+            ),
+            (json!({"action": "type", "text": "Ada Lovelace"}), false),
+        ] {
+            assert_eq!(commits(&parse(act.clone()).unwrap()), want, "{act}");
+        }
     }
 
     #[test]
     fn return_and_a_typed_line_confirm_and_only_left_clicks_click_left() {
-        let act =
-            |action: &str, key: Option<&str>, text: Option<&str>, button: Option<&str>| ActArgs {
-                action: action.to_owned(),
-                key: key.map(str::to_owned),
-                text: text.map(str::to_owned),
-                button: button.map(str::to_owned),
-                ..ActArgs::default()
-            };
-        assert!(confirms(&act("key", Some("Return"), None, None)));
-        assert!(!confirms(&act("key", Some("F5"), None, None)));
-        assert!(confirms(&act("type", None, Some("name.txt\n"), None)));
-        assert!(!confirms(&act("type", None, Some("name.txt"), None)));
-        assert!(clicks_left(&act("click", None, None, None)));
-        assert!(!clicks_left(&act("click", None, None, Some("right"))));
-        assert!(!clicks_left(&act("right_click", None, None, None)));
+        let confirms = |act| confirms(&parse(act).unwrap());
+        let clicks_left = |act| clicks_left(&parse(act).unwrap());
+        assert!(confirms(json!({"action": "key", "key": "Return"})));
+        assert!(!confirms(json!({"action": "key", "key": "F5"})));
+        assert!(confirms(json!({"action": "type", "text": "name.txt\n"})));
+        assert!(!confirms(json!({"action": "type", "text": "name.txt"})));
+        assert!(clicks_left(json!({"action": "click"})));
+        assert!(!clicks_left(json!({"action": "click", "button": "right"})));
+        assert!(!clicks_left(json!({"action": "right_click"})));
     }
 
     #[test]
@@ -6254,6 +6137,14 @@ mod tests {
             }
         }));
         (socket, clicks, driver)
+    }
+
+    fn noise(mut seed: u32, len: usize) -> Vec<u8> {
+        let next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 24) as u8
+        };
+        std::iter::repeat_with(next).take(len).collect()
     }
 
     fn fast_png(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
