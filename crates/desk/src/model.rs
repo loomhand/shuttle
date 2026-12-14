@@ -284,6 +284,9 @@ pub trait Access {
             .collect())
     }
     fn evict(&mut self) {}
+    fn floating() -> Vec<Value> {
+        Vec::new()
+    }
     fn off_space(&mut self) -> Vec<Frame> {
         Vec::new()
     }

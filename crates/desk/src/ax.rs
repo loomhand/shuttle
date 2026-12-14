@@ -20,6 +20,7 @@ use core_foundation::url::CFURL;
 use desk_core::text::clip;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_foundation::NSString;
+use serde_json::{Value, json};
 
 use crate::ax_roles::{self, Facts, Kind};
 use crate::desk::CLOSE_UNANSWERED;
@@ -43,7 +44,9 @@ const POINT_TYPE: u32 = 1;
 const SIZE_TYPE: u32 = 2;
 const ON_SCREEN_ONLY: u32 = 1;
 const EXCLUDE_DESKTOP: u32 = 1 << 4;
+const FLOATING_LEVEL: i64 = 3;
 const OVERLAY_LEVEL: i64 = 102;
+const MIN_PANEL_EDGE: f64 = 40.0;
 const PATH_MAX: usize = 4096;
 const PATH_MAX_DEPTH: usize = 16;
 const NAME_CHARS: usize = 200;
@@ -143,10 +146,7 @@ impl Ax {
             climb_names: names(CLIMB_ATTRS),
             ids: HashMap::new(),
             hashes: HashMap::new(),
-            driver: std::env::current_exe()
-                .and_then(std::fs::canonicalize)
-                .ok()
-                .map(|e| e.with_file_name("cua-driver")),
+            driver: driver_exe(),
         })
     }
 
@@ -418,6 +418,14 @@ impl Access for Ax {
     fn frames_of(&mut self, pid: u32) -> Result<Vec<Frame>, String> {
         let apps = self.listed(Some(pid));
         Ok(self.app_frames(apps))
+    }
+
+    fn floating() -> Vec<Value> {
+        let (own, driver) = (std::process::id(), driver_exe());
+        floating_rows(&window_list(), |pid| {
+            pid == own
+                || driver.is_some() && i32::try_from(pid).is_ok_and(|p| exe_path(p) == driver)
+        })
     }
 
     fn evict(&mut self) {
@@ -1407,27 +1415,26 @@ fn exe_path(pid: i32) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n])))
 }
 
+fn driver_exe() -> Option<PathBuf> {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .map(|e| e.with_file_name("cua-driver"))
+}
+
 /// The processes with a window on screen, front to back, each with the bounds of those windows.
 fn shown_windows() -> Vec<(i32, Vec<[f64; 4]>)> {
     let mut apps: Vec<(i32, Vec<[f64; 4]>)> = Vec::new();
-    let (owner, bounds) = (
-        CFString::from_static_string("kCGWindowOwnerPID"),
-        CFString::from_static_string("kCGWindowBounds"),
-    );
-    let sides = ["X", "Y", "Width", "Height"].map(CFString::from_static_string);
+    let owner = CFString::from_static_string("kCGWindowOwnerPID");
     for d in on_screen() {
         let Some(p) = number(&d, &owner).and_then(|p| i32::try_from(p).ok()) else {
             continue;
         };
-        let rect = d.find(&bounds).and_then(|v| dictionary(&v)).and_then(|b| {
-            let [x, y, w, h] = sides.each_ref().map(|k| float(&b, k));
-            Some([x?, y?, w?, h?])
-        });
         let at = apps.iter().position(|(q, _)| *q == p).unwrap_or_else(|| {
             apps.push((p, Vec::new()));
             apps.len() - 1
         });
-        apps[at].1.extend(rect);
+        apps[at].1.extend(rect(&d));
     }
     apps
 }
@@ -1525,6 +1532,44 @@ fn on_screen() -> Vec<CFDictionary<CFString, CFType>> {
     let mut list = window_list();
     list.retain(|d| number(d, &layer) == Some(0));
     list
+}
+
+fn floating_rows(
+    list: &[CFDictionary<CFString, CFType>],
+    skip: impl Fn(u32) -> bool,
+) -> Vec<Value> {
+    let (id, owner, layer, alpha) = (
+        CFString::from_static_string("kCGWindowNumber"),
+        CFString::from_static_string("kCGWindowOwnerPID"),
+        CFString::from_static_string("kCGWindowLayer"),
+        CFString::from_static_string("kCGWindowAlpha"),
+    );
+    list.iter()
+        .filter(|d| number(d, &layer) == Some(FLOATING_LEVEL))
+        .filter(|d| float(d, &alpha).is_none_or(|a| a > 0.0))
+        .rev()
+        .enumerate()
+        .filter_map(|(z, d)| {
+            let pid = u32::try_from(number(d, &owner)?).ok()?;
+            let [x, y, width, height] = rect(d)?;
+            (width.min(height) >= MIN_PANEL_EDGE && !skip(pid)).then(|| {
+                json!({
+                    "window_id": number(d, &id),
+                    "pid": pid,
+                    "bounds": {"x": x, "y": y, "width": width, "height": height},
+                    "layer": FLOATING_LEVEL,
+                    "z_index": z,
+                })
+            })
+        })
+        .collect()
+}
+
+fn rect(d: &CFDictionary<CFString, CFType>) -> Option<[f64; 4]> {
+    let b = dictionary(&*d.find(CFString::from_static_string("kCGWindowBounds"))?)?;
+    let [x, y, w, h] =
+        ["X", "Y", "Width", "Height"].map(|k| float(&b, &CFString::from_static_string(k)));
+    Some([x?, y?, w?, h?])
 }
 
 fn window_list() -> Vec<CFDictionary<CFString, CFType>> {
@@ -2052,6 +2097,60 @@ mod tests {
     fn the_front_app_is_read_off_the_main_thread_without_asking_an_app() {
         let front = std::thread::spawn(front_app).join().unwrap();
         assert!(front.is_none_or(|p| p > 0));
+    }
+
+    #[test]
+    fn floating_rows_are_the_visible_floating_windows_of_other_processes() {
+        let full = [0.0, 0.0, 1000.0, 800.0];
+        let list = [
+            window(1, 60, 1000, 1.0, full),
+            window(2, 61, 101, 1.0, [0.0, 40.0, 200.0, 300.0]),
+            window(3, 62, 25, 1.0, [900.0, 0.0, 200.0, 40.0]),
+            window(4, 63, 20, 1.0, [0.0, 700.0, 900.0, 80.0]),
+            window(5, 64, 3, 1.0, [300.0, 200.0, 300.0, 150.0]),
+            window(6, 65, 3, 0.0, full),
+            window(7, 66, 3, 1.0, [0.0, 0.0, 300.0, 39.0]),
+            window(8, 7, 3, 1.0, [300.0, 200.0, 300.0, 150.0]),
+            window(9, 67, 3, 1.0, [700.0, 500.0, 100.0, 40.0]),
+            window(10, 64, 0, 1.0, full),
+        ];
+        let mut rows = floating_rows(&list, |pid| pid == 7);
+        rows.sort_by_key(|r| r["z_index"].as_i64());
+        let ids: Vec<_> = rows.iter().map(|r| r["window_id"].as_i64()).collect();
+        assert_eq!(ids, [Some(9), Some(5)]);
+        assert_eq!(
+            (&rows[1]["pid"], &rows[1]["layer"], &rows[1]["bounds"]),
+            (
+                &json!(64),
+                &json!(3),
+                &json!({"x": 300.0, "y": 200.0, "width": 300.0, "height": 150.0})
+            )
+        );
+    }
+
+    fn window(
+        id: i32,
+        pid: i32,
+        layer: i32,
+        alpha: f64,
+        bounds: [f64; 4],
+    ) -> CFDictionary<CFString, CFType> {
+        let key = CFString::from_static_string;
+        let rect: Vec<_> = ["X", "Y", "Width", "Height"]
+            .into_iter()
+            .zip(bounds)
+            .map(|(k, v)| (key(k), CFNumber::from(v).as_CFType()))
+            .collect();
+        CFDictionary::from_CFType_pairs(&[
+            (key("kCGWindowNumber"), CFNumber::from(id).as_CFType()),
+            (key("kCGWindowOwnerPID"), CFNumber::from(pid).as_CFType()),
+            (key("kCGWindowLayer"), CFNumber::from(layer).as_CFType()),
+            (key("kCGWindowAlpha"), CFNumber::from(alpha).as_CFType()),
+            (
+                key("kCGWindowBounds"),
+                CFDictionary::from_CFType_pairs(&rect).as_CFType(),
+            ),
+        ])
     }
 
     fn bare() -> Ax {

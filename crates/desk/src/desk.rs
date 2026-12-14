@@ -2523,6 +2523,15 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         self.driver_windows(json!({"on_screen_only": true})).await
     }
 
+    async fn floating(&self) -> Result<Vec<Value>, String> {
+        if self.os != Os::Mac {
+            return Ok(Vec::new());
+        }
+        tokio::task::spawn_blocking(B::floating)
+            .await
+            .map_err(|e| format!("read the floating windows: {e}"))
+    }
+
     async fn driver_windows(&self, req: Value) -> Result<Vec<Value>, String> {
         let mut listed = self.call("list_windows", req).await?;
         Ok(match listed["structuredContent"]["windows"].take() {
@@ -3019,9 +3028,11 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     }
 
     async fn mask_rects(&self) -> Result<Vec<([f64; 4], bool, Option<u32>)>, String> {
-        let mut windows = self.on_screen().await?;
+        let (listed, floating) = tokio::join!(self.on_screen(), self.floating());
+        let mut windows = listed?;
+        windows.extend(floating?);
         let frames = self.access.run(CALL_LIMIT, (), B::frames).await?;
-        windows.sort_by_key(|w| w["z_index"].as_i64().unwrap_or(i64::MIN));
+        windows.sort_by_key(|w| (layer(w), w["z_index"].as_i64().unwrap_or(i64::MIN)));
         Ok(windows
             .into_iter()
             .map(|w| {
@@ -3777,6 +3788,7 @@ fn outline(nodes: &[Node], max_chars: usize) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
 
@@ -3807,6 +3819,7 @@ pub(crate) mod tests {
     static TYPED_HUMAN: Mutex<Vec<bool>> = Mutex::new(Vec::new());
     static SENT_ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static PRESSED: Mutex<Vec<Gesture>> = Mutex::new(Vec::new());
+    static FLOATING: Mutex<VecDeque<Vec<Value>>> = Mutex::new(VecDeque::new());
 
     macro_rules! idle {
         (tree) => {
@@ -10634,6 +10647,55 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_masked_shot_stacks_the_floating_windows_over_the_normal_ones_in_their_own_order() {
+        let desk =
+            Desk::new(|| Ok(Layered), Desktop(Arc::default()), Os::Mac).allow(&["notepad".into()]);
+        let shot = pixels(&desk.run("desk_shot", json!({})).await.unwrap());
+        let row = |y: usize| -> Vec<bool> {
+            shot[y * 10..][..10]
+                .iter()
+                .map(|p| *p == [255; 3])
+                .collect()
+        };
+        let (on, off) = (true, false);
+        assert_eq!(
+            [row(0), row(1), row(5)],
+            [
+                [off, on, on, on, off, on, off, off, off, off],
+                [off, off, off, on, on, off, off, off, off, off],
+                [off, off, on, on, on, on, on, on, on, on],
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_masked_shot_is_taken_again_when_a_floating_window_opens_moves_or_closes_meanwhile() {
+        let at = |x: f64| vec![floating(8, 0, [x, 500.0, 200.0, 100.0])];
+        let cases = [
+            ([vec![], at(0.0)], [false, false, true]),
+            ([at(0.0), at(100.0)], [true, false, false]),
+            ([at(0.0), vec![]], [true, true, true]),
+        ];
+        for ([before, after], white) in cases {
+            *lock(&FLOATING) = [before, after.clone(), after.clone(), after].into();
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let masked = Desk::new(|| Ok(Scripted), Desktop(calls.clone()), Os::Mac)
+                .allow(&["notepad".into()]);
+            let shot = pixels(&masked.run("desk_shot", json!({})).await.unwrap());
+            assert_eq!([50, 51, 52].map(|i| shot[i] == [255; 3]), white);
+            let count = |tool: &str| calls.lock().unwrap().iter().filter(|t| *t == tool).count();
+            assert_eq!((count("get_desktop_state"), count("list_windows")), (2, 4));
+            assert!(lock(&FLOATING).is_empty());
+        }
+        *lock(&FLOATING) = [at(0.0)].into();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let open = Desk::new(|| Ok(Scripted), Desktop(calls.clone()), Os::Mac);
+        open.run("desk_shot", json!({})).await.unwrap();
+        assert_eq!(*calls.lock().unwrap(), ["get_desktop_state"]);
+        assert_eq!(lock(&FLOATING).len(), 1);
+    }
+
+    #[tokio::test]
     async fn an_allowlisted_shot_from_the_native_grab_paints_the_windows_outside_it_black() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let grabbed = || {
@@ -13328,6 +13390,43 @@ pub(crate) mod tests {
                 _ => json!({}),
             })
         }
+    }
+
+    struct Layered;
+
+    impl Access for Layered {
+        as_apps!();
+
+        fn frames(&mut self) -> Result<Vec<Frame>, String> {
+            Apps.frames()
+        }
+
+        fn floating() -> Vec<Value> {
+            vec![
+                floating(8, 3, [400.0, 0.0, 100.0, 100.0]),
+                floating(4, 2, [100.0, 0.0, 500.0, 100.0]),
+                floating(8, 1, [0.0, 0.0, 300.0, 200.0]),
+                floating(30, 0, [0.0, 500.0, 200.0, 100.0]),
+            ]
+        }
+    }
+
+    struct Scripted;
+
+    impl Access for Scripted {
+        as_apps!();
+
+        fn frames(&mut self) -> Result<Vec<Frame>, String> {
+            Apps.frames()
+        }
+
+        fn floating() -> Vec<Value> {
+            lock(&FLOATING).pop_front().unwrap()
+        }
+    }
+
+    fn floating(pid: u32, z: i64, [x, y, width, height]: [f64; 4]) -> Value {
+        json!({"pid": pid, "window_id": 30 + z, "layer": 3, "z_index": z, "bounds": {"x": x, "y": y, "width": width, "height": height}})
     }
 
     struct Titled(Desktop, [f64; 3], AtomicUsize, bool);
