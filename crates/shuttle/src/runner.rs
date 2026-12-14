@@ -630,18 +630,7 @@ mod tests {
         let code = "import { writeFileSync } from 'node:fs'\nexport async function main({ pid, termed }) { process.on('SIGTERM', () => writeFileSync(termed, '')); writeFileSync(pid, String(process.pid)); await new Promise((r) => setTimeout(r, 30000)) }";
         let args =
             json!({"code": code, "params": {"pid": pid_file, "termed": termed}, "timeout_s": 2});
-        tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::select! {
-                report = r.script(args, "run-test") => panic!("the run ended: {report:?}"),
-                () = async {
-                    while !termed.exists() {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                } => {}
-            }
-        })
-        .await
-        .expect("the run got no TERM");
+        dropped_after(&r, args, &termed).await;
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         let gone = crate::until(20, || !alive(&pid)).await;
         if !gone {
@@ -661,18 +650,7 @@ mod tests {
         let code = "import { spawn } from 'node:child_process'\nimport { writeFileSync } from 'node:fs'\nexport async function main({ ready, closed }) { spawn('sh', ['-c', `trap '' PIPE; while echo x; do sleep 0.05; done; : > ${closed}`], { stdio: 'inherit', detached: true }); writeFileSync(ready, ''); await new Promise((r) => setTimeout(r, 30000)) }";
         let args =
             json!({"code": code, "params": {"ready": ready, "closed": closed}, "timeout_s": 30});
-        tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::select! {
-                report = r.script(args, "run-test") => panic!("the run ended: {report:?}"),
-                () = async {
-                    while !ready.exists() {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                } => {}
-            }
-        })
-        .await
-        .expect("the script never got ready");
+        dropped_after(&r, args, &ready).await;
         let gone = crate::until(60, || closed.exists()).await;
         assert!(
             gone,
@@ -715,18 +693,7 @@ mod tests {
         let marker = dir.path().join("dropped");
         let ready = dir.path().join("dropped.ready");
         let args = json!({"code": ON_TERM, "params": {"marker": marker}, "timeout_s": 30});
-        tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::select! {
-                report = r.script(args, "run-test") => panic!("the run ended: {report:?}"),
-                () = async {
-                    while !ready.exists() {
-                        tokio::time::sleep(Duration::from_millis(25)).await;
-                    }
-                } => {}
-            }
-        })
-        .await
-        .expect("the script never got ready");
+        dropped_after(&r, args, &ready).await;
         let termed = crate::until(40, || {
             std::fs::read_to_string(&marker).is_ok_and(|m| m == "term")
         })
@@ -1017,6 +984,22 @@ mod tests {
             dir.join("flows"),
             vec!["HOME".into(), "CARGO_PKG_NAME".into()],
         )
+    }
+
+    #[cfg(unix)]
+    async fn dropped_after(r: &Runner, args: Value, made: &Path) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                report = r.script(args, "run-test") => panic!("the run ended: {report:?}"),
+                () = async {
+                    while !made.exists() {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                } => {}
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the script never made {}", made.display()));
     }
 
     #[cfg(unix)]

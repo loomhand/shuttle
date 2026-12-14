@@ -524,30 +524,22 @@ server.serve_forever()
     }
 
     #[tokio::test]
-    async fn a_service_that_dies_comes_back_and_answers_again() {
-        let s = served(Guard::default()).await;
-        assert!(!s.echo().await.is_error);
-        let first = s.pid().unwrap();
-        // SAFETY: the pid is the fake service this test started.
-        unsafe { libc::kill(first, libc::SIGKILL) };
-        let second = s.restarted(first).await;
-        assert_ne!(second, first, "the service came back");
-        assert!(!s.echo().await.is_error);
-        s.stop().await;
-        assert!(!alive(second), "the service stopped with the daemon");
-    }
-
-    #[tokio::test]
-    async fn a_service_killed_with_its_socket_left_behind_binds_again_on_restart() {
-        let s = served(Guard::default()).await;
-        std::fs::write(s.state("keep-socket"), "").unwrap();
-        let first = s.pid().unwrap();
-        // SAFETY: the pid is the fake service this test started.
-        unsafe { libc::kill(first, libc::SIGKILL) };
-        let second = s.restarted(first).await;
-        assert_ne!(second, first, "the restarted service did not bind");
-        assert!(!s.echo().await.is_error);
-        s.stop().await;
+    async fn a_killed_service_comes_back_and_answers_again_even_over_the_socket_it_left() {
+        for kept in [false, true] {
+            let s = served(Guard::default()).await;
+            if kept {
+                std::fs::write(s.state("keep-socket"), "").unwrap();
+            }
+            assert!(!s.echo().await.is_error, "socket kept {kept}");
+            let first = s.pid().unwrap();
+            // SAFETY: the pid is the fake service this test started.
+            unsafe { libc::kill(first, libc::SIGKILL) };
+            let second = s.restarted(first).await;
+            assert_ne!(second, first, "socket kept {kept}: no service came back");
+            assert!(!s.echo().await.is_error, "socket kept {kept}");
+            s.stop().await;
+            assert!(!alive(second), "socket kept {kept}: outlived the daemon");
+        }
     }
 
     #[tokio::test]

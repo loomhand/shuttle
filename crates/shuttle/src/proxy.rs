@@ -176,29 +176,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_daemon_starts_without_the_http_token_its_children_would_inherit() {
-        let cmd = daemon(Path::new("/bin/true"), "desk.sock");
+    fn the_daemon_starts_by_itself_and_through_its_app_without_the_http_token() {
         let token = std::ffi::OsStr::new(crate::http::TOKEN_ENV);
-        assert!(
-            cmd.as_std()
-                .get_envs()
-                .any(|(k, v)| k == token && v.is_none()),
-            "{:?}",
-            cmd.as_std().get_envs().collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn the_app_bundle_daemon_starts_through_open_without_the_http_token() {
-        let cmd = open_command(Path::new("/Applications/Shuttle.app"), "desk.sock");
-        let token = std::ffi::OsStr::new(crate::http::TOKEN_ENV);
-        assert!(
-            cmd.as_std()
-                .get_envs()
-                .any(|(k, v)| k == token && v.is_none()),
-            "{:?}",
-            cmd.as_std().get_envs().collect::<Vec<_>>()
-        );
+        for cmd in [
+            daemon(Path::new("/bin/true"), "desk.sock"),
+            open_command(Path::new("/Applications/Shuttle.app"), "desk.sock"),
+        ] {
+            let cmd = cmd.as_std();
+            assert!(
+                cmd.get_envs().any(|(k, v)| k == token && v.is_none()),
+                "{:?}: {:?}",
+                cmd.get_program(),
+                cmd.get_envs().collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]
@@ -297,11 +288,7 @@ mod tests {
         });
         std::fs::write(failed(&endpoint), "[android] sets no ui_jar").unwrap();
         let conn = server::connect(&endpoint).await.unwrap();
-        let ask = Call {
-            agent_id: "t".into(),
-            tool: "desk_windows".into(),
-            args: serde_json::json!({}),
-        };
+        let ask = ask("desk_windows", serde_json::json!({}));
         let err = answered(&endpoint, conn, None, &ask).await.unwrap_err();
         assert!(
             err.starts_with("no answer to desk_windows could be read")
@@ -325,11 +312,7 @@ mod tests {
                 *count.lock().unwrap() += 1;
             }
         });
-        let ask = Call {
-            agent_id: "t".into(),
-            tool: "desk_type".into(),
-            args: serde_json::json!({"text": "once"}),
-        };
+        let ask = ask("desk_type", serde_json::json!({"text": "once"}));
         let err = call(&endpoint, &ask).await.unwrap_err();
         assert!(
             err.contains("no answer to desk_type could be read")
@@ -344,11 +327,7 @@ mod tests {
     async fn an_embedded_mcp_with_no_daemon_fails_at_once_and_starts_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let endpoint = dir.path().join("desk.sock").to_string_lossy().into_owned();
-        let ask = Call {
-            agent_id: "t".into(),
-            tool: "desk_windows".into(),
-            args: serde_json::json!({}),
-        };
+        let ask = ask("desk_windows", serde_json::json!({}));
         let started = std::time::Instant::now();
         let err = reach(&endpoint, &ask, true).await.unwrap_err();
         assert!(err.contains("SHUTTLE_EMBEDDED=1"), "{err}");
@@ -358,5 +337,14 @@ mod tests {
             started.elapsed()
         );
         assert!(!Path::new(&endpoint).exists());
+    }
+
+    #[cfg(unix)]
+    fn ask(tool: &str, args: serde_json::Value) -> Call {
+        Call {
+            agent_id: "t".into(),
+            tool: tool.into(),
+            args,
+        }
     }
 }
