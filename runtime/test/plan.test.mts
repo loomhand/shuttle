@@ -169,6 +169,7 @@ test('close on a window that answers no accessibility call escalates even when i
   const r = await main({ steps: [{ close: true }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.match(r.escalate?.reason ?? '', /answers no accessibility calls/)
+  if (process.platform === 'linux') assert.match(r.escalate?.reason ?? '', /^"Exporting" answers no accessibility calls\. If it stopped answering .* title-bar close button .* only killing it and launching it again helps$/)
   assert.equal(r.escalate?.step, 0, JSON.stringify(r))
   assert.ok(!r.trace?.[0]?.noop, JSON.stringify(r.trace))
   assert.ok(!calls.includes('desk_key'), calls.join(' '))

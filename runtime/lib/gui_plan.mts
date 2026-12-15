@@ -109,6 +109,7 @@ const RUN_MAX_S = 110
 const RUN_SPARE = 3000
 const BUSY_MS = 3000
 const INTO_PASSWORD = ' (into a password field)'
+const ACTION_FROZE = OS === 'linux' ? '. If it stopped answering right after an accessibility action (a step that ran an element\'s action), the GTK 3 app may be waiting in a modal dialog that action opened, and it answers no accessibility call until that dialog closes: close the dialog by a click at the point of its title-bar close button on a screenshot, since desk close and {close: true} cannot reach it while its app does not answer, and send the app no key or text: a key deadlocks it for good, and then only killing it and launching it again helps' : ''
 const ALERT_DESK = 'press its button with the desk tool (snapshot with the dialog\'s id from desk windows, then press with the button\'s id)'
 const ALERT_WAYS = `${ALERT_DESK}, or close it with {close: true} when it has a Cancel button`
 const INERT_KEY = /^shift\+[^+]$/i
@@ -670,10 +671,10 @@ async function echoed(w: Win, line: string, shown: Map<string, Text> | null) {
 function late(w: Win) { return new Surprise(`the password showed in "${w.title}" after its Return was sent; clear it (in a terminal, for example \`clear\`) before any screenshot`, { window: w.title }) }
 function changed(w: Win, note: string) { return `"${w.title}" changed while the password was typed, and nothing showed that a prompt took it, so it was not submitted: ${note}` }
 
-function frozen(w: Win, i: number, prev: Step | undefined) { return `"${w.title}" stopped answering accessibility${prev ? ` after step ${i - 1} ${JSON.stringify(unrecorded(prev))}` : ''}: its app is busy or hung; wait and continue from step ${i}, or close it` }
+function frozen(w: Win, i: number, prev: Step | undefined) { return `"${w.title}" stopped answering accessibility${prev ? ` after step ${i - 1} ${JSON.stringify(unrecorded(prev))}` : ''}: its app is busy or hung; wait and continue from step ${i}, or close it${ACTION_FROZE}` }
 function titles(ws: Win[]) { return ws.filter((x) => x.title && !isShell(x)).map((x) => x.title) }
 function unlisted(w: Win) { return `"${w.title}" did not answer the window list in time, so where it is now is unknown and nothing was clicked` }
-function unresponsive(app: string, w: Win) { return `app "${app}" is not answering accessibility: "${w.title}" (pid ${w.pid ?? 'unknown'}) is busy or hung; wait and retry, or close it; a launch would open a second instance` }
+function unresponsive(app: string, w: Win) { return `app "${app}" is not answering accessibility: "${w.title}" (pid ${w.pid ?? 'unknown'}) is busy or hung; wait and retry, or close it; a launch would open a second instance${ACTION_FROZE}` }
 function unanswered(title: string) { return `"${title}" answers no accessibility calls (a dialog opened by an accessibility action blocks its app, and a key would deadlock it): close it with {close: true}, then reopen it by its keyboard shortcut` }
 function isAlert(o: string) { return /^- alert/.test(o) }
 function isDialog(o: string) { return /^- (alert|dialog|file chooser)/.test(o) }
@@ -1587,7 +1588,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const self = w
     const others = self ? ws.filter((x) => x.pid === self.pid && x.title !== self.title && (!BG || ours(x, ws))) : []
     if (w && blocked(o) && others.length) { rec.seen = w.title; rec.how = 'wm'; unique(w); await unsure(w.title, await desk.close(w.title, w.pid, twinId(w, ws))); await settle(w.title); tick('act', t0); if (!await closed(w.title, w.pid, w.id)) throw new Surprise(`"${w.title}" is still open after a close`, await seen()); return }
-    if (w && blocked(o)) throw new Surprise(unanswered(w.title), await seen())
+    if (w && blocked(o)) throw new Surprise(OS === 'linux' ? `"${w.title}" answers no accessibility calls${ACTION_FROZE}` : unanswered(w.title), await seen())
     if (w && !s.window && !isDialog(o)) {
       let d: Win | null = many.find((x) => x.id !== self?.id) ?? null; if (!d) for (const x of others) if (isDialog(await outline(x))) { d = x; break }
       const pid = w.pid
@@ -1595,7 +1596,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
       w = d
     }
     const hung = self ? undefined : ws.find((x) => x.stale && !isShell(x))
-    if (hung) throw new Surprise(`no window is in front, and "${hung.title || hung.app}" is listed as not answering accessibility, as an app hung behind its own dialog leaves it: nothing was sent; wait for it, or close the app`, await seen())
+    if (hung) throw new Surprise(`no window is in front, and "${hung.title || hung.app}" is listed as not answering accessibility, as an app hung behind its own dialog leaves it: nothing was sent; wait for it, or close the app${ACTION_FROZE}`, await seen())
     if (!w) { rec.noop = true; tick('act', t0); return }
     const [title, pid, id, twin] = [w.title, w.pid, w.id, ANDROID ? w.id : twinId(w, s.window ? picked : ws)]; rec.seen = title; if (!w.active && !BG) await desk.focus(title, pid, twin); if (!ANDROID) await desk.key('Escape', at(w))
     if (ANDROID || titledIn(await settle(w.title), title, pid, id)) { unique(w); const one = w; await unsure(title, await desk.close(title, pid, twin).catch((e: unknown) => { throw lone(one) ? new Surprise(`${e instanceof Error ? e.message : String(e)}, and the Escape sent before it did not close the dialog: ${ALERT_DESK}`) : e })) }

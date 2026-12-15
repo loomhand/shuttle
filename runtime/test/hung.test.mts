@@ -17,7 +17,14 @@ test('a plan whose front app stops answering escalates within the wait, names th
   assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`)
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.equal(r.escalate?.step, 1)
-  assert.equal(r.escalate?.reason, '"sales.ods — LibreOffice Calc" stopped answering accessibility after step 0 {"key":"ctrl+shift+F5"}: its app is busy or hung; wait and continue from step 1, or close it')
+  const old = '"sales.ods — LibreOffice Calc" stopped answering accessibility after step 0 {"key":"ctrl+shift+F5"}: its app is busy or hung; wait and continue from step 1, or close it'
+  const reason = r.escalate?.reason ?? ''
+  if (process.platform === 'linux') {
+    assert.ok(reason.startsWith(`${old}. `), reason)
+    assert.ok(reason.indexOf('wait and continue') < reason.indexOf('title-bar close button'), reason)
+  } else {
+    assert.equal(reason, old)
+  }
   assert.deepEqual(r.escalate?.windows, [calc.title])
   assert.deepEqual(keys, ['ctrl+shift+F5'])
 })

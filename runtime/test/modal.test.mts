@@ -199,7 +199,14 @@ test('a close step with no window in front and a window listed as not answering 
   })
   const r = await main({ steps: [{ close: true }] })
   assert.equal(r.ok, false, JSON.stringify(r))
-  assert.equal(r.escalate?.reason, 'no window is in front, and "~/a.txt - Mousepad" is listed as not answering accessibility, as an app hung behind its own dialog leaves it: nothing was sent; wait for it, or close the app')
+  const old = 'no window is in front, and "~/a.txt - Mousepad" is listed as not answering accessibility, as an app hung behind its own dialog leaves it: nothing was sent; wait for it, or close the app'
+  const reason = r.escalate?.reason ?? ''
+  if (process.platform === 'linux') {
+    assert.ok(reason.startsWith(`${old}. `), reason)
+    assert.ok(reason.indexOf('wait for it') < reason.indexOf('title-bar close button'), reason)
+  } else {
+    assert.equal(reason, old)
+  }
   assert.ok(!calls.includes('desk_key') && !calls.includes('desk_close'), calls.join(' '))
 })
 

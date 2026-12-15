@@ -125,6 +125,7 @@ const ACT_CLICK_MISSED: &str = "a hit test at the element's center finds no part
 const COVERED_NO_CLICK: &str = "another app's window covers the point and this window takes no click of its own, so nothing was clicked: bring the window to the front, then click again";
 const COVER_UNCHECKED_NO_CLICK: &str = "the point could not be checked for another app's window and this window takes no click of its own, so nothing was clicked: bring the window to the front, then click again";
 const COVER_UNKNOWN: &str = "the point could not be checked for another app's window on top, so the click went in the background to the window under it and did not move the pointer: confirm its effect by a read-back";
+const ACTION_FROZE: &str = ". If it stopped answering right after an accessibility action (a press that answered how \"action\" or timed out, or an act with action), the GTK 3 app may be waiting in a modal dialog that action opened, and it answers no accessibility call until that dialog closes: close the dialog by a click at the point of its title-bar close button on a screenshot, since desk close and {close: true} cannot reach it while its app does not answer, and send the app no key or text: a key deadlocks it for good, and then only killing it and launching it again helps";
 const ANOTHER_SPACE: &str = "accessibility does not reach it there, so a snapshot or an element action needs it on the current Space; background key, type, click, scroll and drag reach it by its title or pid";
 const UNSEEN_SENT: &str = "the app may not repaint a window nobody sees, so the input may have taken effect even if a screenshot looks unchanged: do not send it again, and confirm its effect by a read-back you can trust or by asking the user";
 const UNSEEN_TYPED: &str = "the app may not repaint a window nobody sees, so the text may be there even if a screenshot looks unchanged: do not type it again, and before you submit it with Return or Send, confirm that it is there by a read-back you can trust or by asking the user";
@@ -806,7 +807,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             ..Extras::default()
         };
         let (window, pid, id) = (a.window, a.pid, a.id);
-        let (allow, background) = (self.allow.clone(), self.bg() && !self.auto);
+        let (allow, background, os) = (self.allow.clone(), self.bg() && !self.auto, self.os);
         let (tree, found, rivals) = self
             .access
             .run(TREE_LIMIT, (), move |b| {
@@ -823,7 +824,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     }
                     None => pick(b, &allow, background, listed, window.as_deref(), pid)?,
                 };
-                let frame = live(frame)?;
+                let frame = live(frame, os)?;
                 let found = started.elapsed().as_micros();
                 Ok((b.tree(&frame, extras)?, found, rivals))
             })
@@ -867,14 +868,14 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             ..Extras::default()
         };
         let (window, pid) = (a.window, a.pid);
-        let (allow, background) = (self.allow.clone(), self.bg() && !self.auto);
+        let (allow, background, os) = (self.allow.clone(), self.bg() && !self.auto, self.os);
         let (mut tree, rivals) = self
             .access
             .run(TREE_LIMIT, (), move |b| {
                 b.evict();
                 let listed = frames(b, pid, &allow)?;
                 let (frame, rivals) = pick(b, &allow, background, listed, window.as_deref(), pid)?;
-                Ok((b.tree(&live(frame)?, extras)?, rivals))
+                Ok((b.tree(&live(frame, os)?, extras)?, rivals))
             })
             .await?;
         let found: Vec<Value> = matches(&tree.nodes, &a.name, a.role.as_deref())
@@ -1052,8 +1053,8 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok());
         }
-        let (allow, background) = (self.allow.clone(), self.bg() && !self.auto);
-        let uia = under && self.os == Os::Windows;
+        let (allow, background, os) = (self.allow.clone(), self.bg() && !self.auto, self.os);
+        let uia = under && os == Os::Windows;
         self.access
             .run(CALL_LIMIT, (), move |b| {
                 b.evict();
@@ -1091,7 +1092,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     Some(held) => (held?, 1),
                     None => pick(b, &allow, background, frames, window, a.pid)?,
                 };
-                let frame = live(frame)?;
+                let frame = live(frame, os)?;
                 let mut out = json!({"found": null, "window": &frame});
                 if rivals > 1 {
                     out["matches"] = rivals.into();
@@ -1130,9 +1131,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     }
 
     async fn close(&self, a: WindowArgs, turn: Option<Turn>) -> Result<String, String> {
-        let (allow, background) = (self.allow.clone(), self.bg() && !self.auto);
+        let (allow, background, os) = (self.allow.clone(), self.bg() && !self.auto, self.os);
         let window = match a.id.as_deref() {
-            Some(id) if self.os == Os::Linux => {
+            Some(id) if os == Os::Linux => {
                 self.id_window(id, &a.window, a.pid).await?.id.parse().ok()
             }
             _ => None,
@@ -1153,10 +1154,13 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                         f
                     }
                 };
-                let frame = live(Frame {
-                    number: window.or(frame.number),
-                    ..frame
-                })?;
+                let frame = live(
+                    Frame {
+                        number: window.or(frame.number),
+                        ..frame
+                    },
+                    os,
+                )?;
                 let closed = b.close(&frame);
                 let mut out =
                     Value::from_iter([("ok", Value::from(true)), ("title", frame.title.into())]);
@@ -3562,10 +3566,11 @@ fn away<B: Access>(b: &mut B, background: bool, named: impl Fn(&Frame) -> bool) 
     ))
 }
 
-fn live(frame: Frame) -> Result<Frame, String> {
+fn live(frame: Frame, os: Os) -> Result<Frame, String> {
     if frame.stale {
+        let froze = if os == Os::Linux { ACTION_FROZE } else { "" };
         return Err(format!(
-            "window list is stale: {:?} did not answer in time, so its app is busy or hung; wait and retry, or close the app",
+            "window list is stale: {:?} did not answer in time, so its app is busy or hung; wait and retry, or close the app{froze}",
             frame.title
         ));
     }
@@ -9378,6 +9383,31 @@ pub(crate) mod tests {
             assert!(err.contains("busy or hung"), "{tool}: {err}");
         }
         assert!(closed(&desk).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stale_linux_window_names_the_deadlock_an_accessibility_action_can_cause() {
+        let busy = || {
+            Ok(Stub::of(vec![Frame {
+                stale: true,
+                ..frame("1.3/117", "Mousepad", 130, true, Some("mousepad"))
+            }]))
+        };
+        for os in [Os::Linux, Os::Mac, Os::Windows] {
+            let desk = Desk::new(busy, Slow(Arc::default()), os);
+            let err = desk
+                .run("desk_snapshot", json!({"window": "Mousepad"}))
+                .await
+                .unwrap_err();
+            let old = r#"window list is stale: "Mousepad" did not answer in time, so its app is busy or hung; wait and retry, or close the app"#;
+            if os == Os::Linux {
+                assert!(err.starts_with(&format!("{old}. ")), "{err}");
+                let click = err.find("title-bar close button");
+                assert!(click.is_some_and(|c| old.len() < c), "{err}");
+            } else {
+                assert_eq!(err, old, "{os:?}");
+            }
+        }
     }
 
     #[tokio::test]
