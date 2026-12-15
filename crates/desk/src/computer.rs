@@ -28,7 +28,8 @@ use crate::desk::{
     text_runs, without_protocol_tail, xtest,
 };
 use crate::driver::{
-    CONNECT_RETRY, Driver, INPUT_TOOLS, Input, ended, image_of, text_of, without_name,
+    CONNECT_RETRY, Driver, INPUT_TOOLS, Input, ended, image_of, text_of, text_without_hint,
+    without_name,
 };
 use crate::keys::{Os, hid_plus, key_names};
 use crate::lock;
@@ -893,7 +894,7 @@ impl Computer {
                 .await
             {
                 Ok(v) => {
-                    let text = text_of(&v);
+                    let text = text_without_hint(&v);
                     crate::desk::adopt(v).await;
                     Ok(text)
                 }
@@ -3581,7 +3582,7 @@ mod tests {
                     "bring_to_front" if !raises => refused("bring_to_front: focus-stealing prevention kept the window behind"),
                     "launch_app" if !starts => refused("no app named TextEdit"),
                     "launch_app" => {
-                        json!({"ok": true, "result": {"content": [{"type": "text", "text": "Launched TextEdit (pid 7)"}]}})
+                        json!({"ok": true, "result": {"content": [{"type": "text", "text": "Launched TextEdit (pid 7)\nNext: Process running; no window ready. Call list_windows for its pid."}], "structuredContent": {"hint": "Process running; no window ready. Call list_windows for its pid."}}})
                     }
                     _ => json!({"ok": true, "result": {"structuredContent": {}}}),
                 }
