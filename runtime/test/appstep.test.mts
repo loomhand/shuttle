@@ -421,6 +421,23 @@ test('an app step that raises one document of a process waits until that documen
   }
 })
 
+test('on macOS an app step whose raise lands late ends at once with the text of an untitled dialog of the raised process that comes to the front', { skip: process.platform !== 'darwin' }, async (t) => {
+  const mail: Win = { id: '9', title: 'Inbox', role: 'window', pid: 5, active: true, app: 'Mail' }
+  const desktop: Win = { id: '1', title: '', role: 'window', pid: 3, active: false, app: 'Finder' }
+  const doc: Win = { id: '2', title: 'b.rtf', role: 'window', pid: 8, active: false, app: 'TextEdit' }
+  const alert: Win = { id: '3', title: '', role: 'dialog', pid: 8, active: true, app: 'TextEdit' }
+  let raises = 0
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(raises < 2 ? [mail, desktop, doc] : [alert, { ...mail, active: false }, desktop, doc])
+    if (tool === 'desk_focus') { raises++; return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    return '{"ok":true}'
+  })
+  const t0 = Date.now()
+  const r = await main({ steps: [{ app: 'TextEdit', title: 'b.rtf' }, { type: 'x', window: 'b.rtf' }] })
+  assert.match(r.escalate?.reason ?? '', /an untitled dialog of "TextEdit"/, JSON.stringify(r))
+  assert.ok(Date.now() - t0 < 2000, JSON.stringify(r))
+})
+
 test('an app step takes a floating window of its app that gets the focus, and ends with the refusal when it does not', async (t) => {
   const refusal = 'its app came to the front with the focus outside it, so nothing was sent'
   for (const focus of [true, false]) {

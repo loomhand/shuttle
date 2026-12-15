@@ -792,8 +792,8 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
     } else if ((!w || known.has(w.title)) && Date.now() - t0 > 150) {
       const hits = ws.filter((x) => (x.id === to?.id || norm(x.title).includes(norm(want))) && (!!w || x.role !== 'alert') && (!open || x.pid === to.pid))
       const [bg, other] = hits; many = hits.length
+      if (bg && !other && w && alertIn(w, bg)) return found(bg, t0)
       if (bg && !other && !again) {
-        if (w && alertIn(w, bg)) return found(bg, t0)
         await desk.focus(bg.title, bg.pid, ANDROID ? bg.id : twinId(bg, ws))
         if (!to) return found(bg, t0)
         again = true
