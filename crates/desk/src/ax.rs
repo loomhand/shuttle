@@ -30,6 +30,7 @@ use crate::model::{
     APP_LAYERS, Access, Act, Extras, Frame, LAUNCH_GRACE, MAX_DEPTH, MAX_NODES, Node, Tree,
     VALUE_CHARS, evict_ids, format_number, hung, is_active, lookup, place,
 };
+use crate::press::ACT_UNCONFIRMED;
 
 const WALK_BUDGET: Duration = Duration::from_secs(4);
 const MESSAGING_TIMEOUT: Duration = Duration::from_millis(500);
@@ -39,6 +40,7 @@ const SELECT_POLL: Duration = Duration::from_millis(25);
 const FRONT_POLL: Duration = Duration::from_millis(10);
 const AX_SUCCESS: i32 = 0;
 const AX_CANNOT_COMPLETE: i32 = -25204;
+const AX_ATTRIBUTE_UNSUPPORTED: i32 = -25205;
 const AX_NO_VALUE: i32 = -25212;
 
 const POINT_TYPE: u32 = 1;
@@ -719,9 +721,9 @@ impl Access for Ax {
     fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
         let el = no_prompt(self.element(id)?, owner_exe)?;
         Ok(match act {
-            Act::Action => pressed(&el) || perform(&el, "AXConfirm") || perform(&el, "AXPick"),
+            Act::Action => first_taken(&el, &["AXPress", "AXConfirm", "AXPick"])?,
             Act::Select if string(attr(&el, "AXRole")) == "AXRadioButton" => {
-                perform(&el, "AXPress")
+                first_taken(&el, &["AXPress"])?
             }
             Act::Select => set_bool(&el, "AXSelected", true) && took_selection(&el),
             Act::Focus => set_bool(&el, "AXFocused", true),
@@ -1345,13 +1347,21 @@ fn no_prompt(el: CFType, exe: impl Fn(i32) -> Option<PathBuf>) -> Result<CFType,
     }
 }
 
-fn perform(el: &CFType, action: &'static str) -> bool {
-    perform_code(el, action) == AX_SUCCESS
+fn first_taken(el: &CFType, actions: &[&'static str]) -> Result<bool, String> {
+    actions
+        .iter()
+        .find_map(|action| taken(action, perform_code(el, action)))
+        .unwrap_or(Ok(false))
 }
 
-/// Whether `el` took its press; an app that does not answer in time, as one in the modal loop the press opened, has taken it.
-fn pressed(el: &CFType) -> bool {
-    matches!(perform_code(el, "AXPress"), AX_SUCCESS | AX_CANNOT_COMPLETE)
+/// What `code` says of `action`, `None` when the element did not take it; an app that does not answer a press in time, as one in the modal loop the press opened, has taken it.
+fn taken(action: &str, code: i32) -> Option<Result<bool, String>> {
+    match code {
+        AX_SUCCESS => Some(Ok(true)),
+        AX_CANNOT_COMPLETE if action == "AXPress" => Some(Ok(true)),
+        AX_CANNOT_COMPLETE | AX_ATTRIBUTE_UNSUPPORTED => Some(Err(ACT_UNCONFIRMED.to_owned())),
+        _ => None,
+    }
 }
 
 fn perform_code(el: &CFType, action: &'static str) -> i32 {
@@ -2162,6 +2172,20 @@ mod tests {
             actives(vec![doc("a.rtf", false), doc("b.rtf", false)], Some(7)),
             ["a.rtf"]
         );
+    }
+
+    #[test]
+    fn an_action_error_that_an_opened_alert_gives_is_no_refusal() {
+        let unconfirmed = Some(Err(ACT_UNCONFIRMED.to_owned()));
+        for action in ["AXPress", "AXConfirm", "AXPick"] {
+            assert_eq!(taken(action, AX_SUCCESS), Some(Ok(true)));
+            assert_eq!(taken(action, AX_ATTRIBUTE_UNSUPPORTED), unconfirmed);
+            for refused in [-25206, -25202, -25200] {
+                assert_eq!(taken(action, refused), None, "{action} {refused}");
+            }
+        }
+        assert_eq!(taken("AXPress", AX_CANNOT_COMPLETE), Some(Ok(true)));
+        assert_eq!(taken("AXConfirm", AX_CANNOT_COMPLETE), unconfirmed);
     }
 
     #[test]

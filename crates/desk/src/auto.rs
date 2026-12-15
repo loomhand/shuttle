@@ -36,6 +36,8 @@ const MAC_HIDDEN: &str = "is minimized or its application is hidden";
 const MAC_OFF_SPACE: &str = "is not among the process's current AXWindows";
 const MAC_OCCLUDED: &str = "Background pointer press refused at screen";
 const MAC_MENU_BEHIND: &str = "invoke_menu does not activate a background app";
+const MAC_MENU_SEGMENT: &str = "invoke_menu: path segment";
+const MAC_MENU_RETITLED: &str = "was not found under";
 const MAC_CONSENT_PENDING: &str = "automation_consent_pending";
 
 /// Whether error `e` of background `tool` on `os` came before anything was delivered, so the foreground may run it once.
@@ -55,7 +57,8 @@ pub(crate) fn pre_send(tool: &str, os: Os, e: &str) -> bool {
                 || e.contains(MAC_OFF_SPACE)
                 || e.contains(MAC_OCCLUDED)
                 || (tool == "desk_key"
-                    && e.contains(MAC_MENU_BEHIND)
+                    && (e.contains(MAC_MENU_BEHIND)
+                        || e.contains(MAC_MENU_SEGMENT) && e.contains(MAC_MENU_RETITLED))
                     && !e.contains(MAC_MENU_OPEN)
                     && !e.contains(MAC_CONSENT_PENDING))))
 }
@@ -73,21 +76,24 @@ mod tests {
 
     const REFUSED: &str = "hotkey: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (key_combo). Retry this action with delivery_mode:\"foreground\"; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
     const OCCLUDED: &str = "click: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (mouse_click): background coordinate injection cannot reach this target at (278,241) — it is occluded by another window (raising it would break the no-foreground contract). Escalate to delivery_mode:\"foreground\".. Retry this action with delivery_mode:\"foreground\"; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
+    const RETITLED: &str = "hotkey: invoke_menu: path segment 1 \"Save\" was not found under \"File\". Items there: \"New\", \"Open…\", \"Save…\"";
     const TRIED: &str = "click: Background delivery is not available for target window class 'Foo' on this event kind (mouse_click): coordinate injection failed (x). Retry this action with delivery_mode:\"foreground\".";
 
     #[test]
-    fn a_macos_key_whose_menu_item_is_disabled_in_the_background_goes_to_the_foreground() {
-        let refused = "hotkey: Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window.";
-        assert!(pre_send("desk_key", Os::Mac, refused));
-        for (tool, os) in [
-            ("desk_key", Os::Windows),
-            ("desk_key", Os::Linux),
-            ("desk_click", Os::Mac),
-            ("desk_type", Os::Mac),
-            ("desk_press", Os::Mac),
-            ("desk_act", Os::Mac),
-        ] {
-            assert!(!pre_send(tool, os, refused), "{tool} {os:?}");
+    fn a_macos_key_whose_menu_item_is_disabled_or_renamed_goes_to_the_foreground() {
+        let disabled = "hotkey: Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window.";
+        for refused in [disabled, RETITLED] {
+            assert!(pre_send("desk_key", Os::Mac, refused));
+            for (tool, os) in [
+                ("desk_key", Os::Windows),
+                ("desk_key", Os::Linux),
+                ("desk_click", Os::Mac),
+                ("desk_type", Os::Mac),
+                ("desk_press", Os::Mac),
+                ("desk_act", Os::Mac),
+            ] {
+                assert!(!pre_send(tool, os, refused), "{tool} {os:?}");
+            }
         }
     }
 
@@ -95,6 +101,10 @@ mod tests {
     fn a_macos_key_whose_menu_may_still_be_open_is_not_retried() {
         let open = "The Edit menu this call opened may still be open: press escape on the window before other input. hotkey: Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window.";
         assert!(!pre_send("desk_key", Os::Mac, open));
+        let renamed = format!(
+            "The File menu this call opened may still be open: press escape on the window before other input. {RETITLED}"
+        );
+        assert!(!pre_send("desk_key", Os::Mac, &renamed));
     }
 
     #[test]
