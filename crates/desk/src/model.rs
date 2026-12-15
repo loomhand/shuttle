@@ -309,6 +309,8 @@ pub trait Access {
     fn hint(&mut self) -> Option<u64> {
         None
     }
+    /// Drops what `hint` keeps for the wait that ends; the next wait's first hint starts afresh.
+    fn end_hint(&mut self) {}
     /// The listed elements of `frame` in preorder.
     fn tree(&mut self, frame: &Frame, extras: Extras) -> Result<Tree, String>;
     /// One element read live; a value has at most `chars` characters.

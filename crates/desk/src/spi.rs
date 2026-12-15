@@ -6,7 +6,12 @@ use desk_core::shot::OFF_SCREEN;
 use desk_core::window::{TITLE_TIERS, title_matches};
 use tokio::runtime::{Builder, Runtime};
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask};
+use x11rb::protocol::Event;
+use x11rb::protocol::xproto::{
+    Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, EventMask,
+    Window,
+};
+use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use crate::atspi::{self, Atspi, Obj};
@@ -20,6 +25,9 @@ pub struct Spi {
     rt: Runtime,
     atspi: Atspi,
     grabber: Option<Grabber>,
+    /// The X watch of the running wait; `Some(None)` once it failed to open or read.
+    watch: Option<Option<XWatch>>,
+    seen: u64,
 }
 
 impl Spi {
@@ -32,6 +40,8 @@ impl Spi {
             rt,
             atspi: Atspi::default(),
             grabber: None,
+            watch: None,
+            seen: 0,
         })
     }
 
@@ -102,6 +112,31 @@ impl Access for Spi {
         let twin = self.twin_of(&frames, w, pid, &title);
         settle_active(&mut frames, pid, &title, twin.as_deref());
         Ok(frames)
+    }
+
+    fn hint(&mut self) -> Option<u64> {
+        let Some(slot) = &mut self.watch else {
+            let watch = XWatch::open().ok();
+            let first = watch.is_some().then_some(self.seen);
+            self.watch = Some(watch);
+            // the next hint moves, so the first tick reads a change that came before the watch
+            self.seen += 1;
+            return first;
+        };
+        match slot.as_mut()?.drain() {
+            Ok(n) => {
+                self.seen += n;
+                Some(self.seen)
+            }
+            Err(_) => {
+                *slot = None;
+                None
+            }
+        }
+    }
+
+    fn end_hint(&mut self) {
+        self.watch = None;
     }
 
     fn tree(&mut self, frame: &Frame, extras: Extras) -> Result<Tree, String> {
@@ -219,6 +254,105 @@ impl Access for Spi {
             app: app(pid),
             ..Frame::default()
         })
+    }
+}
+
+/// An X connection that counts the changes of the root and its clients that the window list shows.
+struct XWatch {
+    conn: RustConnection,
+    watched: Watched,
+    clients: Vec<Window>,
+}
+
+impl XWatch {
+    fn open() -> Result<Self, String> {
+        let (conn, n) = x11rb::connect(None).map_err(|e| format!("connect X: {e}"))?;
+        let root = conn.setup().roots[n].root;
+        let [list, active, name] = [
+            &b"_NET_CLIENT_LIST"[..],
+            b"_NET_ACTIVE_WINDOW",
+            b"_NET_WM_NAME",
+        ]
+        .map(|name| conn.intern_atom(false, name))
+        .map(|sent| ask(sent, "intern atom").map(|r| r.atom));
+        let mask = EventMask::PROPERTY_CHANGE | EventMask::SUBSTRUCTURE_NOTIFY;
+        conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(mask))
+            .map_err(|e| format!("watch the root: {e}"))?;
+        let mut watch = Self {
+            conn,
+            watched: Watched {
+                root,
+                list: list?,
+                active: active?,
+                name: name?,
+            },
+            clients: Vec::new(),
+        };
+        watch.follow()?;
+        Ok(watch)
+    }
+
+    /// Watches the titles of the clients in the root's client list that it does not watch yet.
+    fn follow(&mut self) -> Result<(), String> {
+        let (root, list) = (self.watched.root, self.watched.list);
+        let sent = self
+            .conn
+            .get_property(false, root, list, AtomEnum::WINDOW, 0, 4096);
+        let clients: Vec<Window> = ask(sent, "read the client list")?
+            .value32()
+            .map(Iterator::collect)
+            .unwrap_or_default();
+        let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        for &c in clients.iter().filter(|c| !self.clients.contains(c)) {
+            self.conn
+                .change_window_attributes(c, &aux)
+                .map_err(|e| format!("watch a client: {e}"))?;
+        }
+        self.conn.flush().map_err(|e| format!("flush X: {e}"))?;
+        self.clients = clients;
+        Ok(())
+    }
+
+    /// The window list changes queued since the last call, read without a round trip.
+    fn drain(&mut self) -> Result<u64, String> {
+        let (mut changes, mut listed) = (0, false);
+        while let Some(e) = self
+            .conn
+            .poll_for_event()
+            .map_err(|e| format!("read X events: {e}"))?
+        {
+            changes += u64::from(self.watched.counts(&e));
+            listed |= matches!(&e, Event::PropertyNotify(p)
+                if p.window == self.watched.root && p.atom == self.watched.list);
+        }
+        if listed {
+            self.follow()?;
+        }
+        Ok(changes)
+    }
+}
+
+struct Watched {
+    root: Window,
+    list: Atom,
+    active: Atom,
+    name: Atom,
+}
+
+impl Watched {
+    fn counts(&self, e: &Event) -> bool {
+        match e {
+            Event::PropertyNotify(p) if p.window == self.root => {
+                p.atom == self.list || p.atom == self.active
+            }
+            Event::PropertyNotify(p) => {
+                p.atom == self.name || p.atom == u32::from(AtomEnum::WM_NAME)
+            }
+            Event::MapNotify(m) => !m.override_redirect,
+            Event::ConfigureNotify(c) => !c.override_redirect,
+            Event::UnmapNotify(_) | Event::DestroyNotify(_) => true,
+            _ => false,
+        }
     }
 }
 
@@ -613,6 +747,54 @@ mod tests {
                 .map(|f| f.id.as_str())
                 .collect();
             assert_eq!(active, [if marked[1] { "b" } else { "a" }], "{marked:?}");
+        }
+    }
+
+    #[test]
+    fn only_list_active_title_and_structure_x_events_move_the_hint() {
+        let watched = Watched {
+            root: 1,
+            list: 10,
+            active: 11,
+            name: 12,
+        };
+        let property = |window, atom| {
+            Event::PropertyNotify(x11rb::protocol::xproto::PropertyNotifyEvent {
+                window,
+                atom,
+                ..Default::default()
+            })
+        };
+        for e in [
+            property(1, 10),
+            property(1, 11),
+            property(7, 12),
+            property(7, AtomEnum::WM_NAME.into()),
+            Event::MapNotify(Default::default()),
+            Event::UnmapNotify(Default::default()),
+            Event::DestroyNotify(Default::default()),
+            Event::ConfigureNotify(Default::default()),
+        ] {
+            assert!(watched.counts(&e), "{e:?}");
+        }
+        for e in [
+            property(1, 12),
+            property(1, 99),
+            property(7, 10),
+            property(7, 99),
+            Event::MapNotify(x11rb::protocol::xproto::MapNotifyEvent {
+                override_redirect: true,
+                ..Default::default()
+            }),
+            Event::ConfigureNotify(x11rb::protocol::xproto::ConfigureNotifyEvent {
+                override_redirect: true,
+                ..Default::default()
+            }),
+            Event::Expose(Default::default()),
+            Event::FocusIn(Default::default()),
+            Event::CreateNotify(Default::default()),
+        ] {
+            assert!(!watched.counts(&e), "{e:?}");
         }
     }
 
