@@ -519,7 +519,7 @@ function traced(i: number, rec: Rec, s: Step, escalated: boolean): Trace {
     i, op: rec.op, how: rec.how,
     ...(rec.fg || rec.how === 'foreground' ? { input: 'foreground' as const } : {}),
     ms: rec.ms,
-    ...(rec.was !== undefined ? { was: rec.was === 'mixed' || rec.was === 'unknown' ? rec.was : rec.was ? 'on' : 'off', now: rec.noop || s.verify || escalated || !rec.confirmed ? undefined : s.on === false ? 'off' : 'on' } : {}),
+    ...(rec.was !== undefined ? { was: rec.was === null ? 'unknown' : typeof rec.was === 'string' ? rec.was : rec.was ? 'on' : 'off', now: rec.noop || s.verify || escalated || !rec.confirmed ? undefined : s.on === false ? 'off' : 'on' } : {}),
     ...(rec.now !== undefined ? { now: rec.now ? 'on' : 'off' } : {}),
     ...(rec.noop ? { noop: true } : {}),
     ...(rec.checked !== undefined ? { ground: { check: rec.checked, p: rec.p, p_zoom: rec.p_zoom, p_full: rec.p_full, hit: rec.ground_hit ?? '' } } : {}),
@@ -707,7 +707,7 @@ async function vision(prompt: string, shot: Buffer, field: 'ok' | 'on'): Promise
 }
 
 async function checked(n: Node, verify = false): Promise<boolean | 'mixed' | 'unknown' | null> {
-  return timed('state', async () => { try { const r = await desk.read(n.id); return r.states.includes('mixed') ? 'mixed' : r.states.includes('checked') || r.states.includes('pressed') || (verify && OS === 'linux' && r.role === 'menuitem' && !r.states.includes('checkable') ? 'unknown' : false) } catch { return null } })
+  return timed('state', async () => { try { const r = await desk.read(n.id); return r.states.includes('mixed') ? 'mixed' : r.states.includes('checked') || r.states.includes('pressed') || (verify && OS === 'linux' && !ANDROID && r.role === 'menuitem' && !r.states.includes('checkable') ? 'unknown' : false) } catch { return null } })
 }
 // a command-line word may extend the app name: gnome-terminal-server for gnome-terminal
 function ownedBy(pid: number | null, app: string) {

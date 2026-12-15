@@ -40,9 +40,9 @@ test('a verify by value passes only on the value itself, and a spin button may a
   assert.equal(await ok('5'), false)
 })
 
-test('a verify of a menu item with no check state says its state is unknown, and one that is checkable but unchecked is off', { skip: process.platform !== 'linux' }, async (t) => {
-  let states = ['showing']; let looked = 0
-  const item = () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menuitem', name: 'Word Wrap', states, bounds: [10, 10, 100, 20] })
+test('a verify of a menu item with no check state says its state is unknown, and a checkable item or a checkbox that is not checked is off', { skip: process.platform !== 'linux' }, async (t) => {
+  let states = ['showing']; let role = 'menuitem'; let looked = 0
+  const item = () => ({ ref: 1, id: '1/2', parent: 0, depth: 1, role, name: 'Word Wrap', states, bounds: [10, 10, 100, 20] })
   await daemon(t, ({ tool }) => {
     if (tool === 'desk_windows') return JSON.stringify([win])
     if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: [root, item()] })
@@ -50,13 +50,25 @@ test('a verify of a menu item with no check state says its state is unknown, and
     if (tool === 'model_ask') looked++
     return '{"ok":true}'
   })
-  for (const [shown, was, reason] of [[['showing'], 'unknown', /"Word Wrap" has an unknown state/], [['showing', 'checkable'], 'off', /"Word Wrap" is off$/]] as const) {
-    states = [...shown]
+  for (const [kind, shown, was, reason] of [['menuitem', ['showing'], 'unknown', /"Word Wrap" has an unknown state/], ['menuitem', ['showing', 'checkable'], 'off', /"Word Wrap" is off$/], ['checkbox', ['showing'], 'off', /"Word Wrap" is off$/]] as const) {
+    role = kind; states = [...shown]
     const r = await main({ steps: [{ verify: 'Word Wrap', on: true }] })
     assert.deepEqual({ ok: r.ok, was: r.trace?.[0]?.was }, { ok: false, was }, JSON.stringify(r))
     assert.match(r.escalate?.reason ?? '', reason)
   }
   assert.equal(looked, 0)
+})
+
+test('a verify whose state read fails gives was unknown in its trace, not off', async (t) => {
+  const item = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'checkbox', name: 'Bold', states: ['showing'], bounds: [10, 10, 100, 20] }
+  await daemon(t, ({ tool }) => {
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: [root, item] })
+    if (tool === 'desk_read') return { text: 'element is gone', error: true }
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ verify: 'Bold', on: true, timeout_ms: 50 }] })
+  assert.deepEqual({ ok: r.ok, was: r.trace?.[0]?.was }, { ok: false, was: 'unknown' }, JSON.stringify(r))
 })
 
 test('a verify by value on a link compares the url that a read gives it exactly', async (t) => {
