@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { constants, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname } from 'node:path'
 import { test, type TestContext } from 'node:test'
 
-import { daemon, desktop } from './daemon.mts'
+import { daemon, desktop, inMode } from './daemon.mts'
 import type { Call, Reply, W } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
@@ -401,6 +401,27 @@ test('an app step never takes another application\'s window of the same title wh
   }
 })
 
+test('an app step takes a floating window of its app that gets the focus, and ends with the refusal when it does not', async (t) => {
+  const refusal = 'its app came to the front with the focus outside it, so nothing was sent'
+  for (const focus of [true, false]) {
+    const calls: string[] = []
+    const editor: Win = { id: '1', title: 'notes.txt', role: 'window', pid: 7, active: true, app: 'TextEdit' }
+    const dialog: Win = { id: '2', title: 'Hypervisor check failed', role: 'dialog', pid: 8, active: false, app: 'Docker Desktop' }
+    await daemon(t, ({ tool, args }) => {
+      calls.push(tool)
+      if (tool === 'desk_windows') return JSON.stringify([dialog, editor])
+      if (tool !== 'desk_focus') return '{"ok":true}'
+      if (!focus) return { text: refusal, error: true }
+      editor.active = false; dialog.active = true
+      return JSON.stringify({ ok: true, title: args.window, pid: args.pid })
+    })
+    const r = await main({ steps: [{ app: 'Docker Desktop' }] })
+    assert.equal(r.ok, focus, JSON.stringify(r))
+    if (!focus) assert.ok(r.escalate?.reason?.includes(refusal), JSON.stringify(r))
+    assert.deepEqual(calls.filter((x) => x === 'desk_focus' || x === 'desk_launch'), ['desk_focus'])
+  }
+})
+
 test('an app step with a title takes the titled window of its own app, the exact title first, before a window of that title in another app', async (t) => {
   const pages = { id: '1', title: 'Untitled', role: 'window', pid: 7, active: true, app: 'Pages' }
   const second = { id: '2', title: 'Untitled 2', role: 'window', pid: 8, active: false, app: 'TextEdit' }
@@ -466,34 +487,52 @@ test('on macOS an app step takes a window of an app whose name merely contains t
   }
 })
 
-test('on macOS an app step takes the open window of an app nested in the bundle its launch answers, and not one of another bundle whose name merely contains the step\'s app name', { skip: process.platform !== 'darwin' }, async (t) => {
-  const dir = realpathSync(mkdtempSync(`${tmpdir()}/nested-`)); const kids: ChildProcess[] = []
-  t.after(() => { for (const k of kids) k.kill(); rmSync(dir, { recursive: true, force: true }) })
+test('on macOS an app step takes the open window of an app nested in a bundle of exactly the step\'s app name with no launch, and launches for a bundle of another name and an app with no window', { skip: process.platform !== 'darwin' }, async (t) => {
+  const dir = realpathSync(mkdtempSync(`${tmpdir()}/nested-`)); const kids: ChildProcess[] = []; const path = process.env.PATH
+  t.after(() => { process.env.PATH = path; for (const k of kids) k.kill(); rmSync(dir, { recursive: true, force: true }) })
   const start = async (exe: string) => {
     mkdirSync(dirname(`${dir}/${exe}`), { recursive: true }); copyFileSync(process.execPath, `${dir}/${exe}`, constants.COPYFILE_FICLONE)
     const kid = spawn(`${dir}/${exe}`, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'inherit'] }); kids.push(kid)
     await once(kid.stdout, 'data')
     return kid.pid ?? 0
   }
-  const backend = await start('Docker.app/Contents/MacOS/com.docker.backend')
-  const nested = await start('Docker.app/Contents/MacOS/Docker Desktop.app/Contents/MacOS/Docker Desktop')
-  const apart = await start('Docker Tools.app/Contents/MacOS/Docker Tools')
-  const tools = { id: '1', title: 'Containers', role: 'window', pid: apart, active: false, app: 'Docker Tools' }
-  const docker = { id: '2', title: 'Containers', role: 'window', pid: nested, active: false, app: 'Docker Desktop' }
-  const ws = [tools, docker]
-  const { focused, launched } = await apps(t, ws, () => opened(backend))
-  for (const step of [{ app: 'Docker' }, { app: 'Docker', title: 'Containers' }]) {
-    docker.active = false; launched.length = 0; focused.length = 0
-    const r = await main({ steps: [step] })
-    const row = `${JSON.stringify(step)}: ${JSON.stringify(r)}`
-    assert.equal(r.ok, true, row)
-    assert.deepEqual(launched, ['Docker'], row)
-    assert.deepEqual(focused, [['Containers', nested]], row)
+  const inner = 'Contents/MacOS/Docker Desktop.app/Contents/MacOS/Docker Desktop'
+  const nested = await start(`Docker.app/${inner}`); const engine = await start(`Docker Engine.app/${inner}`)
+  const backend = await start('Docker Engine.app/Contents/MacOS/com.docker.backend')
+  const notes = await start('Docker Notes.app/Contents/MacOS/Docker Notes')
+  const preview = await start('Safari Technology Preview.app/Contents/MacOS/Safari Technology Preview')
+  const zoom = await start('zoom.us.app/Contents/MacOS/zoom.us')
+  mkdirSync(`${dir}/bin`); writeFileSync(`${dir}/bin/ps`, `#!/bin/sh\necho ps >> '${dir}/ps.log'\n[ -e '${dir}/broken' ] && exit 1\nexec /bin/ps "$@"\n`, { mode: 0o755 }); process.env.PATH = `${dir}/bin:${path}`
+  const asked = () => readFileSync(`${dir}/ps.log`, 'utf8').split('\n').length - 1
+  const window = (id: string, pid: number, app: string, title: string): Win => ({ id, title, role: 'window', pid, active: false, app })
+  const docker = (pid: number) => [window('1', notes, 'Docker Notes', 'Containers'), window('2', pid, 'Docker Desktop', 'Containers 2'), window('3', pid, 'Docker Desktop', 'Containers')]
+  const ws: Win[] = []; const typed: unknown[] = []; let answer = 0; let before = 0
+  const { focused, launched } = await apps(t, ws, () => { before = asked(); return answer ? opened(answer) : { text: 'launch_app: the user declined', error: true } }, ({ tool, args }) => { if (tool === 'desk_type') typed.push([args.window, args.pid]); return undefined })
+  const behind = await inMode('background')
+  const any = { app: 'Docker' }; const titled = { app: 'Docker', title: 'Containers' }
+  for (const [how, step, list, pid, launches, ps, takes] of [
+    ['exact bundle', any, docker(nested), 0, 0, 1, ['Containers 2', nested]],
+    ['exact bundle, title', titled, docker(nested), 0, 0, 1, ['Containers', nested]],
+    ['exact bundle, failed ps', any, docker(nested), nested, 1, 1, ['Containers 2', nested]],
+    ['other bundle', any, docker(engine), backend, 1, 1, ['Containers 2', engine]],
+    ['other bundle, title', titled, docker(engine), backend, 1, 1, ['Containers', engine]],
+    ['longer name', any, docker(nested).slice(0, 1), 0, 1, 1, null],
+    ['longer name of Safari', { app: 'Safari' }, [window('1', preview, 'Safari Technology Preview', 'Start Page')], 0, 1, 1, null],
+    ['name with a suffix', { app: 'Zoom' }, [window('1', zoom, 'zoom.us', 'Meeting')], 0, 1, 1, null],
+    ['no window', any, [], 0, 1, 0, null],
+    ['only another app', any, [window('1', zoom, 'zoom.us', 'Meeting')], 0, 1, 0, null],
+  ] as const) {
+    for (const [mode, run, steps, took] of [['foreground', main, [step], focused], ['background', behind, [step, { type: 'x' }], typed]] as const) {
+      ws.splice(0, ws.length, ...list.map((w) => ({ ...w }))); answer = pid; launched.length = 0; focused.length = 0; typed.length = 0; writeFileSync(`${dir}/ps.log`, ''); before = 0
+      if (how === 'exact bundle, failed ps') writeFileSync(`${dir}/broken`, ''); else rmSync(`${dir}/broken`, { force: true })
+      const r = await run({ steps: [...steps] })
+      const row = `${how}, ${mode}: ${JSON.stringify(r)}`
+      assert.deepEqual(launched, launches ? [step.app] : [], row)
+      assert.equal(launches ? before : asked(), ps, row)
+      assert.equal(r.ok, !!takes, row)
+      assert.deepEqual(took, takes ? [takes] : [], row)
+    }
   }
-  ws.pop(); focused.length = 0
-  const r = await main({ steps: [{ app: 'Docker' }] })
-  assert.match(r.escalate?.reason ?? '', /showed no window within 8 s/, JSON.stringify(r))
-  assert.deepEqual(focused, [])
 })
 
 test('on macOS an app step with no title takes its own app\'s window before one of an app whose name merely contains its name, and a window of another app whose title holds its name, only by the launch pid or when no single app has that name', { skip: process.platform !== 'darwin' }, async (t) => {
@@ -566,6 +605,6 @@ test('an app step whose launch shows no window says that the launch went out, so
   })
   const r = await main({ steps: [{ app: 'Slowpad' }] })
   assert.equal(r.ok, false, JSON.stringify(r))
-  assert.match(String(r.escalate?.reason), /^app "Slowpad" was launched and showed no window within 8 s; it may still open/, JSON.stringify(r))
+  assert.match(String(r.escalate?.reason), /^app "Slowpad" was opened and showed no window within 8 s; it may still open/, JSON.stringify(r))
   assert.equal(calls.filter((c) => c === 'desk_launch').length, 1, calls.join(' '))
 })

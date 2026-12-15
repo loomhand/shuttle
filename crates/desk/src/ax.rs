@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use core_foundation::array::{CFArray, CFArrayCreate, CFArrayRef};
@@ -20,14 +20,15 @@ use core_foundation::url::CFURL;
 use desk_core::text::clip;
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_foundation::NSString;
+use serde_json::{Value, json};
 
 use crate::ax_roles::{self, Facts, Kind};
 use crate::desk::CLOSE_UNANSWERED;
 use crate::keys::ax_combo;
 use crate::lock;
 use crate::model::{
-    Access, Act, Extras, Frame, LAUNCH_GRACE, MAX_DEPTH, MAX_NODES, Node, Tree, VALUE_CHARS,
-    evict_ids, format_number, hung, is_active, lookup, place,
+    APP_LAYERS, Access, Act, Extras, Frame, LAUNCH_GRACE, MAX_DEPTH, MAX_NODES, Node, Tree,
+    VALUE_CHARS, evict_ids, format_number, hung, is_active, lookup, place,
 };
 
 const WALK_BUDGET: Duration = Duration::from_secs(4);
@@ -35,6 +36,7 @@ const MESSAGING_TIMEOUT: Duration = Duration::from_millis(500);
 const HUNG_SKIP: Duration = Duration::from_secs(10);
 const SELECT_SETTLE: Duration = Duration::from_millis(300);
 const SELECT_POLL: Duration = Duration::from_millis(25);
+const FRONT_POLL: Duration = Duration::from_millis(10);
 const AX_SUCCESS: i32 = 0;
 const AX_CANNOT_COMPLETE: i32 = -25204;
 const AX_NO_VALUE: i32 = -25212;
@@ -43,7 +45,18 @@ const POINT_TYPE: u32 = 1;
 const SIZE_TYPE: u32 = 2;
 const ON_SCREEN_ONLY: u32 = 1;
 const EXCLUDE_DESKTOP: u32 = 1 << 4;
+const FLOATING_LEVEL: i64 = 3;
 const OVERLAY_LEVEL: i64 = 102;
+const MIN_PANEL_EDGE: f64 = 40.0;
+const PROMPT_OWNERS: [&str; 6] = [
+    "UserNotificationCenter",
+    "SecurityAgent",
+    "universalAccessAuthWarn",
+    "coreautha",
+    "CoreServicesUIAgent",
+    "CoreLocationAgent",
+];
+const OWNER_UNREAD: &str = "the process that owns the element could not be read, so shuttle did not act on it: take a new snapshot";
 const PATH_MAX: usize = 4096;
 const PATH_MAX_DEPTH: usize = 16;
 const NAME_CHARS: usize = 200;
@@ -84,15 +97,17 @@ const PATH_ATTRS: [&str; 6] = [
     "AXValue",
     "AXParent",
 ];
-const FRAME_ATTRS: [&str; 6] = [
+const FRAME_ATTRS: [&str; 7] = [
     "AXRole",
     "AXSubrole",
     "AXTitle",
     "AXChildren",
     "AXPosition",
     "AXSize",
+    "AXModal",
 ];
 
+const PALETTES: [&str; 2] = ["AXFloatingWindow", "AXSystemFloatingWindow"];
 const SECURE_ENTRY: [(&str, &str, &str, &str); 2] = [
     (
         "Terminal",
@@ -112,6 +127,7 @@ static HANG: Mutex<Hang> = Mutex::new(Hang {
     listed_at: BTreeMap::new(),
 });
 static CGS: OnceLock<Option<Cgs>> = OnceLock::new();
+static DRIVER: LazyLock<Option<PathBuf>> = LazyLock::new(driver_exe);
 
 /// The AX backend: element ids are `pid/n`, `n` unique in this process, kept while this backend lives.
 pub struct Ax {
@@ -121,7 +137,6 @@ pub struct Ax {
     climb_names: CFArray<CFString>,
     ids: HashMap<String, CFType>,
     hashes: HashMap<usize, Vec<(CFType, String)>>,
-    driver: Option<PathBuf>,
 }
 
 impl Ax {
@@ -143,15 +158,11 @@ impl Ax {
             climb_names: names(CLIMB_ATTRS),
             ids: HashMap::new(),
             hashes: HashMap::new(),
-            driver: std::env::current_exe()
-                .and_then(std::fs::canonicalize)
-                .ok()
-                .map(|e| e.with_file_name("cua-driver")),
         })
     }
 
-    fn listed(&mut self, only: Option<u32>) -> Vec<(i32, Vec<[f64; 4]>)> {
-        let shown = shown_windows();
+    fn listed(&mut self, only: Option<u32>) -> Vec<(i32, Vec<Shown>)> {
+        let shown = shown_windows(&on_screen(), exe_path);
         let has = |p: &i32| shown.iter().any(|(q, _)| q == p);
         let mut hang = lock(&HANG);
         hang.hung.retain(|_, at| at.elapsed() < HUNG_SKIP);
@@ -162,20 +173,19 @@ impl Ax {
             hang.listed_at.entry(*p).or_insert_with(Instant::now);
         }
         drop(hang);
-        let driver = self.driver.as_ref();
         shown
             .into_iter()
             .filter(|(p, _)| only.is_none_or(|o| *p as u32 == o))
-            .filter(|(p, _)| driver.is_none_or(|d| exe_path(*p).as_ref() != Some(d)))
+            .filter(|(p, _)| !is_driver(*p))
             .collect()
     }
 
-    fn app_frames(&mut self, apps: impl IntoIterator<Item = (i32, Vec<[f64; 4]>)>) -> Vec<Frame> {
+    fn app_frames(&mut self, apps: impl IntoIterator<Item = (i32, Vec<Shown>)>) -> Vec<Frame> {
         let mut frames = Vec::new();
         let mut answered = None;
         let scale = display_scale();
         let system = front_app();
-        for (p, bounds) in apps {
+        for (p, shown) in apps {
             {
                 let hang = lock(&HANG);
                 if hang.hung.contains_key(&p) {
@@ -206,7 +216,8 @@ impl Ax {
             let windows = windows.map(|w| items(&w)).unwrap_or_default();
             let mut cut = false;
             for w in windows.iter() {
-                let [role, subrole, title, children, pos, size] = values(&self.frame_names, w);
+                let [role, subrole, title, children, pos, size, modal] =
+                    values(&self.frame_names, w);
                 if role.is_none() && late(asked.elapsed()) {
                     cut = true;
                     break;
@@ -251,15 +262,16 @@ impl Ax {
                     .and_then(|v| pair(&v, POINT_TYPE))
                     .zip(size.and_then(|v| pair(&v, SIZE_TYPE)))
                     .map(|((x, y), (w, h))| [x, y, w, h]);
+                let layer = layer_of(&shown, frame);
                 frames.push(Frame {
                     id: owner,
                     title,
-                    role: ax_roles::role(kind).unwrap_or("window"),
+                    role: frame_role(kind, layer, mine || boolean(modal).unwrap_or(false)),
                     pid: Some(p as u32),
                     active,
                     app: name.clone(),
                     bundle: bundle.clone(),
-                    hidden: !shows(&bounds, frame),
+                    hidden: layer.is_none() && frame.is_some(),
                     number,
                     bounds: frame.map(|f| f.map(|v| (v * scale).round() as i32)),
                     ..Frame::default()
@@ -420,6 +432,47 @@ impl Access for Ax {
         Ok(self.app_frames(apps))
     }
 
+    fn floating() -> Vec<Value> {
+        floating_rows(&on_screen(), |pid| i32::try_from(pid).is_ok_and(is_driver))
+    }
+
+    fn bring(
+        &mut self,
+        pid: u32,
+        window: u32,
+        for_click: bool,
+        within: Duration,
+    ) -> Result<bool, String> {
+        let app = application(pid as i32);
+        let until = Instant::now() + within;
+        set_bool(&app, "AXFrontmost", true);
+        while !frontmost(
+            boolean(attr(&app, "AXFrontmost")).unwrap_or(false),
+            pid,
+            front_app(),
+        ) {
+            if Instant::now() >= until {
+                return Ok(false);
+            }
+            std::thread::sleep(FRONT_POLL);
+        }
+        let windows = attr(&app, "AXWindows").map(|w| items(&w));
+        if let Some(w) = windows
+            .iter()
+            .flatten()
+            .find(|w| number_of(w) == Some(window))
+            .filter(|w| !for_click || !PALETTES.contains(&string(attr(w, "AXSubrole")).as_str()))
+        {
+            set_bool(w, "AXMain", true);
+            set_bool(w, "AXFocused", true);
+        }
+        Ok(true)
+    }
+
+    fn lists_raised(pid: u32) -> bool {
+        i32::try_from(pid).is_ok_and(|p| exe_path(p).is_some_and(|e| user_app(&e)))
+    }
+
     fn evict(&mut self) {
         if evict_ids(&mut self.ids, lock(&HANG).last.values().flatten()) {
             let ids = &self.ids;
@@ -432,11 +485,10 @@ impl Access for Ax {
 
     fn off_space(&mut self) -> Vec<Frame> {
         let own = std::process::id();
-        let driver = &self.driver;
         let exe = |pid: u32| exe_path(i32::try_from(pid).ok()?);
         off_space_frames(
             &off_space_windows(),
-            |pid| pid == own || driver.is_some() && exe(pid) == *driver,
+            |pid| pid == own || i32::try_from(pid).is_ok_and(is_driver),
             |pid| exe(pid).and_then(|e| main_bundle(&e)),
         )
     }
@@ -607,9 +659,7 @@ impl Access for Ax {
         let point = (f64::from(x) / scale, f64::from(y) / scale);
         let own = std::process::id();
         Ok(top_listed(&stacked(), point, |pid| {
-            pid == own
-                || self.driver.is_some()
-                    && i32::try_from(pid).is_ok_and(|p| exe_path(p) == self.driver)
+            pid == own || i32::try_from(pid).is_ok_and(is_driver)
         }))
     }
 
@@ -659,8 +709,12 @@ impl Access for Ax {
             .map(|h| self.id_of(&h)))
     }
 
+    fn refuse_prompt(&mut self, id: &str) -> Result<(), String> {
+        no_prompt(self.element(id)?, owner_exe).map(drop)
+    }
+
     fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
-        let el = self.element(id)?;
+        let el = no_prompt(self.element(id)?, owner_exe)?;
         Ok(match act {
             Act::Action => pressed(&el) || perform(&el, "AXConfirm") || perform(&el, "AXPick"),
             Act::Select if string(attr(&el, "AXRole")) == "AXRadioButton" => {
@@ -672,7 +726,7 @@ impl Access for Ax {
     }
 
     fn close(&mut self, frame: &Frame) -> Result<(), String> {
-        let w = self.element(&frame.id)?;
+        let w = no_prompt(self.element(&frame.id)?, owner_exe)?;
         let button = attr(&w, "AXCloseButton").ok_or("the window has no close button")?;
         match perform_code(&button, "AXPress") {
             AX_SUCCESS => Ok(()),
@@ -805,6 +859,8 @@ impl Cgs {
     }
 }
 
+type Shown = (i64, [f64; 4]);
+
 /// An on-screen window as the window server lists it: process, level, alpha and bounds in points.
 struct Listed {
     pid: u32,
@@ -838,6 +894,7 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    fn proc_name(pid: i32, buffer: *mut c_void, size: u32) -> i32;
     fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
 }
 
@@ -1275,6 +1332,16 @@ fn attr(el: &CFType, name: &'static str) -> Option<CFType> {
     Some(unsafe { CFType::wrap_under_create_rule(out) })
 }
 
+fn no_prompt(el: CFType, exe: impl Fn(i32) -> Option<PathBuf>) -> Result<CFType, String> {
+    let exe = pid(&el).and_then(exe).ok_or(OWNER_UNREAD)?;
+    match PROMPT_OWNERS.iter().find(|o| exe.ends_with(o)) {
+        Some(owner) => Err(format!(
+            "that element is in a system security or consent prompt ({owner}), so shuttle did not act on it. Answering it grants or refuses access on the user's behalf: leave it to the user."
+        )),
+        None => Ok(el),
+    }
+}
+
 fn perform(el: &CFType, action: &'static str) -> bool {
     perform_code(el, action) == AX_SUCCESS
 }
@@ -1400,36 +1467,69 @@ fn hash_of(el: &CFType) -> usize {
 }
 
 fn exe_path(pid: i32) -> Option<PathBuf> {
+    read_path(pid, proc_pidpath)
+}
+
+/// The executable of `pid`, or its bare process name once the file is gone, as after an app replaced itself.
+fn owner_exe(pid: i32) -> Option<PathBuf> {
+    exe_path(pid).or_else(|| read_path(pid, proc_name))
+}
+
+fn read_path(
+    pid: i32,
+    read: unsafe extern "C" fn(i32, *mut c_void, u32) -> i32,
+) -> Option<PathBuf> {
     let mut buf = [0u8; PATH_MAX];
-    // SAFETY: proc_pidpath writes at most `buf.len()` bytes into `buf` and returns the count written.
-    let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), PATH_MAX as u32) };
+    // SAFETY: `read`, a libproc call, writes at most `buf.len()` bytes into `buf` and returns the count written.
+    let n = unsafe { read(pid, buf.as_mut_ptr().cast(), PATH_MAX as u32) };
     let n = usize::try_from(n).ok().filter(|&n| n > 0)?;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n])))
 }
 
-/// The processes with a window on screen, front to back, each with the bounds of those windows.
-fn shown_windows() -> Vec<(i32, Vec<[f64; 4]>)> {
-    let mut apps: Vec<(i32, Vec<[f64; 4]>)> = Vec::new();
-    let (owner, bounds) = (
+fn is_driver(pid: i32) -> bool {
+    DRIVER
+        .as_ref()
+        .is_some_and(|d| exe_path(pid).as_ref() == Some(d))
+}
+
+fn driver_exe() -> Option<PathBuf> {
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .map(|e| e.with_file_name("cua-driver"))
+}
+
+/// The processes with a window in `windows`, in its order, each with the bounds of those windows; one above the normal level counts only for a [`user_app`].
+fn shown_windows(
+    windows: &[CFDictionary<CFString, CFType>],
+    exe: impl Fn(i32) -> Option<PathBuf>,
+) -> Vec<(i32, Vec<Shown>)> {
+    let mut apps: Vec<(i32, Vec<Shown>)> = Vec::new();
+    let (owner, layer) = (
         CFString::from_static_string("kCGWindowOwnerPID"),
-        CFString::from_static_string("kCGWindowBounds"),
+        CFString::from_static_string("kCGWindowLayer"),
     );
-    let sides = ["X", "Y", "Width", "Height"].map(CFString::from_static_string);
-    for d in on_screen() {
-        let Some(p) = number(&d, &owner).and_then(|p| i32::try_from(p).ok()) else {
+    for d in windows {
+        let Some(p) = number(d, &owner).and_then(|p| i32::try_from(p).ok()) else {
             continue;
         };
-        let rect = d.find(&bounds).and_then(|v| dictionary(&v)).and_then(|b| {
-            let [x, y, w, h] = sides.each_ref().map(|k| float(&b, k));
-            Some([x?, y?, w?, h?])
-        });
+        let layer = number(d, &layer).unwrap_or(0);
+        if layer != 0 && !exe(p).is_some_and(|e| user_app(&e)) {
+            continue;
+        }
         let at = apps.iter().position(|(q, _)| *q == p).unwrap_or_else(|| {
             apps.push((p, Vec::new()));
             apps.len() - 1
         });
-        apps[at].1.extend(rect);
+        apps[at].1.extend(rect(d).map(|r| (layer, r)));
     }
     apps
+}
+
+fn user_app(exe: &Path) -> bool {
+    exe.ancestors()
+        .any(|d| d.extension().is_some_and(|x| x == "app"))
+        && !exe.to_string_lossy().contains("/System/Library/")
 }
 
 fn late(waited: Duration) -> bool {
@@ -1473,34 +1573,36 @@ fn stale_front(frames: &mut [Frame], front: Option<u32>) {
     }
 }
 
-/// Whether AX window frame `frame` is one of `bounds`, the on-screen windows of its process; an unread frame counts as shown.
-fn shows(bounds: &[[f64; 4]], frame: Option<[f64; 4]>) -> bool {
-    frame.is_none_or(|f| {
-        bounds
-            .iter()
-            .any(|b| b.iter().zip(f).all(|(a, f)| (a - f).abs() <= 1.0))
-    })
+/// The role of a window; a floating one, or one the list of [`on_screen`] does not hold, is a dialog only when it `takes_input`, as it is modal or has the focus, since a tool panel reports `AXDialog` too.
+fn frame_role(kind: Kind, layer: Option<i64>, takes_input: bool) -> &'static str {
+    match ax_roles::role(kind) {
+        Some("dialog") if !takes_input && layer.is_none_or(|l| l == FLOATING_LEVEL) => "window",
+        role => role.unwrap_or("window"),
+    }
+}
+
+/// The window level of AX window frame `frame` among `shown`, the on-screen windows of its process.
+fn layer_of(shown: &[Shown], frame: Option<[f64; 4]>) -> Option<i64> {
+    let f = frame?;
+    let at = |(_, b): &&Shown| b.iter().zip(f).all(|(a, f)| (a - f).abs() <= 1.0);
+    shown.iter().find(at).map(|(layer, _)| *layer)
 }
 
 /// The windows on screen on every level, front to back.
 fn stacked() -> Vec<Listed> {
-    let (owner, layer, alpha, bounds) = (
+    let (owner, layer, alpha) = (
         CFString::from_static_string("kCGWindowOwnerPID"),
         CFString::from_static_string("kCGWindowLayer"),
         CFString::from_static_string("kCGWindowAlpha"),
-        CFString::from_static_string("kCGWindowBounds"),
     );
-    let sides = ["X", "Y", "Width", "Height"].map(CFString::from_static_string);
     window_list()
         .iter()
         .filter_map(|d| {
-            let b = d.find(&bounds).and_then(|v| dictionary(&v))?;
-            let [x, y, w, h] = sides.each_ref().map(|k| float(&b, k));
             Some(Listed {
                 pid: u32::try_from(number(d, &owner)?).ok()?,
                 layer: number(d, &layer)?,
                 alpha: float(d, &alpha).unwrap_or(1.0),
-                bounds: [x?, y?, w?, h?],
+                bounds: rect(d)?,
             })
         })
         .collect()
@@ -1519,12 +1621,74 @@ fn top_listed(windows: &[Listed], (px, py): (f64, f64), skip: impl Fn(u32) -> bo
         .map(|w| w.pid)
 }
 
-/// The layer-0 windows on screen, front to back.
+/// The windows of [`APP_LAYERS`] on screen, the layer-0 ones first, each group front to back.
 fn on_screen() -> Vec<CFDictionary<CFString, CFType>> {
-    let layer = CFString::from_static_string("kCGWindowLayer");
-    let mut list = window_list();
-    list.retain(|d| number(d, &layer) == Some(0));
+    app_windows(window_list())
+}
+
+fn app_windows(
+    mut list: Vec<CFDictionary<CFString, CFType>>,
+) -> Vec<CFDictionary<CFString, CFType>> {
+    let (owner, layer, alpha) = (
+        CFString::from_static_string("kCGWindowOwnerPID"),
+        CFString::from_static_string("kCGWindowLayer"),
+        CFString::from_static_string("kCGWindowAlpha"),
+    );
+    let own = Some(i64::from(std::process::id()));
+    list.retain(|d| match number(d, &layer) {
+        Some(0) => true,
+        Some(l) => {
+            APP_LAYERS.contains(&l)
+                && number(d, &owner) != own
+                && float(d, &alpha).is_none_or(|a| a > 0.0)
+                && rect(d).is_some_and(|[_, _, w, h]| w.min(h) >= MIN_PANEL_EDGE)
+        }
+        None => false,
+    });
+    list.sort_by_key(|d| number(d, &layer) != Some(0));
     list
+}
+
+fn floating_rows(
+    list: &[CFDictionary<CFString, CFType>],
+    skip: impl Fn(u32) -> bool,
+) -> Vec<Value> {
+    let (id, owner, layer, app, name) = (
+        CFString::from_static_string("kCGWindowNumber"),
+        CFString::from_static_string("kCGWindowOwnerPID"),
+        CFString::from_static_string("kCGWindowLayer"),
+        CFString::from_static_string("kCGWindowOwnerName"),
+        CFString::from_static_string("kCGWindowName"),
+    );
+    let text = |d: &CFDictionary<CFString, CFType>, k| string(d.find(k).map(|v| (*v).clone()));
+    list.iter()
+        .filter(|d| number(d, &layer) == Some(FLOATING_LEVEL))
+        .rev()
+        .enumerate()
+        .filter_map(|(z, d)| {
+            let pid = u32::try_from(number(d, &owner)?).ok()?;
+            let [x, y, width, height] = rect(d)?;
+            (!skip(pid)).then(|| {
+                json!({
+                    "window_id": number(d, &id),
+                    "pid": pid,
+                    "app_name": text(d, &app),
+                    "title": text(d, &name),
+                    "is_on_screen": true,
+                    "bounds": {"x": x, "y": y, "width": width, "height": height},
+                    "layer": FLOATING_LEVEL,
+                    "z_index": z,
+                })
+            })
+        })
+        .collect()
+}
+
+fn rect(d: &CFDictionary<CFString, CFType>) -> Option<[f64; 4]> {
+    let b = dictionary(&*d.find(CFString::from_static_string("kCGWindowBounds"))?)?;
+    let [x, y, w, h] =
+        ["X", "Y", "Width", "Height"].map(|k| float(&b, &CFString::from_static_string(k)));
+    Some([x?, y?, w?, h?])
 }
 
 fn window_list() -> Vec<CFDictionary<CFString, CFType>> {
@@ -1705,7 +1869,9 @@ fn text(v: &CFType, chars: usize, tail: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::Os;
     use crate::model::MAX_IDS;
+    use crate::press::{hit_centre, plan_press};
 
     #[test]
     fn a_window_takes_the_bundle_of_its_app_only_from_that_bundle_s_main_executable() {
@@ -1847,31 +2013,46 @@ mod tests {
     fn a_window_listed_on_this_space_and_then_off_it_has_one_id() {
         let mut ax = bare();
         let on = ax.window_id(&application(905), 4243);
-        let listed = CFDictionary::from_CFType_pairs(
-            &[
-                ("kCGWindowNumber", 4243),
-                ("kCGWindowOwnerPID", 905),
-                ("kCGWindowLayer", 0),
-            ]
-            .map(|(k, v)| {
-                (
-                    CFString::from_static_string(k),
-                    CFNumber::from(v).as_CFType(),
-                )
-            }),
-        );
+        let listed = window(4243, 905, 0, 1.0, [0.0; 4]);
         let off = off_space_frames(&[listed], |_| false, |_| None);
         assert_eq!(off.len(), 1, "{off:?}");
         assert_eq!(off[0].id, on);
     }
 
     #[test]
+    fn a_floating_or_unlisted_window_is_a_dialog_only_when_it_takes_the_input() {
+        let role = |subrole, layer, takes_input| {
+            let kind = Kind {
+                role: "AXWindow",
+                subrole,
+                ..Kind::default()
+            };
+            frame_role(kind, layer, takes_input)
+        };
+        for subrole in ["AXDialog", "AXSystemDialog"] {
+            for layer in [Some(FLOATING_LEVEL), None] {
+                assert_eq!(role(subrole, layer, false), "window", "{layer:?}");
+                assert_eq!(role(subrole, layer, true), "dialog", "{layer:?}");
+            }
+            for layer in [Some(0), Some(8)] {
+                assert_eq!(role(subrole, layer, false), "dialog", "{layer:?}");
+            }
+        }
+        assert_eq!(
+            role("AXStandardWindow", Some(FLOATING_LEVEL), true),
+            "window"
+        );
+    }
+
+    #[test]
     fn a_frame_shows_when_it_is_one_of_its_process_s_on_screen_windows() {
         let main = [-1416.0, 0.0, 846.0, 774.0];
-        assert!(shows(&[main], Some([-1416.4, 0.0, 846.0, 774.6])));
-        assert!(!shows(&[main], Some([0.0, 0.0, 280.0, 380.0])));
-        assert!(!shows(&[], Some(main)));
-        assert!(shows(&[], None));
+        let moved = Some([-1416.4, 0.0, 846.0, 774.6]);
+        assert_eq!(layer_of(&[(0, main)], moved), Some(0));
+        assert_eq!(layer_of(&[(3, main)], moved), Some(3));
+        assert_eq!(layer_of(&[(0, main)], Some([0.0, 0.0, 280.0, 380.0])), None);
+        assert_eq!(layer_of(&[], Some(main)), None);
+        assert_eq!(layer_of(&[], None), None);
     }
 
     #[test]
@@ -2054,6 +2235,199 @@ mod tests {
         assert!(front.is_none_or(|p| p > 0));
     }
 
+    #[test]
+    fn an_action_is_refused_by_the_process_of_the_element_not_of_its_window() {
+        let (window, element, gone) = (application(901), application(902), application(903));
+        let (finder, panel) = (application(904), application(905));
+        let exe = |p| {
+            let path = match p {
+                901 => "/System/Applications/System Settings.app/Contents/MacOS/System Settings",
+                902 => {
+                    "/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"
+                }
+                904 => "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+                905 => {
+                    "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.openAndSavePanelService.xpc/Contents/MacOS/com.apple.appkit.xpc.openAndSavePanelService"
+                }
+                _ => return None,
+            };
+            Some(path.into())
+        };
+        for allowed in [window, finder, panel] {
+            assert!(no_prompt(allowed, exe).is_ok());
+        }
+        let refused = no_prompt(element, exe).unwrap_err();
+        assert!(
+            refused.contains("consent prompt (SecurityAgent), so shuttle did not act on it"),
+            "{refused}"
+        );
+        assert_eq!(no_prompt(gone, exe).unwrap_err(), OWNER_UNREAD);
+    }
+
+    #[test]
+    fn a_process_whose_file_is_gone_is_judged_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, refused) in [("Cursor", false), ("universalAccessAuthWarn", true)] {
+            let file = dir.path().join(name);
+            std::fs::copy("/bin/sleep", &file).unwrap();
+            let mut child = std::process::Command::new(&file).arg("30").spawn().unwrap();
+            let pid = child.id().cast_signed();
+            std::fs::remove_file(&file).unwrap();
+            let (path, owner) = (exe_path(pid), owner_exe(pid));
+            let judged = no_prompt(application(pid), owner_exe);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert_eq!((path, owner), (None, Some(name.into())));
+            assert_eq!(judged.is_err(), refused, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_action_on_an_element_whose_process_cannot_be_read_is_refused() {
+        let mut ax = bare();
+        let id = ax.id_of(&application(1_000_000));
+        for act in [Act::Action, Act::Select, Act::Focus] {
+            assert_eq!(ax.act(&id, act).unwrap_err(), OWNER_UNREAD, "{act:?}");
+        }
+        let window = Frame {
+            id: id.clone(),
+            ..Frame::default()
+        };
+        assert_eq!(ax.close(&window).unwrap_err(), OWNER_UNREAD);
+        for background in [false, true] {
+            let press = plan_press(&mut ax, &id, Os::Mac, background);
+            assert_eq!(press.unwrap_err(), OWNER_UNREAD);
+            let click = hit_centre(&mut ax, &id, Os::Mac, background);
+            assert_eq!(click.unwrap_err(), OWNER_UNREAD);
+        }
+    }
+
+    #[test]
+    fn app_windows_are_the_normal_ones_then_the_visible_panels_of_other_processes() {
+        let full = [0.0, 0.0, 1000.0, 800.0];
+        let own = std::process::id().cast_signed();
+        let list = vec![
+            window(1, 60, 1000, 1.0, full),
+            window(2, 61, 101, 1.0, [0.0, 40.0, 200.0, 300.0]),
+            window(3, 62, 25, 1.0, [900.0, 0.0, 200.0, 40.0]),
+            window(4, 63, 20, 1.0, [0.0, 700.0, 900.0, 80.0]),
+            window(5, 64, 3, 1.0, [300.0, 200.0, 300.0, 150.0]),
+            window(6, 65, 3, 0.0, full),
+            window(7, 66, 3, 1.0, [0.0, 0.0, 300.0, 39.0]),
+            window(8, 7, 3, 1.0, [300.0, 200.0, 300.0, 150.0]),
+            window(9, 67, 3, 1.0, [700.0, 500.0, 100.0, 40.0]),
+            window(10, 64, 0, 1.0, full),
+            window(11, own, 8, 1.0, [300.0, 200.0, 300.0, 150.0]),
+            window(12, own, 3, 1.0, [300.0, 200.0, 300.0, 150.0]),
+            window(13, 68, 8, 1.0, [100.0, 100.0, 300.0, 150.0]),
+            window(14, 68, 0, 1.0, [0.0, 40.0, 10.0, 10.0]),
+        ];
+        let shown = app_windows(list);
+        let number_key = CFString::from_static_string("kCGWindowNumber");
+        let listed: Vec<_> = shown
+            .iter()
+            .filter_map(|d| number(d, &number_key))
+            .collect();
+        assert_eq!(listed, [10, 14, 5, 8, 9, 13]);
+        let mut rows = floating_rows(&shown, |pid| pid == 7);
+        rows.sort_by_key(|r| r["z_index"].as_i64());
+        let ids: Vec<_> = rows.iter().map(|r| r["window_id"].as_i64()).collect();
+        assert_eq!(ids, [Some(9), Some(5)]);
+        assert_eq!(
+            rows[1],
+            json!({
+                "window_id": 5,
+                "pid": 64,
+                "app_name": "Docker Desktop",
+                "title": "Hypervisor check failed",
+                "is_on_screen": true,
+                "bounds": {"x": 300.0, "y": 200.0, "width": 300.0, "height": 150.0},
+                "layer": 3,
+                "z_index": 2,
+            })
+        );
+    }
+
+    #[test]
+    fn a_panel_puts_its_process_in_the_list_only_for_an_app_outside_the_system_library() {
+        let (panel, normal) = ([300.0, 200.0, 300.0, 150.0], [0.0, 40.0, 800.0, 600.0]);
+        let cases = [
+            (
+                "/Applications/Docker.app/Contents/MacOS/com.docker.backend",
+                true,
+            ),
+            (
+                "/Applications/Docker.app/Contents/MacOS/Docker Desktop.app/Contents/MacOS/Docker Desktop",
+                true,
+            ),
+            ("/System/Applications/Notes.app/Contents/MacOS/Notes", true),
+            (
+                "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari",
+                true,
+            ),
+            (
+                "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+                false,
+            ),
+            (
+                "/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter",
+                false,
+            ),
+            (
+                "/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent",
+                false,
+            ),
+            (
+                "/System/Volumes/Preboot/Cryptexes/App/System/Library/CoreServices/New Agent.app/Contents/MacOS/New Agent",
+                false,
+            ),
+            ("/usr/local/bin/panel", false),
+            ("", false),
+        ];
+        for (path, counts) in cases {
+            let exe = |_| (!path.is_empty()).then(|| path.into());
+            let alone = shown_windows(&[window(1, 7, 3, 1.0, panel)], exe);
+            assert_eq!(!alone.is_empty(), counts, "{path}");
+            let list = [window(1, 7, 8, 1.0, panel), window(2, 7, 0, 1.0, normal)];
+            let bounds = if counts {
+                vec![(8, panel), (0, normal)]
+            } else {
+                vec![(0, normal)]
+            };
+            assert_eq!(shown_windows(&list, exe), [(7, bounds)], "{path}");
+        }
+    }
+
+    fn window(
+        id: i32,
+        pid: i32,
+        layer: i32,
+        alpha: f64,
+        bounds: [f64; 4],
+    ) -> CFDictionary<CFString, CFType> {
+        let key = CFString::from_static_string;
+        let rect: Vec<_> = ["X", "Y", "Width", "Height"]
+            .into_iter()
+            .zip(bounds)
+            .map(|(k, v)| (key(k), CFNumber::from(v).as_CFType()))
+            .collect();
+        CFDictionary::from_CFType_pairs(&[
+            (key("kCGWindowNumber"), CFNumber::from(id).as_CFType()),
+            (key("kCGWindowOwnerPID"), CFNumber::from(pid).as_CFType()),
+            (key("kCGWindowLayer"), CFNumber::from(layer).as_CFType()),
+            (key("kCGWindowAlpha"), CFNumber::from(alpha).as_CFType()),
+            (key("kCGWindowOwnerName"), key("Docker Desktop").as_CFType()),
+            (
+                key("kCGWindowName"),
+                key("Hypervisor check failed").as_CFType(),
+            ),
+            (
+                key("kCGWindowBounds"),
+                CFDictionary::from_CFType_pairs(&rect).as_CFType(),
+            ),
+        ])
+    }
+
     fn bare() -> Ax {
         Ax {
             names: names(ATTRS),
@@ -2062,7 +2436,6 @@ mod tests {
             climb_names: names(CLIMB_ATTRS),
             ids: HashMap::new(),
             hashes: HashMap::new(),
-            driver: None,
         }
     }
 
