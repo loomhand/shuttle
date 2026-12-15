@@ -313,7 +313,7 @@ impl XWatch {
         Ok(())
     }
 
-    /// The window list changes queued since the last call, read without a round trip.
+    /// The window list changes queued since the last call; a client list change also reads that list.
     fn drain(&mut self) -> Result<u64, String> {
         let (mut changes, mut listed) = (0, false);
         while let Some(e) = self
