@@ -458,7 +458,7 @@ impl Computer {
                 }
                 match self.call(target, tool, req).await {
                     Ok(v) if v["isError"] == true => {
-                        let text = named(tool, &text_of(&v));
+                        let text = named(tool, &text_without_hint(&v));
                         if self.os != Os::Windows && is_hit_refusal(&v) {
                             match self.request(target, "click", pressed).await {
                                 Err(e) if e.contains(AX_UNSUPPORTED) => Err(text),
@@ -831,7 +831,7 @@ impl Computer {
             match self.call(target, "type_text", req).await {
                 Ok(v) if v["isError"] == true => {
                     typed += landed(run, &v);
-                    failure = Some(named("type_text", &text_of(&v)));
+                    failure = Some(named("type_text", &text_without_hint(&v)));
                 }
                 Ok(_) => typed += run.chars().count(),
                 Err(e) => failure = Some(e),
@@ -1918,7 +1918,7 @@ impl Computer {
             None => self.call(session, name, args).await,
         }?;
         if result["isError"] == true {
-            return Err(named(name, &text_of(&result)));
+            return Err(named(name, &text_without_hint(&result)));
         }
         Ok(result)
     }
@@ -3175,7 +3175,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let socket = endpoint(dir.path());
-            let reply = json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": text}]}});
+            let reply = json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": format!("{text}\nNext: call list_apps")}], "structuredContent": {"hint": "call list_apps"}}});
             let driver = tokio::spawn(Fake::bind(&socket).unwrap().serve(move |_| reply.clone()));
             let out = cua(&socket)
                 .request("s", "get_window_state", json!({}))
@@ -3193,7 +3193,7 @@ mod tests {
         let driver = tokio::spawn(Fake::bind(&socket).unwrap().serve(move |req| {
             match req["name"].as_str().unwrap_or_default() {
                 "type_text" => {
-                    json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": refused}]}})
+                    json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": format!("{refused}\nNext: call list_apps")}], "structuredContent": {"hint": "call list_apps"}}})
                 }
                 "list_windows" => {
                     json!({"ok": true, "result": {"structuredContent": {"windows": [{"pid": 7, "window_id": 9, "app_name": "Google-chrome", "title": "checkout", "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "z_index": 1}]}}})
@@ -3212,6 +3212,7 @@ mod tests {
             out.text
         );
         assert!(!out.text.contains("type_text: type_text"), "{}", out.text);
+        assert!(!out.text.contains("Next:"), "{}", out.text);
         driver.abort();
     }
 
@@ -4153,7 +4154,7 @@ mod tests {
     async fn after_a_hit_refusal_an_unsupported_press_returns_the_refusal_and_no_pixel_click() {
         let (out, sent) = field("AXTextField", "click", UNSUPPORTED, "hit_mismatch").await;
         assert!(
-            out.is_error && out.text.contains("nothing was sent"),
+            out.is_error && out.text.contains("nothing was sent") && !out.text.contains("Next:"),
             "{}",
             out.text
         );
@@ -5936,7 +5937,7 @@ mod tests {
                             json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": "click.verify_hit: the click failed: mouse up"}]}})
                         }
                         code => {
-                            json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": "click.verify_hit: nothing was sent."}], "structuredContent": {"status": "refused", "code": code, "effect": "refused", "refusal": {"code": code}}}})
+                            json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": "click.verify_hit: nothing was sent.\nNext: call list_apps"}], "structuredContent": {"hint": "call list_apps", "status": "refused", "code": code, "effect": "refused", "refusal": {"code": code}}}})
                         }
                     },
                     "click" | "double_click" | "right_click"
