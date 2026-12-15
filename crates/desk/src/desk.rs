@@ -12903,10 +12903,6 @@ pub(crate) mod tests {
         fn pid_at(&mut self, _: i32, _: i32) -> Result<Option<u32>, String> {
             Ok(Some(self.hit))
         }
-
-        fn listed_owner_at(&mut self, _: i32, _: i32) -> Result<Option<u32>, String> {
-            Ok(Some(self.hit))
-        }
     }
 
     struct MenuLeftOpen(Behind);
