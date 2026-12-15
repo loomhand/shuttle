@@ -12057,6 +12057,7 @@ pub(crate) mod tests {
         pub(crate) pid: Option<u32>,
         pub(crate) listings: usize,
         pub(crate) prompt: Option<&'static str>,
+        pub(crate) dialogs: bool,
     }
 
     impl Fake {
@@ -12130,6 +12131,10 @@ pub(crate) mod tests {
         fn pid_of(&mut self, id: &str) -> Result<Option<u32>, String> {
             let node = self.nodes.get(id);
             Ok(node.map(|(_, parent)| parent.as_ref().and(self.pid).unwrap_or(4)))
+        }
+
+        fn runs_dialogs_inside_actions(&mut self, _: &str) -> bool {
+            self.dialogs
         }
 
         fn pid_at(&mut self, _: i32, _: i32) -> Result<Option<u32>, String> {

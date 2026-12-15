@@ -10,6 +10,8 @@ pub(crate) const MENU_POLLS: u32 = 10;
 pub(crate) const BACKGROUND_NO_POINT: &str = "background input: the element shows no point to click in its window, and on Windows its UI Automation action would bring the window to the front";
 pub(crate) const ACT_TIMED_OUT: &str = "the app did not answer the action within 2 s, as when the action opens a modal dialog; it may have taken effect: read the window before acting again";
 pub(crate) const ACT_UNCONFIRMED: &str = "the app answered the action with an error, but it may have taken effect, as when it opens an alert; it was not repeated: read the window before acting again";
+pub(crate) const GTK_BEHIND: &str = "background input clicks a button of a GTK 3 app by its AT-SPI action, and the app locks up for good at the next key when that action opens a dialog, so nothing was sent: with foreground input a press clicks it where it shows";
+pub(crate) const GTK_NO_POINT: &str = "the button shows no point to click, and a GTK 3 app that runs its action locks up for good at the next key when the action opens a dialog, so nothing was sent: make the button visible, or reach it by the keyboard";
 
 const PRESSABLE_ROLES: [&str; 4] = ["button", "checkbox", "switch", "link"];
 const SELECTED_ROLES: [&str; 5] = ["tab", "option", "radio", "listitem", "treeitem"];
@@ -44,6 +46,9 @@ pub(crate) fn plan_press<B: Access>(
     }
     let front_pressable =
         os == Os::Mac && !background && PRESSABLE_ROLES.contains(&node.role) && in_front(b, id)?;
+    if background && gtk_button(b, id, &node, linux) {
+        return Err(GTK_BEHIND.to_owned());
+    }
     if (front_pressable || background && !uia_behind) && b.act(id, Act::Action)? {
         return Ok(Press::Acted(true));
     }
@@ -73,6 +78,9 @@ pub(crate) fn plan_press<B: Access>(
     }
     if click_first && select(b, id)? {
         return Ok(Press::Selected);
+    }
+    if !background && gtk_button(b, id, &node, linux) {
+        return Err(GTK_NO_POINT.to_owned());
     }
     Ok(Press::Acted(b.act(id, Act::Action)?))
 }
@@ -104,6 +112,13 @@ pub(crate) fn cover_at<B: Access>(b: &mut B, frame: &Frame, x: i32, y: i32) -> O
 /// Whether process `pid` is LibreOffice, whose control extents can sit above the control.
 pub(crate) fn libreoffice(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "soffice.bin")
+}
+
+fn gtk_button<B: Access>(b: &mut B, id: &str, node: &Node, linux: bool) -> bool {
+    linux
+        && node.role == "button"
+        && b.runs_dialogs_inside_actions(id)
+        && !b.pid_of(id).ok().flatten().is_some_and(libreoffice)
 }
 
 fn in_front<B: Access>(b: &mut B, id: &str) -> Result<bool, String> {
@@ -695,6 +710,7 @@ mod tests {
         let (_dir, mut office) = office();
         let mut f = notepad();
         f.pid = Some(office.id());
+        f.dialogs = true;
         f.shown("d", None, "dialog", [500, 300, 400, 200]);
         f.shown("discard", Some("d"), "button", [800, 450, 80, 20]);
         f.hits.insert((840, 460), "discard".into());
@@ -725,6 +741,39 @@ mod tests {
         assert!(!libreoffice(std::process::id()));
         office.kill().unwrap();
         office.wait().unwrap();
+    }
+
+    #[test]
+    fn a_linux_gtk_button_takes_no_action_in_front_or_behind_and_another_app_button_still_does() {
+        let mut f = notepad();
+        f.dialogs = true;
+        f.hits.insert((140, 110), "ok".into());
+        assert_eq!(
+            plan_press(&mut f, "ok", Os::Linux, false).unwrap(),
+            Press::Click(140, 110)
+        );
+        f.covers = Some(("Calculator".into(), Some(9)));
+        assert_eq!(
+            plan_press(&mut f, "ok", Os::Linux, false).unwrap_err(),
+            GTK_NO_POINT
+        );
+        f.covers = None;
+        assert_eq!(
+            plan_press(&mut f, "ok", Os::Linux, true).unwrap_err(),
+            GTK_BEHIND
+        );
+        assert!(f.acts.is_empty());
+        f.dialogs = false;
+        assert_eq!(
+            plan_press(&mut f, "ok", Os::Linux, true).unwrap(),
+            Press::Acted(true)
+        );
+        f.covers = Some(("Calculator".into(), Some(9)));
+        assert_eq!(
+            plan_press(&mut f, "ok", Os::Linux, false).unwrap(),
+            Press::Acted(true)
+        );
+        assert_eq!(f.acts.len(), 2);
     }
 
     #[cfg(target_os = "linux")]

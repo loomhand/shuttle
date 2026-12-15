@@ -201,6 +201,10 @@ impl Access for Spi {
         Ok(self.rt.block_on(self.atspi.pid(&obj.bus)).ok())
     }
 
+    fn runs_dialogs_inside_actions(&mut self, id: &str) -> bool {
+        Obj::parse(id).is_ok_and(|obj| atspi::runs_dialogs_inside_actions(&obj.bus))
+    }
+
     fn act(&mut self, id: &str, act: Act) -> Result<bool, String> {
         let obj = Obj::parse(id)?;
         self.rt.block_on(async {

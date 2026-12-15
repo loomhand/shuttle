@@ -242,6 +242,9 @@ static WOKEN: LazyLock<std::sync::Mutex<HashSet<String>>> = LazyLock::new(Defaul
 static SCREEN_COORDS: LazyLock<std::sync::Mutex<HashMap<String, bool>>> =
     LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
+static DIALOGS_INSIDE_ACTIONS: LazyLock<std::sync::Mutex<HashSet<String>>> =
+    LazyLock::new(Default::default);
+
 static BUS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
@@ -897,6 +900,9 @@ impl Atspi {
         };
         let known = answers_screen_coords(&name, &version);
         lock(&SCREEN_COORDS).insert(bus.to_owned(), known);
+        if dialogs_inside_actions(&name, &version) {
+            lock(&DIALOGS_INSIDE_ACTIONS).insert(bus.to_owned());
+        }
         known
     }
 
@@ -1121,6 +1127,10 @@ pub fn placeless(bus: &str) -> bool {
     lock(&SCREEN_COORDS).get(bus) == Some(&false)
 }
 
+pub fn runs_dialogs_inside_actions(bus: &str) -> bool {
+    lock(&DIALOGS_INSIDE_ACTIONS).contains(bus)
+}
+
 fn first_wake(bus: &str) -> bool {
     let mut woken = lock(&WOKEN);
     !woken.contains(bus) && woken.insert(bus.to_owned())
@@ -1129,6 +1139,10 @@ fn first_wake(bus: &str) -> bool {
 /// Whether a toolkit answers screen coordinates; GTK 4 answers every screen point and extent with the origin.
 fn answers_screen_coords(toolkit: &str, version: &str) -> bool {
     !(toolkit == "GTK" && version.split('.').next() == Some("4"))
+}
+
+fn dialogs_inside_actions(toolkit: &str, version: &str) -> bool {
+    toolkit.eq_ignore_ascii_case("gtk") && matches!(version.split('.').next(), Some("2" | "3"))
 }
 
 fn new_bus(last: &mut Option<String>, guid: &str) -> bool {
@@ -1144,6 +1158,7 @@ fn forget_apps() {
     lock(&SEEN).clear();
     lock(&WOKEN).clear();
     lock(&SCREEN_COORDS).clear();
+    lock(&DIALOGS_INSIDE_ACTIONS).clear();
 }
 
 fn mark_hung(bus: &str) {
@@ -2133,6 +2148,17 @@ mod tests {
         assert!(answers_screen_coords("Chromium", "156.0.8078.47"));
         assert!(answers_screen_coords("Qt", "6.4.2"));
         assert!(answers_screen_coords("", ""));
+    }
+
+    #[test]
+    fn only_gtk_2_and_3_run_a_dialog_inside_the_action_that_opens_it() {
+        assert!(dialogs_inside_actions("gtk", "3.24.41"));
+        assert!(dialogs_inside_actions("GTK", "2.24.33"));
+        assert!(!dialogs_inside_actions("GTK", "4.14.5"));
+        assert!(!dialogs_inside_actions("Gecko", "140.0"));
+        assert!(!dialogs_inside_actions("Chromium", "156.0.8078.47"));
+        assert!(!dialogs_inside_actions("Qt", "6.4.2"));
+        assert!(!dialogs_inside_actions("", ""));
     }
 
     #[test]
