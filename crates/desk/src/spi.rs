@@ -170,6 +170,12 @@ impl Access for Spi {
     }
 
     fn at(&mut self, window: &str, x: i32, y: i32) -> Result<Option<String>, String> {
+        if self
+            .shm(|g| Ok(g.size()))
+            .is_some_and(|size| !in_screen(size, x, y))
+        {
+            return Ok(None);
+        }
         let within = Obj::parse(window)?;
         let hit = self.rt.block_on(self.atspi.at_point(&within, x, y))?;
         Ok(hit.as_ref().map(Obj::id))
@@ -370,6 +376,10 @@ fn frame(f: atspi::Frame) -> Frame {
         bounds: f.bounds,
         ..Frame::default()
     }
+}
+
+fn in_screen((width, height): (usize, usize), x: i32, y: i32) -> bool {
+    usize::try_from(x).is_ok_and(|x| x < width) && usize::try_from(y).is_ok_and(|y| y < height)
 }
 
 fn unplaced(f: &atspi::Frame) -> bool {
@@ -886,6 +896,18 @@ mod tests {
         let twins = vec![(1, "Save As".to_owned()), (2, "Save As".to_owned())];
         let err = pick_window(&twins, "Save As").unwrap_err();
         assert!(err.contains("2 windows"), "{err}");
+    }
+
+    #[test]
+    fn a_hit_test_point_below_right_of_or_before_the_screen_is_off_it() {
+        assert!(!in_screen((1280, 800), 1052, 862));
+        assert!(in_screen((1280, 1024), 1139, 917));
+        assert!(in_screen((1280, 800), 0, 0));
+        assert!(in_screen((1280, 800), 1279, 799));
+        assert!(!in_screen((1280, 800), 1280, 10));
+        assert!(!in_screen((1280, 800), 10, 800));
+        assert!(!in_screen((1280, 800), -1, 10));
+        assert!(!in_screen((1280, 800), 10, -1));
     }
 
     #[test]
