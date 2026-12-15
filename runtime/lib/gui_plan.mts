@@ -35,7 +35,7 @@ type Chain = { at: number; window: string | null; pid: number | null; name?: str
 type Params = { steps?: Step[]; flow?: string; params?: Record<string, string>; save?: string; start?: number; find?: string; reindex?: boolean; locate?: { target: string; press?: boolean }; timeout_s?: number }
 type Rec = {
   i: number; op?: string; ms?: number; served?: unknown[]; how?: string; via?: string; window?: string; seen?: string; submit?: boolean; waited?: boolean
-  blank?: Fp; fp?: Fp; was?: boolean | 'mixed' | null; now?: boolean; noop?: boolean; state?: string; opened?: number; path?: string[]; pick?: number[]
+  blank?: Fp; fp?: Fp; was?: boolean | 'mixed' | 'unknown' | null; now?: boolean; noop?: boolean; state?: string; opened?: number; path?: string[]; pick?: number[]
   focused?: string; p?: number; p_zoom?: number | null; p_full?: number | null; verdict?: Vision; ground_hit?: string; checked?: string; value?: string; ref?: string; unsaved?: boolean
   unverified?: string; menu_open?: string; caveat?: string; confirmed?: boolean; fg?: boolean; secret?: boolean
 }
@@ -47,7 +47,7 @@ type Escalation = Seen & { reason: string; step?: number; plan_step?: Bare }
 type Grounding = { what: string; ok: boolean; check: string; p?: number; p_zoom?: number | null; p_full?: number | null; why?: string; cover?: string }
 type Ground = Omit<Grounding, 'what' | 'ok' | 'why' | 'cover'> & { hit: string }
 type View = { png: Buffer; area: desk.Size; of?: Win }
-type Trace = { i: number; op?: string; how?: string; input?: 'foreground'; ms?: number; was?: 'on' | 'off' | 'mixed'; now?: 'on' | 'off'; noop?: boolean; ground?: Ground }
+type Trace = { i: number; op?: string; how?: string; input?: 'foreground'; ms?: number; was?: 'on' | 'off' | 'mixed' | 'unknown'; now?: 'on' | 'off'; noop?: boolean; ground?: Ground }
 
 const OS = process.platform
 const BEHIND = process.env.SHUTTLE_INPUT === 'background' || process.env.SHUTTLE_INPUT === 'auto'
@@ -519,7 +519,7 @@ function traced(i: number, rec: Rec, s: Step, escalated: boolean): Trace {
     i, op: rec.op, how: rec.how,
     ...(rec.fg || rec.how === 'foreground' ? { input: 'foreground' as const } : {}),
     ms: rec.ms,
-    ...(rec.was !== undefined ? { was: rec.was === 'mixed' ? 'mixed' : rec.was ? 'on' : 'off', now: rec.noop || s.verify || escalated || !rec.confirmed ? undefined : s.on === false ? 'off' : 'on' } : {}),
+    ...(rec.was !== undefined ? { was: rec.was === null ? 'unknown' : typeof rec.was === 'string' ? rec.was : rec.was ? 'on' : 'off', now: rec.noop || s.verify || escalated || !rec.confirmed ? undefined : s.on === false ? 'off' : 'on' } : {}),
     ...(rec.now !== undefined ? { now: rec.now ? 'on' : 'off' } : {}),
     ...(rec.noop ? { noop: true } : {}),
     ...(rec.checked !== undefined ? { ground: { check: rec.checked, p: rec.p, p_zoom: rec.p_zoom, p_full: rec.p_full, hit: rec.ground_hit ?? '' } } : {}),
@@ -706,8 +706,8 @@ async function vision(prompt: string, shot: Buffer, field: 'ok' | 'on'): Promise
   })
 }
 
-async function checked(n: Node): Promise<boolean | 'mixed' | null> {
-  return timed('state', async () => { try { const r = await desk.read(n.id); return r.states.includes('mixed') ? 'mixed' : r.states.includes('checked') || r.states.includes('pressed') } catch { return null } })
+async function checked(n: Node, verify = false): Promise<boolean | 'mixed' | 'unknown' | null> {
+  return timed('state', async () => { try { const r = await desk.read(n.id); return r.states.includes('mixed') ? 'mixed' : r.states.includes('checked') || r.states.includes('pressed') || (verify && OS === 'linux' && !ANDROID && r.role === 'menuitem' && !r.states.includes('checkable') ? 'unknown' : false) } catch { return null } })
 }
 // a command-line word may extend the app name: gnome-terminal-server for gnome-terminal
 function ownedBy(pid: number | null, app: string) {
@@ -1659,7 +1659,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
       const bad: string[] = []
       if (s.value !== undefined) { let v = ''; let url: string | undefined; try { const r = await desk.read(hit.n.id); url = r.url; v = r.url ?? r.value ?? '' } catch (e: unknown) { await unblocked(e, w); v = hit.n.value }; if (url !== undefined ? url !== s.value : !holds(hit.n.role, v, s.value)) bad.push(`reads "${v}"`) }
       if (s.enabled !== undefined && hit.n.disabled === s.enabled) bad.push(hit.n.disabled ? 'is disabled' : 'is enabled')
-      if (s.on !== undefined) { const c = (w.pid === null ? null : gtkToggle(w.pid, hit.n.name)) ?? (await checked(hit.n)) ?? (ask ? await cropState(hit.n, true, w) : null); rec.was = c; if (c !== s.on) bad.push(c === 'mixed' ? 'is mixed' : c ? 'is on' : 'is off') }
+      if (s.on !== undefined) { const c = (w.pid === null ? null : gtkToggle(w.pid, hit.n.name)) ?? (await checked(hit.n, true)) ?? (ask ? await cropState(hit.n, true, w) : null); rec.was = c; if (c !== s.on) bad.push(c === 'unknown' ? 'has an unknown state: the accessibility tree shows no check state for it' : c === 'mixed' ? 'is mixed' : c ? 'is on' : 'is off') }
       return bad.length ? `verify: "${hit.n.name || want}" ${bad.join(', ')}` : ''
     }
     const end = Math.min(Date.now() + (s.timeout_ms ?? 0), deadline)
