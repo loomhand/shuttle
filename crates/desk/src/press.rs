@@ -13,7 +13,7 @@ pub(crate) const ACT_TIMED_OUT: &str = "the app did not answer the action within
 const PRESSABLE_ROLES: [&str; 4] = ["button", "checkbox", "switch", "link"];
 const SELECTED_ROLES: [&str; 5] = ["tab", "option", "radio", "listitem", "treeitem"];
 
-type Cover = (String, Option<u32>);
+pub(crate) type Cover = (String, Option<u32>);
 
 /// What a press comes to after the backend's part of it.
 #[derive(Debug, PartialEq)]
@@ -90,6 +90,14 @@ pub(crate) fn hit_centre<B: Access>(
         Err(None) => Ok(None),
         Err(Some((title, pid))) => Err(covered_text(&title, pid)),
     }
+}
+
+pub(crate) fn cover_at<B: Access>(b: &mut B, frame: &Frame, x: i32, y: i32) -> Option<Cover> {
+    b.covering(frame, x, y).unwrap_or_else(|_| {
+        let top = b.listed_owner_at(x, y).ok().flatten();
+        top.filter(|_| top != frame.pid)
+            .map(|p| (String::new(), Some(p)))
+    })
 }
 
 /// Whether process `pid` is LibreOffice, whose control extents can sit above the control.
@@ -201,18 +209,18 @@ fn covered_text(title: &str, pid: Option<u32>) -> String {
 fn covered<B: Access>(b: &mut B, id: &str, window: &str, x: i32, y: i32, os: Os) -> Option<String> {
     let mut frame = Frame {
         id: window.to_owned(),
+        pid: b
+            .pid_of(if os == Os::Mac { window } else { id })
+            .ok()
+            .flatten(),
         ..Frame::default()
     };
     if os != Os::Mac {
         let node = b.node(window, Extras::BOUNDS, 0).ok()?;
         frame.title = node.name;
         frame.bounds = node.bounds;
-        frame.pid = b.pid_of(id).ok().flatten();
     }
-    b.covering(&frame, x, y)
-        .ok()
-        .flatten()
-        .map(|(title, _)| title)
+    cover_at(b, &frame, x, y).map(|(title, _)| title)
 }
 
 #[cfg(test)]
@@ -438,6 +446,35 @@ mod tests {
             Press::Acted(true)
         );
         assert_eq!(f.acts, [("ok".to_owned(), Act::Action)]);
+    }
+
+    #[test]
+    fn a_failed_hit_test_takes_another_apps_topmost_window_as_the_cover() {
+        for (blind, drawn_by, listed, covered) in [
+            (true, None, Some(9), true),
+            (true, None, Some(4), false),
+            (true, Some(7), Some(4), false),
+            (true, None, None, false),
+            (false, None, Some(9), false),
+        ] {
+            let fake = || {
+                let mut f = notepad();
+                (f.behind, f.pid) = (true, drawn_by);
+                (f.blind, f.listed) = (blind, listed);
+                f
+            };
+            let press = plan_press(&mut fake(), "ok", Os::Mac, false).unwrap();
+            let centre = hit_centre(&mut fake(), "ok", Os::Mac, false);
+            let case = format!("{blind} {drawn_by:?} {listed:?}: {press:?} {centre:?}");
+            if covered {
+                assert_eq!(press, Press::Acted(true), "{case}");
+                let err = centre.unwrap_err();
+                assert!(err.starts_with("another window covers"), "{case}");
+            } else {
+                assert_eq!(press, Press::Click(140, 110), "{case}");
+                assert_eq!(centre, Ok(Some((140, 110))), "{case}");
+            }
+        }
     }
 
     #[test]

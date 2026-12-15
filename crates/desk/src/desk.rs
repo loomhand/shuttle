@@ -30,7 +30,7 @@ use crate::driver::{
 use crate::keys::{Os, hid_plus, key_names, keystroke, x_keysym};
 use crate::lock;
 use crate::model::{APP_LAYERS, Access, Act, Capture, Extras, Frame, Modal, Node};
-use crate::press::{Press, hit_centre, plan_press};
+use crate::press::{Press, cover_at, hit_centre, plan_press};
 use crate::still::{Frame as StillFrame, Watch};
 use crate::worker::{Cancel, Worker};
 
@@ -1093,7 +1093,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 if let Some(frames) = &kept {
                     allow.check_frame(frame_of(frames, pid))?;
                 }
-                let covered = b.covering(&frame, a.x, a.y).ok().flatten();
+                let covered = cover_at(b, &frame, a.x, a.y);
                 let node = b.node(&hit, Extras::default(), 0)?;
                 let path: Vec<Value> = b
                     .ancestors(&hit)?
@@ -9536,6 +9536,27 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_hit_test_at_a_covered_button_clicks_nothing_and_names_the_covers_process() {
+        let covered = || {
+            let mut f = notepad();
+            (f.behind, f.blind) = (true, true);
+            f.listed = Some(9);
+            Ok(f)
+        };
+        let calls = Arc::default();
+        let desk = Desk::new(covered, Desktop(Arc::clone(&calls)), Os::Mac);
+        let at = json!({"x": 140, "y": 110, "window": "Untitled"});
+        let v = ran(&desk, "desk_at", at).await;
+        assert_eq!(v["covered"], json!({"title": "", "pid": 9}), "{v}");
+        let v = ran(&desk, "desk_press", json!({"id": "ok"})).await;
+        assert_eq!(v, json!({"ok": true, "how": "action"}));
+        let act = json!({"id": "ok", "action": "click"});
+        let err = desk.run("desk_act", act).await.unwrap_err();
+        assert!(err.starts_with("another window covers"), "{err}");
+        assert!(!calls.lock().unwrap().iter().any(|t| t == "click"));
+    }
+
+    #[tokio::test]
     async fn a_call_that_names_a_process_reads_only_that_apps_windows() {
         let desk = Desk::new(|| Ok(one_app()), Slow(Arc::default()), Os::Mac);
         for (tool, args) in PID_CALLS {
@@ -11922,10 +11943,10 @@ pub(crate) mod tests {
         urls: Vec<bool>,
         untitled: bool,
         top: Option<u32>,
-        blind: bool,
+        pub(crate) blind: bool,
         unhit: bool,
         cloaked: Option<i64>,
-        listed: Option<u32>,
+        pub(crate) listed: Option<u32>,
         pub(crate) behind: bool,
         pub(crate) pid: Option<u32>,
         pub(crate) listings: usize,
@@ -12001,7 +12022,8 @@ pub(crate) mod tests {
         }
 
         fn pid_of(&mut self, id: &str) -> Result<Option<u32>, String> {
-            Ok(self.nodes.contains_key(id).then_some(self.pid.unwrap_or(4)))
+            let node = self.nodes.get(id);
+            Ok(node.map(|(_, parent)| parent.as_ref().and(self.pid).unwrap_or(4)))
         }
 
         fn pid_at(&mut self, _: i32, _: i32) -> Result<Option<u32>, String> {
@@ -12032,6 +12054,9 @@ pub(crate) mod tests {
             _: i32,
             _: i32,
         ) -> Result<Option<(String, Option<u32>)>, String> {
+            if self.blind {
+                return Err("-25204".into());
+            }
             Ok(self.covers.clone())
         }
 
