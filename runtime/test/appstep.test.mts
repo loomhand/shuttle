@@ -254,7 +254,7 @@ test('an app step by a command name escalates when the front window that answers
   })
   const r = await main({ steps: [{ app: 'node' }] })
   assert.equal(r.ok, false, JSON.stringify(r))
-  assert.match(r.escalate?.reason ?? '', /is not answering accessibility: .* wait and retry, or close it; a launch would open a second instance\. If it stopped answering .* does not recover: kill the app and launch it again$/)
+  assert.match(r.escalate?.reason ?? '', /is not answering accessibility: .* wait and retry, or close it; a launch would open a second instance\. If it stopped answering .* title-bar close button .* only killing it and launching it again helps$/)
   assert.ok(!calls.includes('desk_launch'), calls.join(' '))
 })
 

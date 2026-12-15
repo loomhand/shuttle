@@ -21,7 +21,7 @@ test('a plan whose front app stops answering escalates within the wait, names th
   const reason = r.escalate?.reason ?? ''
   if (process.platform === 'linux') {
     assert.ok(reason.startsWith(`${old}. `), reason)
-    assert.ok(reason.indexOf('wait and continue') < reason.indexOf('does not recover'), reason)
+    assert.ok(reason.indexOf('wait and continue') < reason.indexOf('title-bar close button'), reason)
   } else {
     assert.equal(reason, old)
   }

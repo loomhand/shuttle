@@ -125,7 +125,7 @@ const ACT_CLICK_MISSED: &str = "a hit test at the element's center finds no part
 const COVERED_NO_CLICK: &str = "another app's window covers the point and this window takes no click of its own, so nothing was clicked: bring the window to the front, then click again";
 const COVER_UNCHECKED_NO_CLICK: &str = "the point could not be checked for another app's window and this window takes no click of its own, so nothing was clicked: bring the window to the front, then click again";
 const COVER_UNKNOWN: &str = "the point could not be checked for another app's window on top, so the click went in the background to the window under it and did not move the pointer: confirm its effect by a read-back";
-const ACTION_FROZE: &str = "If it stopped answering right after an accessibility action (a press with how \"action\", an act with action, a menu step), a GTK app that opened a modal dialog from that action deadlocks and does not recover: kill the app and launch it again";
+const ACTION_FROZE: &str = ". If it stopped answering right after an accessibility action (a press that answered how \"action\" or timed out, or an act with action), the GTK 3 app may be waiting in a modal dialog that action opened, and it answers no accessibility call until that dialog closes: close the dialog by a click at the point of its title-bar close button on a screenshot, since desk close and {close: true} cannot reach it while its app does not answer, and send the app no key or text: a key deadlocks it for good, and then only killing it and launching it again helps";
 const ANOTHER_SPACE: &str = "accessibility does not reach it there, so a snapshot or an element action needs it on the current Space; background key, type, click, scroll and drag reach it by its title or pid";
 const UNSEEN_SENT: &str = "the app may not repaint a window nobody sees, so the input may have taken effect even if a screenshot looks unchanged: do not send it again, and confirm its effect by a read-back you can trust or by asking the user";
 const UNSEEN_TYPED: &str = "the app may not repaint a window nobody sees, so the text may be there even if a screenshot looks unchanged: do not type it again, and before you submit it with Return or Send, confirm that it is there by a read-back you can trust or by asking the user";
@@ -3568,12 +3568,9 @@ fn away<B: Access>(b: &mut B, background: bool, named: impl Fn(&Frame) -> bool) 
 
 fn live(frame: Frame, os: Os) -> Result<Frame, String> {
     if frame.stale {
-        let advice = match os {
-            Os::Linux => format!("wait and retry. {ACTION_FROZE}"),
-            _ => "wait and retry, or close the app".to_owned(),
-        };
+        let froze = if os == Os::Linux { ACTION_FROZE } else { "" };
         return Err(format!(
-            "window list is stale: {:?} did not answer in time, so its app is busy or hung; {advice}",
+            "window list is stale: {:?} did not answer in time, so its app is busy or hung; wait and retry, or close the app{froze}",
             frame.title
         ));
     }
@@ -9402,16 +9399,13 @@ pub(crate) mod tests {
                 .run("desk_snapshot", json!({"window": "Mousepad"}))
                 .await
                 .unwrap_err();
+            let old = r#"window list is stale: "Mousepad" did not answer in time, so its app is busy or hung; wait and retry, or close the app"#;
             if os == Os::Linux {
-                let retry = err.find("wait and retry").unwrap_or(usize::MAX);
-                let recover = err.find("does not recover");
-                assert!(recover.is_some_and(|d| retry < d), "{err}");
+                assert!(err.starts_with(&format!("{old}. ")), "{err}");
+                let click = err.find("title-bar close button");
+                assert!(click.is_some_and(|c| old.len() < c), "{err}");
             } else {
-                assert_eq!(
-                    err,
-                    r#"window list is stale: "Mousepad" did not answer in time, so its app is busy or hung; wait and retry, or close the app"#,
-                    "{os:?}"
-                );
+                assert_eq!(err, old, "{os:?}");
             }
         }
     }
