@@ -92,7 +92,7 @@ macOS has one pointer and one keyboard focus, shared by you and shuttle:
 
 While an untitled dialog of a macOS plan's app with no owner the OS names is listed and the plan did not open it, every step that sends input stops with nothing sent, in the foreground as under background input, in a plan that named its app or window with an `{app}` or `{wait}` step (a plan that named neither acts in the window in front, that dialog included): such an alert takes all of its app's input until it closes, and a plan never presses a button of such a dialog. Press its button with the `desk` tool (`desk press` with the button's id from a `desk snapshot` of the dialog), or close it with `{close: true}` when it has a Cancel button: the close is an Escape, which an alert with only OK ignores.
 
-On Windows the same order holds with UI Automation patterns and cua-driver input. On Linux AT-SPI actions come first too.
+On Windows the same order holds with UI Automation patterns and cua-driver input. On Linux AT-SPI actions come first too, except on a button of a GTK app, which a press only clicks, with foreground input ([wire.md](wire.md#desk-calls)).
 
 ## Background input
 
