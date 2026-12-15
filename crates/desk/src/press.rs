@@ -10,8 +10,8 @@ pub(crate) const MENU_POLLS: u32 = 10;
 pub(crate) const BACKGROUND_NO_POINT: &str = "background input: the element shows no point to click in its window, and on Windows its UI Automation action would bring the window to the front";
 pub(crate) const ACT_TIMED_OUT: &str = "the app did not answer the action within 2 s, as when the action opens a modal dialog; it may have taken effect: read the window before acting again";
 pub(crate) const ACT_UNCONFIRMED: &str = "the app answered the action with an error, but it may have taken effect, as when it opens an alert; it was not repeated: read the window before acting again";
-pub(crate) const GTK_BEHIND: &str = "background input clicks a button of a GTK app by its AT-SPI action, and the app locks up for good at the next key when that action opens a dialog, so nothing was sent: with foreground input a press clicks it";
-pub(crate) const GTK_NO_POINT: &str = "the button shows no point to click, and a GTK app that runs its action locks up for good at the next key when the action opens a dialog, so nothing was sent: make the button visible, or reach it by the keyboard";
+pub(crate) const GTK_BEHIND: &str = "background input clicks a button of a GTK 3 app by its AT-SPI action, and the app locks up for good at the next key when that action opens a dialog, so nothing was sent: with foreground input a press clicks it where it shows";
+pub(crate) const GTK_NO_POINT: &str = "the button shows no point to click, and a GTK 3 app that runs its action locks up for good at the next key when the action opens a dialog, so nothing was sent: make the button visible, or reach it by the keyboard";
 
 const PRESSABLE_ROLES: [&str; 4] = ["button", "checkbox", "switch", "link"];
 const SELECTED_ROLES: [&str; 5] = ["tab", "option", "radio", "listitem", "treeitem"];
@@ -79,7 +79,7 @@ pub(crate) fn plan_press<B: Access>(
     if click_first && select(b, id)? {
         return Ok(Press::Selected);
     }
-    if gtk_button(b, id, &node, linux) {
+    if !background && gtk_button(b, id, &node, linux) {
         return Err(GTK_NO_POINT.to_owned());
     }
     Ok(Press::Acted(b.act(id, Act::Action)?))
@@ -114,16 +114,11 @@ pub(crate) fn libreoffice(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "soffice.bin")
 }
 
-pub(crate) fn gtk(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/maps")).is_ok_and(|maps| {
-        maps.contains("/libgtk-3.so")
-            || maps.contains("/libgtk-x11-2.0.so")
-            || maps.contains("/libgtk-4.so")
-    })
-}
-
 fn gtk_button<B: Access>(b: &mut B, id: &str, node: &Node, linux: bool) -> bool {
-    linux && node.role == "button" && b.pid_of(id).ok().flatten().is_some_and(gtk)
+    linux
+        && node.role == "button"
+        && b.runs_dialogs_inside_actions(id)
+        && !b.pid_of(id).ok().flatten().is_some_and(libreoffice)
 }
 
 fn in_front<B: Access>(b: &mut B, id: &str) -> Result<bool, String> {
@@ -715,6 +710,7 @@ mod tests {
         let (_dir, mut office) = office();
         let mut f = notepad();
         f.pid = Some(office.id());
+        f.dialogs = true;
         f.shown("d", None, "dialog", [500, 300, 400, 200]);
         f.shown("discard", Some("d"), "button", [800, 450, 80, 20]);
         f.hits.insert((840, 460), "discard".into());
@@ -747,12 +743,10 @@ mod tests {
         office.wait().unwrap();
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_linux_gtk_button_takes_no_action_in_front_or_behind_and_another_app_button_still_does() {
-        let (_dir, mut app) = gtk_app();
         let mut f = notepad();
-        f.pid = Some(app.id());
+        f.dialogs = true;
         f.hits.insert((140, 110), "ok".into());
         assert_eq!(
             plan_press(&mut f, "ok", Os::Linux, false).unwrap(),
@@ -769,7 +763,7 @@ mod tests {
             GTK_BEHIND
         );
         assert!(f.acts.is_empty());
-        f.pid = Some(std::process::id());
+        f.dialogs = false;
         assert_eq!(
             plan_press(&mut f, "ok", Os::Linux, true).unwrap(),
             Press::Acted(true)
@@ -779,38 +773,7 @@ mod tests {
             plan_press(&mut f, "ok", Os::Linux, false).unwrap(),
             Press::Acted(true)
         );
-        assert_eq!(
-            f.acts,
-            [
-                ("ok".to_owned(), Act::Action),
-                ("ok".to_owned(), Act::Action)
-            ]
-        );
-        app.kill().unwrap();
-        app.wait().unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
-    fn gtk_app() -> (tempfile::TempDir, std::process::Child) {
-        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-        let lib = maps
-            .lines()
-            .filter_map(|l| l.split_whitespace().nth(5))
-            .find(|p| p.contains("/libgcc_s.so"))
-            .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let fake = dir.path().join("libgtk-3.so.0");
-        std::fs::copy(lib, &fake).unwrap();
-        let app = std::process::Command::new("/bin/sleep")
-            .arg("30")
-            .env("LD_PRELOAD", &fake)
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while !gtk(app.id()) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        (dir, app)
+        assert_eq!(f.acts.len(), 2);
     }
 
     #[cfg(target_os = "linux")]

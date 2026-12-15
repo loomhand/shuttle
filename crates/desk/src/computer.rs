@@ -35,7 +35,7 @@ use crate::lock;
 use crate::model::Modal;
 #[cfg(target_os = "linux")]
 use crate::model::{Access, Extras, Node};
-use crate::press::{MENU_POLL, MENU_POLLS, gtk, libreoffice};
+use crate::press::{MENU_POLL, MENU_POLLS, libreoffice};
 #[cfg(target_os = "linux")]
 use crate::spi::Spi;
 use crate::still::{Block, VISIBLE_STEP};
@@ -1720,7 +1720,7 @@ impl Computer {
                 menus,
             )
         };
-        if !u32::try_from(pid).is_ok_and(gtk) {
+        if !gtk(pid) {
             return Ok(None);
         }
         if button && let Some(point) = self.menu_twin(session, pid, window_id, &name, &menus).await
@@ -2307,6 +2307,14 @@ fn confirms(a: &ActArgs) -> bool {
         return a.text.as_deref().is_some_and(|t| t.ends_with(['\n', '\r']));
     }
     combo(a).is_some_and(|k| k == "return")
+}
+
+fn gtk(pid: i64) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/maps")).is_ok_and(|maps| {
+        maps.contains("/libgtk-3.so")
+            || maps.contains("/libgtk-x11-2.0.so")
+            || maps.contains("/libgtk-4.so")
+    })
 }
 
 /// Whether `a` is a single left click, which presses a button or menu item.
