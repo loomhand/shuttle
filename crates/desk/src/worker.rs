@@ -105,6 +105,15 @@ impl Drop for Cancel {
     }
 }
 
+/// Posts its call to the worker when dropped, as when the call that holds it returns or a stop drops it.
+pub(crate) struct Deferred<'a, B: 'static>(pub(crate) &'a Worker<B>, pub(crate) fn(&mut B));
+
+impl<B: 'static> Drop for Deferred<'_, B> {
+    fn drop(&mut self) {
+        self.0.post(self.1);
+    }
+}
+
 struct Unstarted<H>(Arc<Mutex<Option<H>>>);
 
 impl<H> Drop for Unstarted<H> {

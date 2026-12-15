@@ -32,7 +32,7 @@ use crate::lock;
 use crate::model::{APP_LAYERS, Access, Act, Capture, Extras, Frame, Modal, Node};
 use crate::press::{ACT_UNCONFIRMED, Press, cover_at, hit_centre, plan_press};
 use crate::still::{Frame as StillFrame, Watch};
-use crate::worker::{Cancel, Worker};
+use crate::worker::{Cancel, Deferred, Worker};
 
 pub const TURN_WAIT: Duration = Duration::from_secs(15);
 /// The verbs a vision agent drives the screen with, which the Linux X11, macOS and Windows desks answer.
@@ -725,6 +725,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         };
         let started = self.now();
         let mut last = Duration::ZERO;
+        let _ended = Deferred(&self.access, B::end_hint);
         let mut hint = self.access.run(CALL_LIMIT, (), |b| Ok(b.hint())).await?;
         let mut checked = self.now();
         loop {
@@ -11681,6 +11682,7 @@ pub(crate) mod tests {
         let (out, _) = wait_on(&desk, 350).await;
         assert_eq!(out["changed"], false);
         assert!(lists(&desk).await <= 5);
+        assert_eq!(hints_ended(&desk).await, 1);
     }
 
     #[tokio::test]
@@ -11697,6 +11699,21 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(seen, Some(3));
+        assert_eq!(hints_ended(&desk).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_wait_ends_the_backend_hint() {
+        let desk = Arc::new(slow_desk(|| Ok(Stub::opens(usize::MAX, true, 0))));
+        let wait = tokio::spawn({
+            let desk = desk.clone();
+            async move { wait_on(&desk, 5000).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(hints_ended(&desk).await, 0);
+        wait.abort();
+        assert!(wait.await.unwrap_err().is_cancelled());
+        assert_eq!(hints_ended(&desk).await, 1);
     }
 
     #[tokio::test]
@@ -12289,6 +12306,7 @@ pub(crate) mod tests {
         unanswering: Option<fn() -> bool>,
         behind: Option<fn() -> bool>,
         failing: Option<fn() -> bool>,
+        hints_ended: usize,
     }
 
     impl Stub {
@@ -12377,6 +12395,10 @@ pub(crate) mod tests {
 
         fn hint(&mut self) -> Option<u64> {
             self.opens.as_mut().and_then(Opens::hint)
+        }
+
+        fn end_hint(&mut self) {
+            self.hints_ended += 1;
         }
 
         fn node(&mut self, _: &str, _: Extras, _: usize) -> Result<Node, String> {
@@ -14214,6 +14236,13 @@ pub(crate) mod tests {
             .await
             .unwrap();
         desk
+    }
+
+    async fn hints_ended(desk: &Desk<Stub, Slow>) -> usize {
+        desk.access
+            .run(CALL_LIMIT, (), |b| Ok(b.hints_ended))
+            .await
+            .unwrap()
     }
 
     async fn lists(desk: &Desk<Stub, Slow>) -> usize {
