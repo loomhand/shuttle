@@ -109,6 +109,7 @@ const RUN_MAX_S = 110
 const RUN_SPARE = 3000
 const BUSY_MS = 3000
 const INTO_PASSWORD = ' (into a password field)'
+const ACTION_FROZE = OS === 'linux' ? '. If it stopped answering right after an accessibility action (a click or menu step that ran an element\'s action), a GTK app that opened a modal dialog from that action deadlocks and does not recover: kill the app and launch it again' : ''
 const ALERT_DESK = 'press its button with the desk tool (snapshot with the dialog\'s id from desk windows, then press with the button\'s id)'
 const ALERT_WAYS = `${ALERT_DESK}, or close it with {close: true} when it has a Cancel button`
 const INERT_KEY = /^shift\+[^+]$/i
@@ -670,10 +671,10 @@ async function echoed(w: Win, line: string, shown: Map<string, Text> | null) {
 function late(w: Win) { return new Surprise(`the password showed in "${w.title}" after its Return was sent; clear it (in a terminal, for example \`clear\`) before any screenshot`, { window: w.title }) }
 function changed(w: Win, note: string) { return `"${w.title}" changed while the password was typed, and nothing showed that a prompt took it, so it was not submitted: ${note}` }
 
-function frozen(w: Win, i: number, prev: Step | undefined) { return `"${w.title}" stopped answering accessibility${prev ? ` after step ${i - 1} ${JSON.stringify(unrecorded(prev))}` : ''}: its app is busy or hung; wait and continue from step ${i}, or close it` }
+function frozen(w: Win, i: number, prev: Step | undefined) { return `"${w.title}" stopped answering accessibility${prev ? ` after step ${i - 1} ${JSON.stringify(unrecorded(prev))}` : ''}: its app is busy or hung; wait and continue from step ${i}, or close it${ACTION_FROZE}` }
 function titles(ws: Win[]) { return ws.filter((x) => x.title && !isShell(x)).map((x) => x.title) }
 function unlisted(w: Win) { return `"${w.title}" did not answer the window list in time, so where it is now is unknown and nothing was clicked` }
-function unresponsive(app: string, w: Win) { return `app "${app}" is not answering accessibility: "${w.title}" (pid ${w.pid ?? 'unknown'}) is busy or hung; wait and retry, or close it; a launch would open a second instance` }
+function unresponsive(app: string, w: Win) { return `app "${app}" is not answering accessibility: "${w.title}" (pid ${w.pid ?? 'unknown'}) is busy or hung; wait and retry, or close it; a launch would open a second instance${ACTION_FROZE}` }
 function unanswered(title: string) { return `"${title}" answers no accessibility calls (a dialog opened by an accessibility action blocks its app, and a key would deadlock it): close it with {close: true}, then reopen it by its keyboard shortcut` }
 function isAlert(o: string) { return /^- alert/.test(o) }
 function isDialog(o: string) { return /^- (alert|dialog|file chooser)/.test(o) }
