@@ -1322,13 +1322,13 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     }
                     return Ok(());
                 }
-                let plain = *lock(&self.plain_click);
+                let clicked_at = *lock(&self.plain_click);
                 if self.os == Os::Mac
                     && to.is_none()
                     && raised.is_none()
                     && lines == 1
                     && !line.is_empty()
-                    && let Some(at) = plain
+                    && let Some(at) = clicked_at
                 {
                     let line = line.to_owned();
                     let insert = self
@@ -3700,10 +3700,13 @@ fn raised_app<B: Access>(e: &str, (pid, _): (i64, i64)) -> bool {
 }
 
 fn plain(req: &Value) -> Option<(f64, f64)> {
-    let plain = req.get("button").is_none()
+    let is_plain = req.get("button").is_none()
         && req.get("modifier").is_none()
         && req["count"].as_u64().is_none_or(|n| n == 1);
-    req["x"].as_f64().zip(req["y"].as_f64()).filter(|_| plain)
+    req["x"]
+        .as_f64()
+        .zip(req["y"].as_f64())
+        .filter(|_| is_plain)
 }
 
 fn stayed_behind(came: Option<bool>) -> Option<String> {
@@ -7576,7 +7579,12 @@ pub(crate) mod tests {
         for (i, (click, between, keys)) in cases.into_iter().enumerate() {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let desk = Desk::new(
-                || Ok(Stub::typing(Some(Ok(true)))),
+                || {
+                    Ok(Stub {
+                        field_at: Some((300.0, 250.0)),
+                        ..Stub::typing(Some(Ok(true)))
+                    })
+                },
                 Behind(Arc::clone(&calls)),
                 Os::Mac,
             );
@@ -12492,6 +12500,7 @@ pub(crate) mod tests {
         failing: Option<fn() -> bool>,
         hints_ended: usize,
         typed: Option<Result<bool, &'static str>>,
+        field_at: Option<(f64, f64)>,
     }
 
     impl Stub {
@@ -12539,7 +12548,10 @@ pub(crate) mod tests {
             Ok(None)
         }
 
-        fn insert_text(&mut self, _: &str, _: (f64, f64)) -> Result<bool, String> {
+        fn insert_text(&mut self, _: &str, at: (f64, f64)) -> Result<bool, String> {
+            if self.field_at.is_some_and(|f| f != at) {
+                return Err(format!("no field at {at:?}"));
+            }
             self.typed.map_or(Ok(false), |t| t.map_err(str::to_owned))
         }
 
