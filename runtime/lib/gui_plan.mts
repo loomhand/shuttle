@@ -1777,7 +1777,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     t0 = Date.now(); const sent = await desk.click(x, y, { ...pointer(s), ...into }); pressedId = hit.n.id; tick('act', t0)
     unsettled(sent)
     noop ||= nooped(sent)
-    if (!inert(hit.n, tree.snap.nodes[hit.i])) await settle(w.title); return
+    await settle(w.title); return
   }
   if (s.click && hit.n.role === 'menuitem') {
     await choose(nodes, hit.n, rec, true, w); await settle(w.title); return
