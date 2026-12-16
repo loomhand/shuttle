@@ -394,6 +394,13 @@ pub(crate) fn user_input_since(seconds: f64) {
     USER_SINCE.with(|s| s.set(seconds));
 }
 
+pub(crate) fn text_without_hint(v: &Value) -> String {
+    let mut text = text_of(v);
+    let kept = without_hint(&text, v["structuredContent"]["hint"].as_str()).len();
+    text.truncate(kept);
+    text
+}
+
 pub(crate) fn ended(reply: &Value) -> bool {
     reply["error"].as_str().is_some_and(|e| e.contains(ENDED))
         || reply["result"]["structuredContent"]["refusal"]["code"] == ENDED_CODE
@@ -415,22 +422,22 @@ fn result(tool: &str, reply: &str) -> Result<Value, String> {
         ));
     }
     let mut out = v["result"].take();
-    for c in out["content"].as_array_mut().into_iter().flatten() {
-        if let Value::String(t) = &mut c["text"]
-            && let Some(at) = t.find(DEFERRED_NOTE)
-        {
-            t.truncate(at);
+    let mut content = out["content"].take();
+    let hint = out["structuredContent"]["hint"].as_str();
+    for c in content.as_array_mut().into_iter().flatten() {
+        if let Value::String(t) = &mut c["text"] {
+            let shown = t.find(DEFERRED_NOTE).map_or(t.as_str(), |at| &t[..at]);
+            let kept = without_hint(shown, hint).len();
+            t.truncate(kept);
         }
     }
+    out["content"] = content;
     if out["isError"] == true {
         if out["structuredContent"]["refusal"]["code"] == ENDED_CODE {
             return Err(format!("{tool}: {ENDED}"));
         }
         let text = text_of(&out);
-        let text = without_name(
-            tool,
-            text.split_once(NEXT_HINT).map_or(text.as_str(), |(t, _)| t),
-        );
+        let text = without_name(tool, &text);
         let mut e = match out["structuredContent"]["reason"].as_str() {
             Some(reason) => format!("{tool}: {reason}: {text}"),
             None => format!("{tool}: {text}"),
@@ -441,6 +448,14 @@ fn result(tool: &str, reply: &str) -> Result<Value, String> {
         return Err(e);
     }
     Ok(out)
+}
+
+fn without_hint<'a>(text: &'a str, hint: Option<&str>) -> &'a str {
+    let Some(hint) = hint else { return text };
+    match text.rsplit_once(NEXT_HINT) {
+        Some((shown, tail)) if hint.starts_with(tail) => shown,
+        _ => text,
+    }
 }
 
 fn call_limit(tool: &str, args: &Value, limit: Duration) -> Duration {
@@ -642,9 +657,22 @@ mod tests {
         assert_eq!(refused.unwrap_err(), "click: no permission");
         let hinted = result(
             "click",
-            r#"{"ok":true,"result":{"isError":true,"content":[{"type":"text","text":"off screen\nNext: call set_value with element_token s0000002a:4"}]}}"#,
+            r#"{"ok":true,"result":{"isError":true,"content":[{"type":"text","text":"off screen\nNext: call set_value with element_token s0000002a:4"}],"structuredContent":{"hint":"call set_value with element_token s0000002a:4"}}}"#,
         );
         assert_eq!(hinted.unwrap_err(), "click: off screen");
+        let launched = result(
+            "launch_app",
+            r#"{"ok":true,"result":{"content":[{"type":"text","text":"Launched TextEdit (pid 7)\nNext: x\nNext: Process running; no window ready. Call list_windows for its pid."}],"structuredContent":{"pid":7,"hint":"Process running; no window ready. Call list_windows for its pid. Send known next actions in one run_steps call."}}}"#,
+        );
+        assert_eq!(
+            text_of(&launched.unwrap()),
+            "Launched TextEdit (pid 7)\nNext: x"
+        );
+        let tree = r#"{"ok":true,"result":{"content":[{"type":"text","text":"- [3] AXTextArea = \"Chapter 1\nNext: Chapter 2\""}]}}"#;
+        assert_eq!(
+            text_of(&result("get_window_state", tree).unwrap()),
+            "- [3] AXTextArea = \"Chapter 1\nNext: Chapter 2\""
+        );
         let deferred = result(
             "press_key",
             "{\"ok\":true,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Pressed end on pid 7.\\n\\n\\u23ed\\ufe0f Window changes not observed: post_action_wait none returned without waiting.\"}]}}",

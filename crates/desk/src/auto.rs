@@ -39,6 +39,11 @@ const MAC_MENU_BEHIND: &str = "invoke_menu does not activate a background app";
 const MAC_MENU_SEGMENT: &str = "invoke_menu: path segment";
 const MAC_MENU_RETITLED: &str = "was not found under";
 const MAC_CONSENT_PENDING: &str = "automation_consent_pending";
+const MAC_MENU_RAISE: [&str; 3] = [
+    "popup_menu_would_raise_window",
+    "context_menu_would_raise_window",
+    "opening its menu brings the browser window above the user's window",
+];
 
 /// Whether error `e` of background `tool` on `os` came before anything was delivered, so the foreground may run it once.
 pub(crate) fn pre_send(tool: &str, os: Os, e: &str) -> bool {
@@ -56,6 +61,8 @@ pub(crate) fn pre_send(tool: &str, os: Os, e: &str) -> bool {
             && (e.contains(MAC_HIDDEN)
                 || e.contains(MAC_OFF_SPACE)
                 || e.contains(MAC_OCCLUDED)
+                || (matches!(tool, "desk_click" | "desk_key" | "desk_act")
+                    && MAC_MENU_RAISE.iter().any(|r| e.contains(r)))
                 || (tool == "desk_key"
                     && (e.contains(MAC_MENU_BEHIND)
                         || e.contains(MAC_MENU_SEGMENT) && e.contains(MAC_MENU_RETITLED))
@@ -122,6 +129,32 @@ mod tests {
         );
         assert!(!pre_send("desk_key", Os::Mac, &pending));
         assert!(pre_send("desk_key", Os::Mac, &denied));
+    }
+
+    #[test]
+    fn a_macos_click_or_key_that_would_raise_a_menu_goes_to_the_foreground() {
+        let popup = "click: popup_menu_would_raise_window: Not changed: clicking on [3] AXPopUpButton \"Team\" opens its menu, and while this app is behind the user's window, macOS brings the window above theirs as the menu opens. Nothing was sent. Its current value is \"Low\".";
+        let context = "right_click: context_menu_would_raise_window: Not changed: right-clicking on [5] AXRow opens a context menu, and while this app is behind the user's window, macOS brings the window above theirs as the menu opens. Nothing was sent.";
+        let select = "click: Not opened: [7] AXPopUpButton \"Size\" is a web dropdown (<select>). In the background, opening its menu brings the browser window above the user's window, so nothing was sent. Its current value is \"M\".";
+        let key = "press_key: popup_menu_would_raise_window: Not changed: pressing down on [3] AXPopUpButton \"Team\" opens its menu, and while this app is behind the user's window, macOS brings the window above theirs as the menu opens. Nothing was sent.";
+        for (tool, e) in [
+            ("desk_click", popup),
+            ("desk_click", context),
+            ("desk_act", popup),
+            ("desk_act", context),
+            ("desk_click", select),
+            ("desk_act", select),
+            ("desk_key", key),
+        ] {
+            assert!(pre_send(tool, Os::Mac, e), "{tool} {e}");
+            assert!(!pre_send(tool, Os::Windows, e), "{tool} {e}");
+            assert!(!pre_send(tool, Os::Linux, e), "{tool} {e}");
+        }
+        for tool in ["desk_press", "desk_type"] {
+            assert!(!pre_send(tool, Os::Mac, popup), "{tool}");
+        }
+        let busy = "click: Not done: the user was still using the mouse or keyboard after 8.0 s, and pressing [4] AXMenuButton \"Sort\" would flash a window over theirs, so nothing was sent. This is temporary. Retry the same action; if the user is still busy, do other work first.";
+        assert!(!pre_send("desk_click", Os::Mac, busy));
     }
 
     #[test]

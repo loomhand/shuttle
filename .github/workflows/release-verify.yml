@@ -45,7 +45,7 @@ jobs:
     steps:
       - name: Prerequisites
         if: matrix.container
-        run: apt-get update && apt-get install -y --no-install-recommends curl ca-certificates libx11-6 libxi6 libxkbcommon0
+        run: apt-get update && apt-get install -y --no-install-recommends curl ca-certificates libx11-6 libxi6 libxtst6 libxkbcommon0
 
       - name: Install
         if: runner.os != 'Windows'
