@@ -114,13 +114,16 @@ test('a plan that ends on a click on a checkbox or a text field waits 150 ms at 
     { ref: 2, id: '1.20/7', parent: 0, depth: 1, role: 'textbox', name: 'Find', states: ['showing'], bounds: [10, 40, 100, 20] },
     { ref: 3, id: '1.20/9', parent: 0, depth: 1, role: 'button', name: 'Save', states: ['showing'], bounds: [10, 70, 100, 20] },
   ]
+  const real = Date.now; let now = real()
+  Date.now = () => now
+  t.after(() => { Date.now = real })
   let pressed = 0
   let last = 0
   await daemon(t, ({ tool, args }) => {
-    if (args.waiting) last = Date.now()
+    if (args.waiting) { now += 10; last = now }
     if (tool === 'desk_windows') return JSON.stringify([win])
     if (tool === 'desk_snapshot') return JSON.stringify({ window: win, nodes, truncated: false })
-    if (tool === 'desk_press') { pressed = last = Date.now(); return JSON.stringify({ ok: true, how: 'click' }) }
+    if (tool === 'desk_press') { pressed = last = now; return JSON.stringify({ ok: true, how: 'click' }) }
     return '{"ok":true}'
   })
   const waited: number[] = []
@@ -129,8 +132,8 @@ test('a plan that ends on a click on a checkbox or a text field waits 150 ms at 
     assert.equal(r.ok, true, JSON.stringify(r))
     waited.push(last - pressed)
   }
-  assert.ok(waited.slice(0, 2).every((ms) => ms >= 100 && ms < 400), String(waited))
-  assert.ok((waited[2] ?? 0) >= 560, String(waited))
+  assert.ok(waited.slice(0, 2).every((ms) => ms >= 140 && ms < 200), String(waited))
+  assert.ok((waited[2] ?? 0) >= 700, String(waited))
 })
 
 test('an alert that opens 100 ms after a plan ended on a checkbox click still stops that plan at its end', async (t) => {
