@@ -650,7 +650,8 @@ impl Access for Ax {
             return Ok(false);
         }
         let before = attr(&el, "AXValue").and_then(|v| v.downcast::<CFString>());
-        let Some((before, selected)) = before.zip(attr(&el, SELECTED_RANGE).and_then(|v| range(&v)))
+        let Some((before, selected)) =
+            before.zip(attr(&el, SELECTED_RANGE).and_then(|v| range(&v)))
         else {
             return Ok(false);
         };
@@ -1521,7 +1522,10 @@ fn range(v: &CFType) -> Option<(usize, usize)> {
     if !ok {
         return None;
     }
-    Some((usize::try_from(r.location).ok()?, usize::try_from(r.length).ok()?))
+    Some((
+        usize::try_from(r.location).ok()?,
+        usize::try_from(r.length).ok()?,
+    ))
 }
 
 fn pid(el: &CFType) -> Option<i32> {
@@ -2070,8 +2074,12 @@ mod tests {
 
     #[test]
     fn a_selected_range_outside_the_value_or_inside_a_surrogate_pair_has_no_expected_value() {
-        for (before, range) in [("ab", (3, 0)), ("ab", (1, 2)), ("a😀b", (2, 1)), ("a", (usize::MAX, 1))]
-        {
+        for (before, range) in [
+            ("ab", (3, 0)),
+            ("ab", (1, 2)),
+            ("a😀b", (2, 1)),
+            ("a", (usize::MAX, 1)),
+        ] {
             assert_eq!(spliced(before, range, "x"), None, "{before:?} {range:?}");
         }
     }

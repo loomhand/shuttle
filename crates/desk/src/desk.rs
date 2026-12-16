@@ -7519,7 +7519,11 @@ pub(crate) mod tests {
         let cases = [
             (false, json!({"text": "report.txt"}), 1),
             (true, json!({"text": "report\ntxt"}), 2),
-            (true, json!({"text": "report.txt", "window": "Untitled - Notepad"}), 1),
+            (
+                true,
+                json!({"text": "report.txt", "window": "Untitled - Notepad"}),
+                1,
+            ),
         ];
         for (i, (clicked, args, keys)) in cases.into_iter().enumerate() {
             let calls = Arc::new(Mutex::new(Vec::new()));
@@ -7530,7 +7534,9 @@ pub(crate) mod tests {
                     .run("desk_type", args)
                     .await
             } else {
-                Desk::new(stub, behind, Os::Mac).run("desk_type", args).await
+                Desk::new(stub, behind, Os::Mac)
+                    .run("desk_type", args)
+                    .await
             };
             assert!(out.is_ok(), "{i} {out:?}");
             assert_eq!(sent(&calls, "type_text").len(), keys, "{i}");
