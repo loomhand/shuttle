@@ -66,7 +66,7 @@ const INSERT_UNREAD: &str = "the focused field read back otherwise after the acc
 const SELECTED_TEXT: &str = "AXSelectedText";
 const SELECTED_RANGE: &str = "AXSelectedTextRange";
 const TEXT_ROLES: [&str; 2] = ["AXTextField", "AXTextArea"];
-const FIELD_ATTRS: [&str; 4] = ["AXRole", "AXSubrole", "AXPosition", "AXSize"];
+const FIELD_ATTRS: [&str; 2] = ["AXRole", "AXSubrole"];
 const KEYED_SUBROLES: [&str; 2] = ["AXSecureTextField", "AXSearchField"];
 const VCL_EXE: &str = "soffice";
 const PATH_MAX: usize = 4096;
@@ -636,13 +636,10 @@ impl Access for Ax {
         let Some(owner) = pid(&el).filter(|p| !self.keyed.contains(p)) else {
             return Ok(false);
         };
-        let [role, subrole, position, size] = values(&self.field_names, &el);
-        let frame = position
-            .and_then(|v| pair(&v, POINT_TYPE))
-            .zip(size.and_then(|v| pair(&v, SIZE_TYPE)));
-        let scale = display_scale();
+        let [role, subrole] = values(&self.field_names, &el);
+        let (x, y) = (at.0.round() as i32, at.1.round() as i32);
         let can_set = || settable(&el, SELECTED_TEXT);
-        if !frame.is_some_and(|f| within(f, (at.0 / scale, at.1 / scale)))
+        if hit(&system_wide(), x, y, display_scale()).as_ref() != Some(&el)
             || !inserts(&string(role), &string(subrole), text, can_set)
             || vcl(exe_path(owner).as_deref())
             || in_web(&self.climb_names, &el)
@@ -1500,10 +1497,6 @@ fn vcl(exe: Option<&Path>) -> bool {
     exe.is_some_and(|e| e.ends_with(VCL_EXE))
 }
 
-fn within(((x, y), (w, h)): ((f64, f64), (f64, f64)), (px, py): (f64, f64)) -> bool {
-    px >= x && px < x + w && py >= y && py < y + h
-}
-
 fn spliced(before: &str, (at, len): (usize, usize), text: &str) -> Option<String> {
     let units: Vec<u16> = before.encode_utf16().collect();
     let head = String::from_utf16(units.get(..at)?).ok()?;
@@ -2081,20 +2074,6 @@ mod tests {
             ("a", (usize::MAX, 1)),
         ] {
             assert_eq!(spliced(before, range, "x"), None, "{before:?} {range:?}");
-        }
-    }
-
-    #[test]
-    fn a_field_holds_a_point_inside_its_frame_only() {
-        let frame = ((100.0, 50.0), (200.0, 20.0));
-        for (at, held) in [
-            ((100.0, 50.0), true),
-            ((299.5, 69.5), true),
-            ((300.0, 60.0), false),
-            ((150.0, 70.0), false),
-            ((99.9, 60.0), false),
-        ] {
-            assert_eq!(within(frame, at), held, "{at:?}");
         }
     }
 
