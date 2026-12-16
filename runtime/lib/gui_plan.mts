@@ -1221,7 +1221,7 @@ async function choose(nodes: Node[], n: Node, rec: { via?: string }, open = fals
 
 async function settle(before: string | undefined) {
   const t0 = Date.now()
-  const ws = await until((ws) => frontOf(ws)?.title !== before, 150)
+  const ws = await until((ws) => frontOf(ws)?.title !== before, SETTLE)
   if (frontOf(ws)) settleWs = { ws, at: Date.now(), calls: desk.calls.n }
   tick('settle', t0); return ws
 }
