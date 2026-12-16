@@ -37,7 +37,7 @@ type Rec = {
   i: number; op?: string; ms?: number; served?: unknown[]; how?: string; via?: string; window?: string; seen?: string; submit?: boolean; waited?: boolean
   blank?: Fp; fp?: Fp; was?: boolean | 'mixed' | 'unknown' | null; now?: boolean; noop?: boolean; state?: string; opened?: number; path?: string[]; pick?: number[]
   focused?: string; p?: number; p_zoom?: number | null; p_full?: number | null; verdict?: Vision; ground_hit?: string; checked?: string; value?: string; ref?: string; unsaved?: boolean
-  unverified?: string; menu_open?: string; caveat?: string; confirmed?: boolean; fg?: boolean; secret?: boolean
+  unverified?: string; menu_open?: string; caveat?: string; confirmed?: boolean; fg?: boolean; secret?: boolean; inert?: boolean
 }
 type Vision = { on?: boolean; ok?: boolean; why?: string }
 type Seen = { window?: string | null; windows?: string[]; outline?: string }
@@ -297,7 +297,7 @@ async function perform(p: Params): Promise<Result> {
     const ts = Date.now(); let { ws } = await afterSettle(); const front = frontOf(ws); const was = front?.title
     const quiet = (last.type !== undefined && !last.type.includes('\n')) || (last.key !== undefined && (INERT_KEY.test(last.key) || (ARROW_KEY.test(last.key) && front?.role === 'window')))
     if ((last.key || last.type !== undefined || last.click) && !recs.at(-1)?.submit && !quiet) {
-      ws = await until((ws) => frontOf(ws)?.title !== was, 560, ws)
+      ws = await until((ws) => frontOf(ws)?.title !== was, recs.at(-1)?.inert ? SETTLE : 560, ws)
       if (frontOf(ws)?.title !== was) { await sleep(80); ws = await desk.windows() }
     }
     const acted = !!(last.click || last.check || last.set || last.menu || last.key || last.close || last.type !== undefined)
@@ -1221,7 +1221,7 @@ async function choose(nodes: Node[], n: Node, rec: { via?: string }, open = fals
 
 async function settle(before: string | undefined) {
   const t0 = Date.now()
-  const ws = await until((ws) => frontOf(ws)?.title !== before, 150)
+  const ws = await until((ws) => frontOf(ws)?.title !== before, SETTLE)
   if (frontOf(ws)) settleWs = { ws, at: Date.now(), calls: desk.calls.n }
   tick('settle', t0); return ws
 }
@@ -1788,7 +1788,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const read = norm(hit.n.name) === 'replace all' ? await documents(w) : null; const before = await read?.()
     const had = nodes.filter((n) => n.focused).at(-1)
     if (await act(hit.n) === 'action' && OS === 'linux' && had) acted = { id: had.id, at: Date.now() }
-    if (read) await replaced(nodes, read, before); else if (!inert(nodes, hit.n, tree.snap.nodes[hit.i])) await settle(w.title)
+    if (read) await replaced(nodes, read, before); else if (inert(nodes, hit.n, tree.snap.nodes[hit.i])) rec.inert = true; else await settle(w.title)
     return
   }
   if (s.check) { await setState(s, hit, rec, w); return }

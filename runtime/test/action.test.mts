@@ -106,6 +106,60 @@ test('a click on a checkbox or a text field waits for no window to open, and a c
   assert.deepEqual(settled, [false, false, true, true, true, true, true], tools.join(' '))
 })
 
+test('a plan that ends on a click on a checkbox or a text field waits 150 ms at its end for a window to open, and one that ends on a button click waits longer', async (t) => {
+  const win = { id: '1.20/5', title: 'Untitled - Text Editor', role: 'window', pid: 901, active: true }
+  const nodes = [
+    { ref: 0, id: '1.20/5', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'], bounds: [0, 0, 400, 300] },
+    { ref: 1, id: '1.20/6', parent: 0, depth: 1, role: 'checkbox', name: 'Wrap', states: ['showing'], bounds: [10, 10, 100, 20] },
+    { ref: 2, id: '1.20/7', parent: 0, depth: 1, role: 'textbox', name: 'Find', states: ['showing'], bounds: [10, 40, 100, 20] },
+    { ref: 3, id: '1.20/9', parent: 0, depth: 1, role: 'button', name: 'Save', states: ['showing'], bounds: [10, 70, 100, 20] },
+  ]
+  const real = Date.now; let now = real()
+  Date.now = () => now
+  t.after(() => { Date.now = real })
+  let pressed = 0
+  let last = 0
+  await daemon(t, ({ tool, args }) => {
+    if (args.waiting) { now += 10; last = now }
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, nodes, truncated: false })
+    if (tool === 'desk_press') { pressed = last = now; return JSON.stringify({ ok: true, how: 'click' }) }
+    return '{"ok":true}'
+  })
+  const waited: number[] = []
+  for (const click of ['Wrap', 'Find', 'Save']) {
+    const r = await plan({ steps: [{ click }] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    waited.push(last - pressed)
+  }
+  assert.ok(waited.slice(0, 2).every((ms) => ms >= 140 && ms < 200), String(waited))
+  assert.ok((waited[2] ?? 0) >= 700, String(waited))
+})
+
+test('an alert that opens 100 ms after a plan ended on a checkbox click still stops that plan at its end', async (t) => {
+  const win = { id: '1.20/5', title: 'Untitled - Text Editor', role: 'window', pid: 901, active: true }
+  const alert = { id: '1.20/30', title: 'Warning', role: 'alert', pid: 901, active: true }
+  const nodes = [
+    { ref: 0, id: '1.20/5', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'], bounds: [0, 0, 400, 300] },
+    { ref: 1, id: '1.20/6', parent: 0, depth: 1, role: 'checkbox', name: 'Wrap', states: ['showing'], bounds: [10, 10, 100, 20] },
+  ]
+  const warning = [
+    { ref: 0, id: '1.20/30', parent: -1, depth: 0, role: 'alert', name: 'Warning', states: ['showing'], bounds: [100, 100, 200, 100] },
+    { ref: 1, id: '1.20/31', parent: 0, depth: 1, role: 'button', name: 'OK', states: ['showing'], bounds: [150, 160, 60, 20] },
+  ]
+  let opens = Infinity
+  await daemon(t, ({ tool }) => {
+    const open = Date.now() >= opens
+    if (tool === 'desk_windows') return JSON.stringify(open ? [{ ...win, active: false }, alert] : [win])
+    if (tool === 'desk_snapshot') return JSON.stringify(open ? { window: alert, nodes: warning, truncated: false } : { window: win, nodes, truncated: false })
+    if (tool === 'desk_press') { opens = Date.now() + 100; return JSON.stringify({ ok: true, how: 'click' }) }
+    return '{"ok":true}'
+  })
+  const r = await plan({ steps: [{ click: 'Wrap' }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.escalate?.reason, 'the plan ended with "Warning" still in front', JSON.stringify(r))
+})
+
 async function newTab(t: TestContext, after: number) {
   const win = { id: '1.20/5', title: 'New Document (Draft) - Text Editor', role: 'window', pid: 901, active: true }
   let pressed = 0
