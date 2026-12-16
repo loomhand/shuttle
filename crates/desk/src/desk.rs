@@ -1316,9 +1316,18 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     }
                     return Ok(());
                 }
-                if self.os == Os::Mac && to.is_none() && !self.bg() && !line.is_empty() {
+                if self.os == Os::Mac
+                    && to.is_none()
+                    && raised.is_none()
+                    && lines == 1
+                    && !line.is_empty()
+                    && let Some(at) = self.driver.clicked()
+                {
                     let line = line.to_owned();
-                    if self.access.run(CALL_LIMIT, (), move |b| b.insert_text(&line)).await? {
+                    let insert = self
+                        .access
+                        .run(CALL_LIMIT, turn.clone(), move |b| b.insert_text(&line, at));
+                    if self.driver.admitted("type_text", insert).await? {
                         return Ok(());
                     }
                 }
@@ -7485,8 +7494,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_macos_foreground_type_sends_keys_only_when_the_focused_field_did_not_take_the_text()
-    {
+    async fn a_macos_foreground_type_after_a_click_sends_keys_only_when_the_focused_field_did_not_take_the_text()
+     {
         let cases: [(OpenStub, bool); 3] = [
             (|| Ok(Stub::typing(None)), true),
             (|| Ok(Stub::typing(Some(Ok(false)))), true),
@@ -7494,7 +7503,7 @@ pub(crate) mod tests {
         ];
         for (i, (stub, keys)) in cases.into_iter().enumerate() {
             let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(stub, Behind(Arc::clone(&calls)), Os::Mac);
+            let desk = Desk::new(stub, AfterClick(Behind(Arc::clone(&calls)), None), Os::Mac);
             let out = desk
                 .run("desk_type", json!({"text": "report.txt"}))
                 .await
@@ -7505,11 +7514,51 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_macos_foreground_type_sends_keys_with_no_click_before_it_for_several_lines_or_to_a_named_window()
+     {
+        let cases = [
+            (false, json!({"text": "report.txt"}), 1),
+            (true, json!({"text": "report\ntxt"}), 2),
+            (true, json!({"text": "report.txt", "window": "Untitled - Notepad"}), 1),
+        ];
+        for (i, (clicked, args, keys)) in cases.into_iter().enumerate() {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let stub = || Ok(Stub::typing(Some(Err("inserted by accessibility"))));
+            let behind = Behind(Arc::clone(&calls));
+            let out = if clicked {
+                Desk::new(stub, AfterClick(behind, None), Os::Mac)
+                    .run("desk_type", args)
+                    .await
+            } else {
+                Desk::new(stub, behind, Os::Mac).run("desk_type", args).await
+            };
+            assert!(out.is_ok(), "{i} {out:?}");
+            assert_eq!(sent(&calls, "type_text").len(), keys, "{i}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_macos_foreground_type_by_accessibility_waits_for_the_user_like_keys() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(
+            || Ok(Stub::typing(Some(Err("inserted by accessibility")))),
+            AfterClick(Behind(Arc::clone(&calls)), Some(crate::driver::USER_BUSY)),
+            Os::Mac,
+        );
+        let err = desk
+            .run("desk_type", json!({"text": "report.txt"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains(crate::driver::USER_BUSY), "{err}");
+        assert!(sent(&calls, "type_text").is_empty());
+    }
+
+    #[tokio::test]
     async fn a_macos_foreground_type_whose_field_read_back_otherwise_fails_without_keys() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Stub::typing(Some(Err("the field read back otherwise")))),
-            Behind(Arc::clone(&calls)),
+            AfterClick(Behind(Arc::clone(&calls)), None),
             Os::Mac,
         );
         let err = desk
@@ -12396,7 +12445,10 @@ pub(crate) mod tests {
 
         fn typing(typed: Option<Result<bool, &'static str>>) -> Self {
             Self {
-                frames: vec![frame("4/1", "Save", 4, true, Some("TextEdit"))],
+                frames: vec![Frame {
+                    number: Some(1),
+                    ..frame("4/1", "Untitled - Notepad", 4, true, Some("Notepad"))
+                }],
                 typed,
                 ..Self::default()
             }
@@ -12428,7 +12480,7 @@ pub(crate) mod tests {
             Ok(None)
         }
 
-        fn insert_text(&mut self, _: &str) -> Result<bool, String> {
+        fn insert_text(&mut self, _: &str, _: (f64, f64)) -> Result<bool, String> {
             self.typed.map_or(Ok(false), |t| t.map_err(str::to_owned))
         }
 
@@ -13058,6 +13110,29 @@ pub(crate) mod tests {
                 w["title"] = "Cloaked".into();
             }
             Ok(out)
+        }
+    }
+
+    struct AfterClick(Behind, Option<&'static str>);
+
+    impl Input for AfterClick {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            self.0.call(tool, args).await
+        }
+
+        fn clicked(&self) -> Option<(f64, f64)> {
+            Some((40.0, 20.0))
+        }
+
+        async fn admitted<T: Send>(
+            &self,
+            _: &str,
+            input: impl Future<Output = Result<T, String>> + Send,
+        ) -> Result<T, String> {
+            match self.1 {
+                Some(busy) => Err(busy.to_owned()),
+                None => input.await,
+            }
         }
     }
 

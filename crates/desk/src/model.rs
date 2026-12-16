@@ -323,7 +323,8 @@ pub trait Access {
     fn keyboard_focus(&mut self, _pid: u32) -> Result<Option<Node>, String> {
         Ok(None)
     }
-    fn insert_text(&mut self, _text: &str) -> Result<bool, String> {
+    /// Sets `text` as the selected text of the focused native text field that holds desk point `at`; false when nothing was set, so keys go instead.
+    fn insert_text(&mut self, _text: &str, _at: (f64, f64)) -> Result<bool, String> {
         Ok(false)
     }
     /// The ids above `id`, from its top-level window down to its parent.
