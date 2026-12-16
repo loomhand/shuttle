@@ -70,7 +70,7 @@ const PRIVATE = { mode: 0o600 }
 const ACTIVE = new Set(['button', 'checkbox', 'menuitem', 'menu', 'tab', 'textbox', 'spinbutton', 'slider', 'combobox', 'radio', 'link', 'switch', 'option', 'treeitem', 'togglebutton', 'searchbox', 'menuitemcheckbox', 'menuitemradio'])
 const TOGGLES = 'checkbox|switch|togglebutton|menuitemcheckbox'
 const TOGGLE_ROLES = new Set(TOGGLES.split('|'))
-const INERT_ROLES = new Set(['textbox', 'checkbox', 'radio', 'tab', 'slider', 'spinbutton', 'switch'])
+const INERT_ROLES = new Set(['textbox', 'checkbox', 'radio', 'slider', 'spinbutton', 'switch'])
 const ITEMS = new Set(['cell', 'listitem'])
 const LISTS = new Set(['treegrid', 'list', 'tree', 'table'])
 const FIELDS = 'textbox|searchbox|spinbutton|slider|combobox'
@@ -1227,7 +1227,7 @@ async function settle(before: string | undefined) {
 }
 
 function inert(nodes: Node[], n: Node, el: desk.El | undefined) {
-  return !BG && INERT_ROLES.has(n.role) && !el?.states.includes('expanded') && ![...up(nodes, n.parent)].some(([, a]) => a.role === 'document')
+  return !BEHIND && INERT_ROLES.has(n.role) && !el?.states.includes('expanded') && ![...up(nodes, n.parent)].some(([, a]) => a.role === 'document')
 }
 
 async function refocused() {
