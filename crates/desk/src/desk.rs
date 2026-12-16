@@ -5723,7 +5723,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_windows_background_type_refused_inside_a_line_says_how_much_of_it_went_in() {
-        let hung = "Window 1 did not answer within 2 s (its app is not responding), so the press_key was refused and no input was sent. Retry once the app responds.";
+        let hung = "Window 1 did not answer within 2 s, so press_key sent no input. Retry once the app responds.";
         for (text, key, want) in [
             (
                 "alpha",
