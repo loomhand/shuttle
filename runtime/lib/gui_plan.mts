@@ -70,6 +70,7 @@ const PRIVATE = { mode: 0o600 }
 const ACTIVE = new Set(['button', 'checkbox', 'menuitem', 'menu', 'tab', 'textbox', 'spinbutton', 'slider', 'combobox', 'radio', 'link', 'switch', 'option', 'treeitem', 'togglebutton', 'searchbox', 'menuitemcheckbox', 'menuitemradio'])
 const TOGGLES = 'checkbox|switch|togglebutton|menuitemcheckbox'
 const TOGGLE_ROLES = new Set(TOGGLES.split('|'))
+const INERT_ROLES = new Set(['textbox', 'checkbox', 'radio', 'slider', 'spinbutton', 'switch'])
 const ITEMS = new Set(['cell', 'listitem'])
 const LISTS = new Set(['treegrid', 'list', 'tree', 'table'])
 const FIELDS = 'textbox|searchbox|spinbutton|slider|combobox'
@@ -294,8 +295,8 @@ async function perform(p: Params): Promise<Result> {
   let end: Win | null = null
   if (!escalate) {
     const ts = Date.now(); let { ws } = await afterSettle(); const front = frontOf(ws); const was = front?.title
-    const inert = (last.type !== undefined && !last.type.includes('\n')) || (last.key !== undefined && (INERT_KEY.test(last.key) || (ARROW_KEY.test(last.key) && front?.role === 'window')))
-    if ((last.key || last.type !== undefined || last.click) && !recs.at(-1)?.submit && !inert) {
+    const quiet = (last.type !== undefined && !last.type.includes('\n')) || (last.key !== undefined && (INERT_KEY.test(last.key) || (ARROW_KEY.test(last.key) && front?.role === 'window')))
+    if ((last.key || last.type !== undefined || last.click) && !recs.at(-1)?.submit && !quiet) {
       ws = await until((ws) => frontOf(ws)?.title !== was, 560, ws)
       if (frontOf(ws)?.title !== was) { await sleep(80); ws = await desk.windows() }
     }
@@ -1225,6 +1226,10 @@ async function settle(before: string | undefined) {
   tick('settle', t0); return ws
 }
 
+function inert(nodes: Node[], n: Node, el: desk.El | undefined) {
+  return !BEHIND && INERT_ROLES.has(n.role) && !el?.states.includes('expanded') && ![...up(nodes, n.parent)].some(([, a]) => a.role === 'document')
+}
+
 async function refocused() {
   const a = acted; acted = null
   if (!a) return
@@ -1783,7 +1788,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const read = norm(hit.n.name) === 'replace all' ? await documents(w) : null; const before = await read?.()
     const had = nodes.filter((n) => n.focused).at(-1)
     if (await act(hit.n) === 'action' && OS === 'linux' && had) acted = { id: had.id, at: Date.now() }
-    if (read) await replaced(nodes, read, before); else await settle(w.title)
+    if (read) await replaced(nodes, read, before); else if (!inert(nodes, hit.n, tree.snap.nodes[hit.i])) await settle(w.title)
     return
   }
   if (s.check) { await setState(s, hit, rec, w); return }

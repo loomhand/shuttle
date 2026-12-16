@@ -287,6 +287,27 @@ test('a background step that fell back to the foreground leaves the end of the p
   assert.equal(calls.slice(pressed + 1).filter((c) => c.tool === 'desk_windows').length, 2, tools(calls).join('\n'))
 })
 
+for (const [mode, run] of [['background', background], ['auto', auto]] as const) test(`with ${mode} input, after a step reported as run in the foreground, a click on a checkbox or a text field still waits for a window to open`, async (t) => {
+  const nodes = [
+    { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: notepad().title, states: ['showing'] },
+    { ref: 1, id: 's', parent: 0, depth: 1, role: 'button', name: 'Save', states: ['showing'], bounds: [10, 10, 100, 20] },
+    { ref: 2, id: 'w', parent: 0, depth: 1, role: 'checkbox', name: 'Wrap', states: ['showing'], bounds: [10, 40, 100, 20] },
+    { ref: 3, id: 'f', parent: 0, depth: 1, role: 'textbox', name: 'Find', states: ['showing'], bounds: [10, 70, 100, 20] },
+  ]
+  const seen: string[] = []
+  let presses = 0
+  await daemon(t, (c) => {
+    seen.push(c.args.waiting ? 'wait' : c.tool)
+    if (c.tool === 'desk_windows') return JSON.stringify([user(), notepad()])
+    if (c.tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes, truncated: false })
+    if (c.tool === 'desk_press') return JSON.stringify({ ok: true, how: 'click', ...(presses++ === 0 ? { input: 'foreground' } : {}) })
+    return '{"ok":true}'
+  })
+  const r = await run({ steps: [{ app: 'Notepad' }, { click: 'Save' }, { click: 'Wrap' }, { click: 'Find' }, { click: 'Save' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(seen.join(' ').split('desk_press').slice(2, -1).map((after) => after.includes('wait')), [true, true], seen.join(' '))
+})
+
 test('a password auto cannot see in its field is never typed again in the foreground', async (t) => {
   const field = { ref: 1, id: 'p', parent: 0, depth: 1, role: 'textbox', name: 'Password', states: ['showing', 'focused', 'protected'] }
   const { calls, reply } = desktop([user(), notepad()], ({ tool }) => {
