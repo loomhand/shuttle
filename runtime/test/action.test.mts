@@ -80,6 +80,29 @@ test('a settle that ends with no front window leaves the next step to list the w
   assert.equal(lists[0], 2, tools.join(' '))
 })
 
+test('a click on a checkbox or a text field waits for no window to open, and a click on a button or an expanded field does', async (t) => {
+  const win = { id: '1.20/5', title: 'Untitled - Text Editor', role: 'window', pid: 901, active: true }
+  const nodes = [
+    { ref: 0, id: '1.20/5', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
+    { ref: 1, id: '1.20/6', parent: 0, depth: 1, role: 'checkbox', name: 'Wrap', states: ['showing'] },
+    { ref: 2, id: '1.20/7', parent: 0, depth: 1, role: 'textbox', name: 'Find', states: ['showing'] },
+    { ref: 3, id: '1.20/8', parent: 0, depth: 1, role: 'textbox', name: 'Path', states: ['showing', 'expanded'] },
+    { ref: 4, id: '1.20/9', parent: 0, depth: 1, role: 'button', name: 'Save', states: ['showing'] },
+  ]
+  const tools: string[] = []
+  await daemon(t, ({ tool, args }) => {
+    tools.push(args.waiting ? 'wait' : tool)
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, nodes, truncated: false })
+    if (tool === 'desk_press') return JSON.stringify({ ok: true, how: 'click' })
+    return '{"ok":true}'
+  })
+  const r = await plan({ steps: [{ click: 'Wrap' }, { click: 'Find' }, { click: 'Path' }, { click: 'Save' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  const settled = tools.join(' ').split('desk_press').slice(1).map((after) => after.includes('wait'))
+  assert.deepEqual(settled, [false, false, true, true], tools.join(' '))
+})
+
 async function newTab(t: TestContext, after: number) {
   const win = { id: '1.20/5', title: 'New Document (Draft) - Text Editor', role: 'window', pid: 901, active: true }
   let pressed = 0
