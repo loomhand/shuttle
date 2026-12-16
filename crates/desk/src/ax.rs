@@ -665,7 +665,7 @@ impl Access for Ax {
         }
         if attr(&el, "AXValue")
             .and_then(|v| v.downcast::<CFString>())
-            .is_some_and(|after| after.to_string() == want)
+            .is_some_and(|after| after == want.as_str())
         {
             return Ok(true);
         }
