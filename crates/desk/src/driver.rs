@@ -79,11 +79,6 @@ pub trait Input {
         click
     }
 
-    /// The desk point of the last input, when that input was a plain foreground click at a desktop point.
-    fn clicked(&self) -> Option<(f64, f64)> {
-        None
-    }
-
     /// Runs `input` once foreground input as `tool` may go to the desktop.
     fn admitted<T: Send>(
         &self,
@@ -103,7 +98,6 @@ pub struct Driver {
     window_n: AtomicU64,
     last_click: Mutex<Option<(Instant, f64, f64)>>,
     last_input: std::sync::Mutex<Option<std::time::Instant>>,
-    clicked: std::sync::Mutex<Option<(f64, f64)>>,
 }
 
 impl Driver {
@@ -292,20 +286,11 @@ impl Input for std::sync::Arc<Driver> {
             ending.session = None;
             return done;
         }
-        let plain = point.filter(|_| {
-            args["scope"] == "desktop"
-                && args.get("button").is_none()
-                && args.get("modifier").is_none()
-                && args["count"].as_u64().is_none_or(|n| n == 1)
-        });
         let sent = async {
             let foreground = self.admit(tool, &args).await?;
             let done = self.call_session(tool, args).await;
             if foreground {
                 self.stamp();
-            }
-            if INPUT_TOOLS.contains(&tool) || tool == "bring_to_front" {
-                *lock(&self.clicked) = plain.filter(|_| foreground && done.is_ok());
             }
             done
         };
@@ -330,10 +315,6 @@ impl Input for std::sync::Arc<Driver> {
         }
         let _stamp = ClickStamp(last, (x, y));
         click.await
-    }
-
-    fn clicked(&self) -> Option<(f64, f64)> {
-        *lock(&self.clicked)
     }
 
     async fn admitted<T: Send>(
@@ -1102,46 +1083,6 @@ mod tests {
         assert!(d.since_own_input().is_none());
         d.call("click", json!({"x": 10, "y": 10})).await.unwrap();
         assert!(d.since_own_input().is_some());
-        drop(d);
-        daemon.await.unwrap();
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn only_a_plain_foreground_click_at_a_desktop_point_stays_the_last_click() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("cua.sock");
-        let daemon = answering(&socket);
-        let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
-        user_input_since(f64::INFINITY);
-        let others = [
-            ("press_key", json!({"key": "a", "scope": "desktop"})),
-            (
-                "click",
-                json!({"x": 40, "y": 300, "scope": "desktop", "modifier": ["cmd"]}),
-            ),
-            (
-                "click",
-                json!({"x": 140, "y": 300, "scope": "desktop", "count": 2}),
-            ),
-            (
-                "click",
-                json!({"x": 240, "y": 300, "session": WINDOW_SESSION, "pid": 4, "window_id": 1}),
-            ),
-            (
-                "click",
-                json!({"x": 340, "y": 300, "scope": "desktop", "delivery_mode": "background"}),
-            ),
-        ];
-        for (i, (tool, args)) in others.into_iter().enumerate() {
-            let x = 40.0 + 100.0 * i as f64;
-            d.call("click", json!({"x": x, "y": 20, "scope": "desktop"}))
-                .await
-                .unwrap();
-            assert_eq!(d.clicked(), Some((x, 20.0)), "{i}");
-            d.call(tool, args).await.unwrap();
-            assert_eq!(d.clicked(), None, "{i} {tool}");
-        }
         drop(d);
         daemon.await.unwrap();
     }

@@ -636,11 +636,13 @@ impl Access for Ax {
         let Some(owner) = pid(&el).filter(|p| !self.keyed.contains(p)) else {
             return Ok(false);
         };
-        let [role, subrole] = values(&self.field_names, &el);
         let (x, y) = (at.0.round() as i32, at.1.round() as i32);
+        if hit(&system_wide(), x, y, display_scale()).as_ref() != Some(&el) {
+            return Ok(false);
+        }
+        let [role, subrole] = values(&self.field_names, &el);
         let can_set = || settable(&el, SELECTED_TEXT);
-        if hit(&system_wide(), x, y, display_scale()).as_ref() != Some(&el)
-            || !inserts(&string(role), &string(subrole), text, can_set)
+        if !inserts(&string(role), &string(subrole), text, can_set)
             || vcl(exe_path(owner).as_deref())
             || in_web(&self.climb_names, &el)
         {

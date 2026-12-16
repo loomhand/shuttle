@@ -243,6 +243,7 @@ pub struct Desk<B, D> {
     locked_input: bool,
     unseen: std::sync::Mutex<HashMap<(i64, i64), Unseen>>,
     clicked: std::sync::Mutex<Option<Clicked>>,
+    plain_click: std::sync::Mutex<Option<(f64, f64)>>,
     webs: std::sync::Mutex<HashMap<u32, Held>>,
     bases: std::sync::Mutex<Baselines>,
     typer: Typer,
@@ -270,6 +271,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             locked_input: false,
             unseen: std::sync::Mutex::new(HashMap::new()),
             clicked: std::sync::Mutex::new(None),
+            plain_click: std::sync::Mutex::new(None),
             webs: std::sync::Mutex::new(HashMap::new()),
             bases: std::sync::Mutex::new(Baselines::default()),
             typer: TYPER,
@@ -345,6 +347,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             *turn += 1;
             if tool != "desk_type" {
                 *lock(&self.clicked) = None;
+                *lock(&self.plain_click) = None;
             }
             let turn = Arc::new(turn);
             hold_for_hand(&turn);
@@ -610,6 +613,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         }
         if self.os == Os::Linux && args["session"] == WINDOW_SESSION && tool != "get_window_state" {
             *lock(&self.read) = None;
+        }
+        if INPUT_TOOLS.contains(&tool) {
+            *lock(&self.plain_click) = None;
         }
         let human = match human_gesture(tool, &args).filter(|_| self.os == Os::Linux) {
             Some(g) => match &g.0 {
@@ -1316,12 +1322,13 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     }
                     return Ok(());
                 }
+                let plain = *lock(&self.plain_click);
                 if self.os == Os::Mac
                     && to.is_none()
                     && raised.is_none()
                     && lines == 1
                     && !line.is_empty()
-                    && let Some(at) = self.driver.clicked()
+                    && let Some(at) = plain
                 {
                     let line = line.to_owned();
                     let insert = self
@@ -1835,10 +1842,13 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         if self.bg() {
             return Err(BACKGROUND_NO_WINDOW.to_owned());
         }
-        let before = click_owner(self.os, "click", &req);
+        let (before, at) = (click_owner(self.os, "click", &req), plain(&req));
         match self.call("click", desktop(req)).await {
             Err(e) => own_popup_front(&e, before, window_pid).map(Some).ok_or(e),
-            Ok(_) => Ok(None),
+            Ok(_) => {
+                *lock(&self.plain_click) = at;
+                Ok(None)
+            }
         }
     }
 
@@ -2181,9 +2191,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         if cover.is_some() {
             return Ok(cover);
         }
-        if self.bg()
-            && let Some(at) = req["x"].as_f64().zip(req["y"].as_f64())
-        {
+        if !self.bg() {
+            *lock(&self.plain_click) = plain(&req);
+        } else if let Some(at) = req["x"].as_f64().zip(req["y"].as_f64()) {
             *lock(&self.clicked) = Some(Clicked {
                 to: (w.pid, w.id),
                 at,
@@ -2205,7 +2215,12 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             Some(COVER_UNKNOWN) => Err(COVER_UNCHECKED_NO_CLICK.to_owned()),
             Some(_) => Err(COVERED_NO_CLICK.to_owned()),
             None if self.bg() => Err(BACKGROUND_DESKTOP.to_owned()),
-            None => self.call("click", desktop(req)).await.map(|_| None),
+            None => {
+                let at = plain(&req);
+                self.call("click", desktop(req)).await?;
+                *lock(&self.plain_click) = at;
+                Ok(None)
+            }
         }
     }
 
@@ -3682,6 +3697,13 @@ fn lists_top_level(frames: &[Frame], w: &Value) -> bool {
 
 fn raised_app<B: Access>(e: &str, (pid, _): (i64, i64)) -> bool {
     e.contains(NOT_ORDINARY) && u32::try_from(pid).is_ok_and(B::lists_raised)
+}
+
+fn plain(req: &Value) -> Option<(f64, f64)> {
+    let plain = req.get("button").is_none()
+        && req.get("modifier").is_none()
+        && req["count"].as_u64().is_none_or(|n| n == 1);
+    req["x"].as_f64().zip(req["y"].as_f64()).filter(|_| plain)
 }
 
 fn stayed_behind(came: Option<bool>) -> Option<String> {
@@ -7503,7 +7525,8 @@ pub(crate) mod tests {
         ];
         for (i, (stub, keys)) in cases.into_iter().enumerate() {
             let calls = Arc::new(Mutex::new(Vec::new()));
-            let desk = Desk::new(stub, AfterClick(Behind(Arc::clone(&calls)), None), Os::Mac);
+            let desk = Desk::new(stub, Behind(Arc::clone(&calls)), Os::Mac);
+            *lock(&desk.plain_click) = Some((40.0, 20.0));
             let out = desk
                 .run("desk_type", json!({"text": "report.txt"}))
                 .await
@@ -7528,18 +7551,46 @@ pub(crate) mod tests {
         for (i, (clicked, args, keys)) in cases.into_iter().enumerate() {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let stub = || Ok(Stub::typing(Some(Err("inserted by accessibility"))));
-            let behind = Behind(Arc::clone(&calls));
-            let out = if clicked {
-                Desk::new(stub, AfterClick(behind, None), Os::Mac)
-                    .run("desk_type", args)
-                    .await
-            } else {
-                Desk::new(stub, behind, Os::Mac)
-                    .run("desk_type", args)
-                    .await
-            };
+            let desk = Desk::new(stub, Behind(Arc::clone(&calls)), Os::Mac);
+            *lock(&desk.plain_click) = clicked.then_some((40.0, 20.0));
+            let out = desk.run("desk_type", args).await;
             assert!(out.is_ok(), "{i} {out:?}");
             assert_eq!(sent(&calls, "type_text").len(), keys, "{i}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_macos_foreground_type_goes_in_by_accessibility_only_right_after_a_plain_click_into_a_window()
+     {
+        let at = json!({"x": 300.0, "y": 250.0});
+        let cases = [
+            (at.clone(), None, false),
+            (json!({"x": 300.0, "y": 250.0, "count": 2}), None, true),
+            (
+                json!({"x": 300.0, "y": 250.0, "modifiers": ["cmd"]}),
+                None,
+                true,
+            ),
+            (at, Some(json!({"keys": "tab"})), true),
+        ];
+        for (i, (click, between, keys)) in cases.into_iter().enumerate() {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(
+                || Ok(Stub::typing(Some(Ok(true)))),
+                Behind(Arc::clone(&calls)),
+                Os::Mac,
+            );
+            desk.run("desk_click", click).await.unwrap();
+            let clicks = sent(&calls, "click");
+            assert_eq!(clicks.len(), 1, "{i}");
+            assert_eq!(clicks[0]["session"], WINDOW_SESSION, "{i} {clicks:?}");
+            if let Some(between) = between {
+                desk.run("desk_key", between).await.unwrap();
+            }
+            desk.run("desk_type", json!({"text": "report.txt"}))
+                .await
+                .unwrap();
+            assert_eq!(!sent(&calls, "type_text").is_empty(), keys, "{i}");
         }
     }
 
@@ -7548,9 +7599,10 @@ pub(crate) mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Stub::typing(Some(Err("inserted by accessibility")))),
-            AfterClick(Behind(Arc::clone(&calls)), Some(crate::driver::USER_BUSY)),
+            Busy(Behind(Arc::clone(&calls))),
             Os::Mac,
         );
+        *lock(&desk.plain_click) = Some((40.0, 20.0));
         let err = desk
             .run("desk_type", json!({"text": "report.txt"}))
             .await
@@ -7564,9 +7616,10 @@ pub(crate) mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Stub::typing(Some(Err("the field read back otherwise")))),
-            AfterClick(Behind(Arc::clone(&calls)), None),
+            Behind(Arc::clone(&calls)),
             Os::Mac,
         );
+        *lock(&desk.plain_click) = Some((40.0, 20.0));
         let err = desk
             .run("desk_type", json!({"text": "report.txt"}))
             .await
@@ -13119,26 +13172,19 @@ pub(crate) mod tests {
         }
     }
 
-    struct AfterClick(Behind, Option<&'static str>);
+    struct Busy(Behind);
 
-    impl Input for AfterClick {
+    impl Input for Busy {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.call(tool, args).await
-        }
-
-        fn clicked(&self) -> Option<(f64, f64)> {
-            Some((40.0, 20.0))
         }
 
         async fn admitted<T: Send>(
             &self,
             _: &str,
-            input: impl Future<Output = Result<T, String>> + Send,
+            _: impl Future<Output = Result<T, String>> + Send,
         ) -> Result<T, String> {
-            match self.1 {
-                Some(busy) => Err(busy.to_owned()),
-                None => input.await,
-            }
+            Err(crate::driver::USER_BUSY.to_owned())
         }
     }
 
