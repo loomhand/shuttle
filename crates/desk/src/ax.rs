@@ -60,6 +60,12 @@ const PROMPT_OWNERS: [&str; 6] = [
     "CoreLocationAgent",
 ];
 const OWNER_UNREAD: &str = "the process that owns the element could not be read, so shuttle did not act on it: take a new snapshot";
+const INSERT_UNREAD: &str = "the focused field took the text by accessibility, then read back otherwise, so no keys were sent: read the field before typing again";
+const SELECTED_TEXT: &str = "AXSelectedText";
+const TEXT_ROLES: [&str; 2] = ["AXTextField", "AXTextArea"];
+const FIELD_ATTRS: [&str; 2] = ["AXRole", "AXSubrole"];
+const KEYED_SUBROLES: [&str; 2] = ["AXSecureTextField", "AXSearchField"];
+const VCL_EXE: &str = "soffice";
 const PATH_MAX: usize = 4096;
 const PATH_MAX_DEPTH: usize = 16;
 const NAME_CHARS: usize = 200;
@@ -616,6 +622,29 @@ impl Access for Ax {
         chromium(pid)
     }
 
+    fn insert_text(&mut self, text: &str) -> Result<bool, String> {
+        let Some(el) = attr(&system_wide(), "AXFocusedUIElement") else {
+            return Ok(false);
+        };
+        let [role, subrole] = values(&names(FIELD_ATTRS), &el);
+        let (role, subrole) = (string(role), string(subrole));
+        let settable = || settable(&el, SELECTED_TEXT);
+        if !inserts(&role, &subrole, text, settable)
+            || vcl(pid(&el).and_then(exe_path).as_deref())
+            || in_web(&self.climb_names, &el)
+        {
+            return Ok(false);
+        }
+        let Some(before) = attr(&el, "AXValue").and_then(|v| v.downcast::<CFString>()) else {
+            return Ok(false);
+        };
+        let (before, selected) = (before.to_string(), string(attr(&el, SELECTED_TEXT)));
+        if selected == text || !set_attr(&el, SELECTED_TEXT, &CFString::new(text).as_CFType()) {
+            return Ok(false);
+        }
+        read_back(&before, &selected, text, &string(attr(&el, "AXValue")))
+    }
+
     fn web(&mut self, pid: u32, on: bool) -> Result<bool, String> {
         if !chromium(pid) {
             return Err(format!("process {pid} is no Chromium app"));
@@ -890,6 +919,7 @@ unsafe extern "C" {
     ) -> i32;
     fn AXUIElementPerformAction(e: CFTypeRef, action: CFStringRef) -> i32;
     fn AXUIElementSetAttributeValue(e: CFTypeRef, attr: CFStringRef, value: CFTypeRef) -> i32;
+    fn AXUIElementIsAttributeSettable(e: CFTypeRef, attr: CFStringRef, out: *mut u8) -> i32;
     fn AXUIElementCopyElementAtPosition(app: CFTypeRef, x: f32, y: f32, out: *mut CFTypeRef)
     -> i32;
     fn AXUIElementGetPid(e: CFTypeRef, pid: *mut i32) -> i32;
@@ -1384,8 +1414,11 @@ fn took_selection(el: &CFType) -> bool {
 }
 
 fn set_bool(el: &CFType, name: &'static str, on: bool) -> bool {
+    set_attr(el, name, &CFBoolean::from(on).as_CFType())
+}
+
+fn set_attr(el: &CFType, name: &'static str, value: &CFType) -> bool {
     let name = CFString::from_static_string(name);
-    let value = CFBoolean::from(on);
     // SAFETY: `el` is a live AXUIElement; `name` and `value` are live CF objects.
     unsafe {
         AXUIElementSetAttributeValue(
@@ -1393,6 +1426,54 @@ fn set_bool(el: &CFType, name: &'static str, on: bool) -> bool {
             name.as_concrete_TypeRef(),
             value.as_CFTypeRef(),
         ) == AX_SUCCESS
+    }
+}
+
+fn settable(el: &CFType, name: &'static str) -> bool {
+    let name = CFString::from_static_string(name);
+    let mut out = 0;
+    // SAFETY: `el` is a live AXUIElement, `name` a live CFString and `out` a valid out pointer.
+    let err = unsafe {
+        AXUIElementIsAttributeSettable(el.as_CFTypeRef(), name.as_concrete_TypeRef(), &mut out)
+    };
+    err == AX_SUCCESS && out != 0
+}
+
+fn in_web(climb: &CFArray<CFString>, el: &CFType) -> bool {
+    let mut up = attr(el, "AXParent");
+    for _ in 0..MAX_DEPTH {
+        let Some(p) = up.take() else { break };
+        let [role, parent] = values(climb, &p);
+        match string(role).as_str() {
+            "AXWebArea" => return true,
+            "AXWindow" => break,
+            _ => up = parent,
+        }
+    }
+    false
+}
+
+fn inserts(role: &str, subrole: &str, text: &str, settable: impl FnOnce() -> bool) -> bool {
+    TEXT_ROLES.contains(&role)
+        && !KEYED_SUBROLES.contains(&subrole)
+        && !text.is_empty()
+        && !text.chars().any(char::is_control)
+        && settable()
+}
+
+fn vcl(exe: Option<&Path>) -> bool {
+    exe.is_some_and(|e| e.ends_with(VCL_EXE))
+}
+
+fn read_back(before: &str, selected: &str, text: &str, after: &str) -> Result<bool, String> {
+    let units = |s: &str| s.encode_utf16().count();
+    if after == before {
+        Ok(false)
+    } else if after.contains(text) && units(after) + units(selected) == units(before) + units(text)
+    {
+        Ok(true)
+    } else {
+        Err(INSERT_UNREAD.to_owned())
     }
 }
 
@@ -1886,6 +1967,70 @@ mod tests {
     use crate::keys::Os;
     use crate::model::MAX_IDS;
     use crate::press::{hit_centre, plan_press};
+
+    #[test]
+    fn only_a_settable_native_text_field_takes_plain_text_by_accessibility() {
+        assert!(inserts("AXTextField", "", "report.txt", || true));
+        assert!(inserts("AXTextArea", "", "héllo wörld", || true));
+        for (role, subrole, settable, text) in [
+            ("AXTextField", "", false, "report.txt"),
+            ("AXTextField", "AXSecureTextField", true, "hunter2"),
+            ("AXTextField", "AXSearchField", true, "report"),
+            ("AXComboBox", "", true, "report.txt"),
+            ("AXWebArea", "", true, "report.txt"),
+            ("AXTextField", "", true, ""),
+            ("AXTextArea", "", true, "line\nnext"),
+            ("AXTextField", "", true, "a\tb"),
+        ] {
+            assert!(
+                !inserts(role, subrole, text, || settable),
+                "{role} {subrole} settable={settable} {text:?} must keep keystrokes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_libreoffice_field_keeps_keystrokes() {
+        assert!(vcl(Some(Path::new(
+            "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+        ))));
+        for exe in [
+            Some(Path::new(
+                "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit",
+            )),
+            Some(Path::new("/opt/soffice.bin")),
+            None,
+        ] {
+            assert!(!vcl(exe), "{exe:?}");
+        }
+    }
+
+    #[test]
+    fn an_unchanged_read_back_falls_back_to_keystrokes() {
+        assert_eq!(read_back("draft", "", "report.txt", "draft"), Ok(false));
+        assert_eq!(read_back("", "", "report.txt", ""), Ok(false));
+    }
+
+    #[test]
+    fn a_read_back_that_holds_the_text_in_place_of_the_selection_lands() {
+        assert_eq!(read_back("", "", "report.txt", "report.txt"), Ok(true));
+        assert_eq!(
+            read_back("Untitled", "Untitled", "report.txt", "report.txt"),
+            Ok(true)
+        );
+        assert_eq!(read_back("ab", "", "😀x", "a😀xb"), Ok(true));
+    }
+
+    #[test]
+    fn a_read_back_that_changed_otherwise_fails_without_keystrokes() {
+        for after in ["report", "Untitledreport.txt", "REPORT.TXT"] {
+            assert_eq!(
+                read_back("Untitled", "Untitled", "report.txt", after),
+                Err(INSERT_UNREAD.to_owned()),
+                "{after:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_window_takes_the_bundle_of_its_app_only_from_that_bundle_s_main_executable() {

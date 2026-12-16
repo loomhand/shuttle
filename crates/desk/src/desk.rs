@@ -605,10 +605,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     }
 
     async fn call(&self, tool: &str, mut args: Value) -> Result<Value, String> {
-        if self.os == Os::Mac
-            && args["delivery_mode"] == "background"
-            && REPORT_TOOLS.contains(&tool)
-        {
+        if self.os == Os::Mac && args["session"] == WINDOW_SESSION && REPORT_TOOLS.contains(&tool) {
             args["post_action_wait"] = "none".into();
         }
         if self.os == Os::Linux && args["session"] == WINDOW_SESSION && tool != "get_window_state" {
@@ -1318,6 +1315,12 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                         part += run.chars().count();
                     }
                     return Ok(());
+                }
+                if self.os == Os::Mac && to.is_none() && !self.bg() && !line.is_empty() {
+                    let line = line.to_owned();
+                    if self.access.run(CALL_LIMIT, (), move |b| b.insert_text(&line)).await? {
+                        return Ok(());
+                    }
                 }
                 if self.os == Os::Mac || to.is_none() {
                     if !line.is_empty() {
@@ -7482,6 +7485,42 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_macos_foreground_type_sends_keys_only_when_the_focused_field_did_not_take_the_text()
+    {
+        let cases: [(OpenStub, bool); 3] = [
+            (|| Ok(Stub::typing(None)), true),
+            (|| Ok(Stub::typing(Some(Ok(false)))), true),
+            (|| Ok(Stub::typing(Some(Ok(true)))), false),
+        ];
+        for (i, (stub, keys)) in cases.into_iter().enumerate() {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(stub, Behind(Arc::clone(&calls)), Os::Mac);
+            let out = desk
+                .run("desk_type", json!({"text": "report.txt"}))
+                .await
+                .unwrap();
+            assert!(out.text.contains(r#""chars":10"#), "{i} {}", out.text);
+            assert_eq!(sent(&calls, "type_text").is_empty(), !keys, "{i}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_macos_foreground_type_whose_field_read_back_otherwise_fails_without_keys() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(
+            || Ok(Stub::typing(Some(Err("the field read back otherwise")))),
+            Behind(Arc::clone(&calls)),
+            Os::Mac,
+        );
+        let err = desk
+            .run("desk_type", json!({"text": "report.txt"}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("the field read back otherwise"), "{err}");
+        assert!(sent(&calls, "type_text").is_empty());
+    }
+
+    #[tokio::test]
     async fn macos_typing_sets_the_driver_delay_for_foreground_basic_plane_text_and_background_chromium_apps()
      {
         for (os, background, pid, text, delay) in [
@@ -11399,13 +11438,13 @@ pub(crate) mod tests {
                 ("get_window_state".to_owned(), window(8, 41)),
                 (
                     "click".to_owned(),
-                    json!({"x": 20.0, "y": 80.0, "session": WINDOW_SESSION, "pid": 8, "window_id": 41, "delivery_mode": "foreground"})
+                    json!({"x": 20.0, "y": 80.0, "session": WINDOW_SESSION, "pid": 8, "window_id": 41, "delivery_mode": "foreground", "post_action_wait": "none"})
                 ),
                 ("bring_to_front".to_owned(), front(7, 40)),
                 ("get_window_state".to_owned(), window(7, 40)),
                 (
                     "click".to_owned(),
-                    json!({"x": 45.0, "y": 150.0, "count": 2, "session": WINDOW_SESSION, "pid": 7, "window_id": 40, "delivery_mode": "foreground"})
+                    json!({"x": 45.0, "y": 150.0, "count": 2, "session": WINDOW_SESSION, "pid": 7, "window_id": 40, "delivery_mode": "foreground", "post_action_wait": "none"})
                 ),
                 (
                     "click".to_owned(),
@@ -11853,7 +11892,7 @@ pub(crate) mod tests {
             last(),
             (
                 "scroll".to_owned(),
-                json!({"direction": "up", "amount": 5, "pid": 4, "window_id": 3, "session": WINDOW_SESSION})
+                json!({"direction": "up", "amount": 5, "pid": 4, "window_id": 3, "session": WINDOW_SESSION, "post_action_wait": "none"})
             )
         );
         Desk::new(no_tree, Wheel(calls.clone()), Os::Mac)
@@ -11864,7 +11903,7 @@ pub(crate) mod tests {
             last(),
             (
                 "scroll".to_owned(),
-                json!({"direction": "up", "amount": 3, "pid": 8, "window_id": 2, "session": WINDOW_SESSION})
+                json!({"direction": "up", "amount": 3, "pid": 8, "window_id": 2, "session": WINDOW_SESSION, "post_action_wait": "none"})
             )
         );
         assert_eq!(sent(&calls, "bring_to_front").last(), Some(&front(8, 2)));
@@ -12323,6 +12362,8 @@ pub(crate) mod tests {
         }
     }
 
+    type OpenStub = fn() -> Result<Stub, String>;
+
     #[derive(Default)]
     pub(crate) struct Stub {
         frames: Vec<Frame>,
@@ -12342,12 +12383,21 @@ pub(crate) mod tests {
         behind: Option<fn() -> bool>,
         failing: Option<fn() -> bool>,
         hints_ended: usize,
+        typed: Option<Result<bool, &'static str>>,
     }
 
     impl Stub {
         fn of(frames: Vec<Frame>) -> Self {
             Self {
                 frames,
+                ..Self::default()
+            }
+        }
+
+        fn typing(typed: Option<Result<bool, &'static str>>) -> Self {
+            Self {
+                frames: vec![frame("4/1", "Save", 4, true, Some("TextEdit"))],
+                typed,
                 ..Self::default()
             }
         }
@@ -12376,6 +12426,10 @@ pub(crate) mod tests {
             self.budgets.push(within);
             std::thread::sleep(within);
             Ok(None)
+        }
+
+        fn insert_text(&mut self, _: &str) -> Result<bool, String> {
+            self.typed.map_or(Ok(false), |t| t.map_err(str::to_owned))
         }
 
         fn capture(&mut self, _: [f64; 4], overlay: bool) -> Result<Option<Capture>, String> {

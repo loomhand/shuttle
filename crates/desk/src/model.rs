@@ -323,6 +323,9 @@ pub trait Access {
     fn keyboard_focus(&mut self, _pid: u32) -> Result<Option<Node>, String> {
         Ok(None)
     }
+    fn insert_text(&mut self, _text: &str) -> Result<bool, String> {
+        Ok(false)
+    }
     /// The ids above `id`, from its top-level window down to its parent.
     fn ancestors(&mut self, id: &str) -> Result<Vec<String>, String>;
     /// The deepest element of the window `window` under the screen pixel `(x, y)`.
