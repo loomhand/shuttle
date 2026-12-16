@@ -1109,6 +1109,23 @@ test('a background app step whose launch raised the running app\'s window takes 
   assert.deepEqual(sent(d.calls, 'desk_type'), [{ text: 'dir', window: 'Windows PowerShell', pid: 12 }])
 })
 
+test('a background click on a checkbox or a text field still waits for a window to open', async (t) => {
+  const nodes = [
+    { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] },
+    { ref: 1, id: 'w', parent: 0, depth: 1, role: 'checkbox', name: 'Wrap', states: ['showing'], bounds: [10, 10, 100, 20] },
+    { ref: 2, id: 'f', parent: 0, depth: 1, role: 'textbox', name: 'Find', states: ['showing'], bounds: [10, 40, 100, 20] },
+  ]
+  const d = desktop([user(), notepad()], ({ tool }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes, truncated: false })
+    if (tool === 'desk_press') return JSON.stringify({ ok: true, how: 'action' })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { click: 'Wrap' }, { click: 'Find' }, { click: 'Wrap' }] })
+  const tools = d.calls.map((c) => c.args.waiting ? 'wait' : c.tool).join(' ')
+  assert.deepEqual(tools.split('desk_press').slice(1, -1).map((after) => after.includes('wait')), [true, true], `${tools} ${JSON.stringify(r)}`)
+})
+
 test('a background terminal line into a window no read reaches waits for no settled read after its Return', async (t) => {
   const term: W = { id: '1', title: 'Terminal', role: 'window', pid: 4, active: false }
   const note = 'unverifiable: "Terminal" is on another Space'
