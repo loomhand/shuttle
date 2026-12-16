@@ -783,7 +783,8 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
   const end = Date.now() + ms; let asked: string | null = null; let many = 0; let again = false
   for (;;) {
     const ws = picked = await desk.windows(); const w = frontOf(ws); const open = to?.pid != null && ws.some((x) => x.pid === to.pid)
-    if (w && (w.id === to?.id || (awaited(w.title, want, saw) && (!open || w.pid === to.pid)))) return found(w, t0)
+    const alive = !!to && ws.some((x) => x.id === to.id && x.pid === to.pid)
+    if (w && (w.id === to?.id || (!alive && awaited(w.title, want, saw) && (!open || w.pid === to.pid)))) return found(w, t0)
     if (BG) {
       const t = target
       const hits = ws.filter((x) => awaited(x.title, want, saw)); const own = hits.filter((x) => x.pid === t?.pid)
@@ -791,7 +792,7 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
       const [bg, other] = exact.length ? exact : pool; many = exact.length || pool.length
       if (bg && !other) { follow(bg, ws); return found(bg, t0) }
     } else if ((!w || known.has(w.title)) && Date.now() - t0 > 150) {
-      const hits = ws.filter((x) => (x.id === to?.id || norm(x.title).includes(norm(want))) && (!!w || x.role !== 'alert') && (!open || x.pid === to.pid))
+      const hits = ws.filter((x) => (x.id === to?.id || (!alive && norm(x.title).includes(norm(want)))) && (!!w || x.role !== 'alert') && (!open || x.pid === to.pid))
       const [bg, other] = hits; many = hits.length
       if (bg && !other && w && alertIn(w, bg)) return found(bg, t0)
       if (bg && !other && !again) {

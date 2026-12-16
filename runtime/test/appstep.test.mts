@@ -421,6 +421,26 @@ test('an app step that raises one document of a process waits until that documen
   }
 })
 
+test('an app step that raises one document never takes another document of the same process whose title contains its title', async (t) => {
+  let a: Win; let b: Win; let lands = 0; let raised = 0; let raises: unknown[] = []
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') {
+      if (raised && Date.now() - raised > lands) { a.active = false; b.active = true }
+      return JSON.stringify([a, b])
+    }
+    if (tool === 'desk_focus') { raises.push(args.window); if (args.window === '1.txt') raised ||= Date.now(); return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
+    return '{"ok":true}'
+  })
+  for (lands of [300, Infinity]) {
+    a = { id: '1', title: '11.txt', role: 'window', pid: 8, active: true, app: 'gedit' }
+    b = { id: '2', title: '1.txt', role: 'window', pid: 8, active: false, app: 'gedit' }
+    raised = 0; raises = []
+    const r = await main({ steps: [{ app: 'gedit', title: '11.txt' }, { app: 'gedit', title: '1.txt' }] })
+    if (lands === Infinity) assert.match(r.escalate?.reason ?? '', /"1\.txt" was raised and did not come to the front within 3 s/, JSON.stringify(r)); else assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual(raises, ['1.txt', '1.txt'], JSON.stringify(r))
+  }
+})
+
 test('on macOS an app step whose raise lands late ends at once with the text of an untitled dialog of the raised process that comes to the front', { skip: process.platform !== 'darwin' }, async (t) => {
   const mail: Win = { id: '9', title: 'Inbox', role: 'window', pid: 5, active: true, app: 'Mail' }
   const desktop: Win = { id: '1', title: '', role: 'window', pid: 3, active: false, app: 'Finder' }
