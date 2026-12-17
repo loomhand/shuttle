@@ -1252,3 +1252,27 @@ test('a background if_shown step runs in a dialog the plan window owns', async (
   assert.equal(r.trace?.[1]?.skipped, undefined, JSON.stringify(r))
   assert.deepEqual(sent(d.calls, 'desk_press'), [{ id: '2/2' }])
 })
+
+test('a background if_shown step in a plan with no window yet runs in the listed dialog', async (t) => {
+  rmSync(`${process.env.SHUTTLE_FLOWS}/.pending.json`, { force: true })
+  const ws: W[] = [user(), notepad(), { id: '2', title: 'Save changes?', role: 'dialog', pid: 4, active: false, owner: '1' }]
+  const nodes = [{ ...root('dialog', 'Save changes?'), id: '2/1' }, { ref: 1, id: '2/2', parent: 0, depth: 1, role: 'button', name: 'Don\'t Save', states: ['showing'], bounds: [10, 10, 80, 20] }]
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_snapshot' && (args.window === 'Save changes?' || args.id === '2')) return JSON.stringify({ window: ws[2], nodes, truncated: false })
+    if (tool === 'desk_read') return JSON.stringify(nodes.find((n) => n.id === args.id))
+    if (tool === 'desk_press') ws.splice(2, 1)
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 300 }] })
+  assert.equal(r.trace?.[0]?.skipped, undefined, JSON.stringify(r))
+  assert.deepEqual(sent(d.calls, 'desk_press'), [{ id: '2/2' }])
+})
+
+test('a background if_shown step whose window name the plan window holds goes to the plan window, not to another document of the app with exactly that name', async (t) => {
+  const d = desktop([user(), { ...notepad(), title: '11.txt - Notepad' }, { id: 'f', title: 'Find', role: 'dialog', pid: 4, active: false, owner: '1' }, { id: '2', title: '1.txt - Notepad', role: 'window', pid: 4, active: false }])
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad', title: '11.txt' }, { key: 'ctrl+s', window: '1.txt - Notepad', if_shown: true, timeout_ms: 300 }] })
+  assert.equal(r.trace?.[1]?.skipped, undefined, JSON.stringify(r))
+  assert.deepEqual(sent(d.calls, 'desk_key'), [{ keys: 'ctrl+s', window: '11.txt - Notepad', pid: 4 }])
+})
