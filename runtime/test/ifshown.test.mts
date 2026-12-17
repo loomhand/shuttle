@@ -63,7 +63,7 @@ test('a plan whose if_shown window is empty once params fill it runs nothing', a
   await daemon(t, d.reply)
   for (const dialog of ['', '...']) {
     const r = await main({ steps: [{ key: 'Return', window: '{{dialog}}', if_shown: true }], params: { dialog } })
-    assert.equal(r.escalate?.reason, 'step 0: if_shown needs a window name that is not empty once params fill it; nothing ran', dialog)
+    assert.equal(r.escalate?.reason, 'step 0: if_shown needs a window name that is not empty once params fill it and title matching drops underscores, ellipses, a trailing colon and spaces; nothing ran', dialog)
   }
   assert.deepEqual(d.calls, [])
 })
