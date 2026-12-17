@@ -632,7 +632,11 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         };
         let out = match human {
             Some(out) => out,
-            None => self.driver.call(tool, args).await?,
+            None => self
+                .driver
+                .call(tool, args)
+                .await
+                .map_err(|e| e.replace("get_window_state", "desk snapshot"))?,
         };
         if INPUT_TOOLS.contains(&tool) {
             let _ = SENT.try_with(|n| n.set(n.get() + 1));
@@ -3981,6 +3985,9 @@ pub(crate) mod tests {
 
     const CLASS_REFUSED: &str = "Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (key_combo). Retry this action with delivery_mode:\"foreground\".";
     const MENU_REFUSED: &str = "Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window. If the user allows it, call bring_to_front for this window first, then invoke_menu, or send the app's keyboard shortcut with hotkey and delivery_mode:\"foreground\".";
+    const QT5_UNKNOWN: &str = "type_text: the Qt5 AT-SPI write had started, but the Qt5 route ran out of time; whether the text landed is unknown. Read the field back (get_window_state) before typing again.";
+    const CLICK_GONE: &str =
+        "the element is no longer present (stale); re-snapshot with get_window_state";
     const NOTEPAD: (i64, &str) = (4, "Untitled - Notepad");
     const LONG_TITLE: &str = "Example Competitive Analysis: Pricing and GTM (October 2026) - Example Docs - Google Chrome \u{2013} Work (example.com)";
 
@@ -4260,6 +4267,42 @@ pub(crate) mod tests {
             let raised = sent(&calls, "bring_to_front");
             assert_eq!(raised[0]["window_id"], 1, "{os:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_driver_error_names_desk_snapshot_where_the_driver_names_get_window_state() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(
+            || Ok(Apps),
+            Refuses(
+                Behind(Arc::clone(&calls)),
+                |t, _| t == "type_text",
+                QT5_UNKNOWN,
+            ),
+            Os::Linux,
+        )
+        .background(true);
+        let typed = json!({"text": "abc", "window": "Untitled - Notepad"});
+        let err = desk.run("desk_type", typed).await.unwrap_err();
+        assert!(
+            err.contains("Read the field back (desk snapshot) before typing again"),
+            "{err}"
+        );
+        assert!(!err.contains("get_window_state"), "{err}");
+        assert_eq!(sent(&calls, "type_text").len(), 1);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let desk = Desk::new(
+            || Ok(Apps),
+            Fails(Behind(Arc::clone(&calls)), "click", CLICK_GONE),
+            Os::Linux,
+        );
+        let err = desk
+            .run("desk_click", json!({"x": 50.0, "y": 50.0}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("re-snapshot with desk snapshot"), "{err}");
+        assert!(!err.contains("get_window_state"), "{err}");
+        assert_eq!(sent(&calls, "click").len(), 1);
     }
 
     #[tokio::test]
@@ -13088,6 +13131,18 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             if tool == "click" && args["delivery_mode"] == "background" {
                 return Err("Background pointer press refused at screen (400, 250)".to_owned());
+            }
+            self.0.call(tool, args).await
+        }
+    }
+
+    struct Fails(Behind, &'static str, &'static str);
+
+    impl Input for Fails {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            if tool == self.1 {
+                self.0.0.lock().unwrap().push((tool.to_owned(), args));
+                return Err(format!("{tool}: {}", self.2));
             }
             self.0.call(tool, args).await
         }
