@@ -134,6 +134,7 @@ const MASK_TRIES: usize = 3;
 const FOCUS_THEN_FRONT: &str = "bring that window to the front with desk focus and its id from desk windows, then send the input with neither window nor pid";
 const FOCUS_THEN_PID: &str = "bring that window to the front with desk focus and its id from desk windows, then send the input with pid alone";
 const OUTSIDE_SHOT: &str = "the point is outside the named window's shot image, so nothing was sent: pass pixels of that window's shot, or leave window out to pass desk coordinates";
+const RESIZED_SINCE_SHOT: &str = "the window's size in pixels changed since its last shot, as after a resize or a move to a display of another scale, so the point may now be on another part of it and nothing was sent: take its shot again and pass pixels of that shot";
 const WINDOW_OFF_SCREEN: &str = "the window is partly or wholly off the screen, or on another display, so its screenshot could not be masked to the app allowlist; move it onto the screen";
 const WINDOW_NOT_SHOWN: &str = "the window is not on the screen where the window list places it: it moved, or it is minimized or hidden, so its screenshot could not be masked to the app allowlist; take it again once the window shows";
 const WINDOWS_MOVING: &str = "the windows kept changing while the screenshot was taken, so it could not be masked to the app allowlist; take it again";
@@ -235,6 +236,7 @@ pub struct Desk<B, D> {
     acting: Arc<tokio::sync::Mutex<u64>>,
     turn_wait: Duration,
     read: std::sync::Mutex<Option<Read>>,
+    shot_size: std::sync::Mutex<HashMap<(i64, i64), [f64; 2]>>,
     session: tokio::sync::Mutex<()>,
     allow: Allow,
     overlay: bool,
@@ -263,6 +265,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             acting: Arc::new(tokio::sync::Mutex::new(0)),
             turn_wait: TURN_WAIT,
             read: std::sync::Mutex::new(None),
+            shot_size: std::sync::Mutex::new(HashMap::new()),
             session: tokio::sync::Mutex::new(()),
             allow: Allow::default(),
             overlay: true,
@@ -2712,6 +2715,12 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 }
             }
         };
+        if lock(&self.shot_size)
+            .get(&(key.0, key.1))
+            .is_some_and(|s| *s != pixels(key.2, (kx, ky)))
+        {
+            return Err(RESIZED_SINCE_SHOT.to_owned());
+        }
         if !(0.0..key.2[2] * kx).contains(&x) || !(0.0..key.2[3] * ky).contains(&y) {
             return Err(OUTSIDE_SHOT.to_owned());
         }
@@ -3107,6 +3116,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             .call("get_window_state", full_read(key.0, key.1))
             .await?;
         let _ = self.remember(key, &v, true);
+        let k = image_scale(&v, key.1);
         drop(session);
         let (mut out, png) =
             if !self.allow.is_open() && v["structuredContent"]["screenshot_composited"] == true {
@@ -3135,6 +3145,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         out["title"] = f.title.into();
         if rivals > 1 {
             out["matches"] = rivals.into();
+        }
+        if let Ok(k) = k {
+            lock(&self.shot_size).insert((key.0, key.1), pixels(key.2, k));
         }
         Ok(delivered(&png, out))
     }
@@ -3758,6 +3771,10 @@ fn image_scale(v: &Value, id: i64) -> Result<(f64, f64), String> {
         ratio("screenshot_width", "width")?,
         ratio("screenshot_height", "height")?,
     ))
+}
+
+fn pixels(bounds: [f64; 4], (kx, ky): (f64, f64)) -> [f64; 2] {
+    [(bounds[2] * kx).round(), (bounds[3] * ky).round()]
 }
 
 /// A driver window's layer, 0 when the driver gives none, as on Linux.
@@ -6400,6 +6417,81 @@ pub(crate) mod tests {
         clicked.unwrap();
         shot.unwrap();
         assert_eq!(driver.landed(), [(-800.0, 400.0)]);
+    }
+
+    #[tokio::test]
+    async fn shot_pixels_are_refused_once_their_window_changed_size_and_follow_a_window_that_moved()
+    {
+        for background in [false, true] {
+            let driver = Wide::new(1.0);
+            let desk = Desk::new(|| Ok(notepad()), driver.clone(), Os::Mac).background(background);
+            desk.run("desk_shot", json!({"window": "Wide"}))
+                .await
+                .unwrap();
+            *driver.bounds.lock().unwrap() = [-1300.0, 100.0, 1200.0, 600.0];
+            for (tool, args) in [
+                (
+                    "desk_click",
+                    json!({"x": 1000.0, "y": 600.0, "window": "Wide"}),
+                ),
+                (
+                    "desk_scroll",
+                    json!({"direction": "down", "x": 1000.0, "y": 600.0, "window": "Wide"}),
+                ),
+                (
+                    "desk_drag",
+                    json!({"x": 100.0, "y": 200.0, "to_x": 1000.0, "to_y": 600.0, "window": "Wide"}),
+                ),
+            ] {
+                let err = desk.run(tool, args).await.unwrap_err();
+                assert_eq!(err, RESIZED_SINCE_SHOT, "{tool} background {background}");
+            }
+            assert!(
+                driver.landed().is_empty()
+                    && driver.sent("scroll").is_empty()
+                    && driver.sent("drag").is_empty(),
+                "background {background}"
+            );
+            desk.run(
+                "desk_shot",
+                json!({"window": "Wide", "x": 5000, "y": 0, "w": 50, "h": 50}),
+            )
+            .await
+            .unwrap_err();
+            let err = desk
+                .run(
+                    "desk_click",
+                    json!({"x": 1000.0, "y": 600.0, "window": "Wide"}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err, RESIZED_SINCE_SHOT, "background {background}");
+            desk.run("desk_shot", json!({"window": "Wide"}))
+                .await
+                .unwrap();
+            *driver.bounds.lock().unwrap() = [-1000.0, 200.0, 1200.0, 600.0];
+            desk.run(
+                "desk_click",
+                json!({"x": 1000.0, "y": 600.0, "window": "Wide"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                driver.landed(),
+                [(-500.0, 500.0)],
+                "background {background}"
+            );
+            *driver.backing.lock().unwrap() = 1.0;
+            *driver.bounds.lock().unwrap() = [2000.0, 200.0, 1200.0, 600.0];
+            let err = desk
+                .run(
+                    "desk_click",
+                    json!({"x": 1000.0, "y": 600.0, "window": "Wide"}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err, RESIZED_SINCE_SHOT, "background {background}");
+        }
     }
 
     #[tokio::test]
@@ -13469,6 +13561,8 @@ pub(crate) mod tests {
         slow: bool,
         ratio: Mutex<f64>,
         landed: Mutex<Vec<(f64, f64)>>,
+        bounds: Mutex<[f64; 4]>,
+        backing: Mutex<f64>,
     }
 
     impl Wide {
@@ -13488,6 +13582,8 @@ pub(crate) mod tests {
                 slow,
                 ratio: Mutex::new(0.0),
                 landed: Mutex::new(Vec::new()),
+                bounds: Mutex::new(Self::BOUNDS),
+                backing: Mutex::new(Self::BACKING),
             })
         }
 
@@ -13506,7 +13602,7 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .push((tool.to_owned(), args.clone()));
-            let [x, y, w, h] = Wide::BOUNDS;
+            let [x, y, w, h] = *self.bounds.lock().unwrap();
             Ok(match tool {
                 "get_screen_size" => json!({"structuredContent": {"scale_factor": self.main}}),
                 "list_windows" => {
@@ -13518,7 +13614,7 @@ pub(crate) mod tests {
                     json!({"structuredContent": {"windows": windows}})
                 }
                 "get_window_state" => {
-                    let native = w * Wide::BACKING;
+                    let native = w * *self.backing.lock().unwrap();
                     let shown = if args["max_image_dimension"] == 0 {
                         native
                     } else {
@@ -13536,7 +13632,8 @@ pub(crate) mod tests {
                 }
                 "click" => {
                     let ratio = *self.ratio.lock().unwrap();
-                    let at = |v: &Value| v.as_f64().unwrap() * ratio / Wide::BACKING;
+                    let backing = *self.backing.lock().unwrap();
+                    let at = |v: &Value| v.as_f64().unwrap() * ratio / backing;
                     self.landed
                         .lock()
                         .unwrap()
