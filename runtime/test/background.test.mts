@@ -1237,3 +1237,18 @@ for (const during of [false, true]) {
     for (const tool of ['desk_press', 'desk_click', 'desk_act']) assert.ok(!d.calls.some((c) => c.tool === tool), tool)
   })
 }
+
+test('a background if_shown step runs in a dialog the plan window owns', async (t) => {
+  const ws: W[] = [user(), notepad(), { id: '2', title: 'Save changes?', role: 'dialog', pid: 4, active: false, owner: '1' }]
+  const nodes = [{ ...root('dialog', 'Save changes?'), id: '2/1' }, { ref: 1, id: '2/2', parent: 0, depth: 1, role: 'button', name: 'Don\'t Save', states: ['showing'], bounds: [10, 10, 80, 20] }]
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_snapshot' && (args.window === 'Save changes?' || args.id === '2')) return JSON.stringify({ window: ws[2], nodes, truncated: false })
+    if (tool === 'desk_read') return JSON.stringify(nodes.find((n) => n.id === args.id))
+    if (tool === 'desk_press') ws.splice(2, 1)
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 300 }] })
+  assert.equal(r.trace?.[1]?.skipped, undefined, JSON.stringify(r))
+  assert.deepEqual(sent(d.calls, 'desk_press'), [{ id: '2/2' }])
+})

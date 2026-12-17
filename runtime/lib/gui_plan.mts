@@ -850,7 +850,11 @@ function lone(w: Win) { return OS === 'darwin' && w.role === 'dialog' && !w.titl
 function alertIn(w: Win, under: Win) { return lone(w) && w.pid === under.pid && w.id !== under.id }
 function awaited(title: string, want: string, saw?: string) { return norm(title).includes(norm(want)) || (!!saw && title === saw) }
 async function listedSoon(want: string, ms: number, saw?: string) {
-  const hit = (ws: Win[]) => BG && target ? (targetIn(ws), ws.some((x) => awaited(x.title, want, saw) && ours(x, ws))) : ws.some((x) => (stepPid === null || x.pid === stepPid) && awaited(x.title, want, saw))
+  const hit = (ws: Win[]) => {
+    if (!BG || !target) return ws.some((x) => (stepPid === null || x.pid === stepPid) && awaited(x.title, want, saw))
+    targetIn(ws)
+    return ws.some((x) => awaited(x.title, want, saw) && ours(x, ws))
+  }
   const k = stepWs
   return hit(await until(hit, ms, k && Date.now() - k.at < LIST_REUSE ? k.ws : undefined))
 }
