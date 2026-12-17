@@ -438,7 +438,7 @@ test('a plain background type right after a press, a double or right click, or a
 test('a pressed password field stays the field a background type goes to across a step that sends nothing, and a press on another element or a key drops it', async (t) => {
   const field = { ref: 1, id: 'p', parent: 0, depth: 1, role: 'textbox', name: 'Password', states: ['showing', 'protected'] }
   const button = { ref: 2, id: 's', parent: 0, depth: 1, role: 'button', name: 'Sign in', states: ['showing'] }
-  for (const [between, sealed] of [[{ verify: 'Sign in' }, true], [{ click: 'Sign in' }, false], [{ key: 'tab' }, false]] as const) {
+  for (const [between, sealed] of [[{ verify: 'Sign in' }, true], [{ click: 'Sign in', window: 'Save changes?', if_shown: true, timeout_ms: 50 }, true], [{ click: 'Sign in' }, false], [{ key: 'tab' }, false]] as const) {
     const d = desktop([user(), notepad()], ({ tool, args }) => {
       if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), truncated: false, nodes: [{ ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: notepad().title, states: [] }, field, button] })
       if (tool === 'desk_read') return JSON.stringify(args.id === 's' ? button : field)
@@ -1170,4 +1170,85 @@ test('a background password line whose first read after typing is stale is still
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.match(r.escalate?.reason ?? '', /^the password showed in "Untitled - Notepad", so it was not submitted/)
   assert.deepEqual(sent(d.calls, 'desk_type').map((a) => a.text), ['hunter2'])
+})
+
+test('a background if_shown step after the plan window closed is skipped, and the plan passes', async (t) => {
+  const ws = [user(), notepad()]
+  const d = desktop(ws, ({ tool }) => {
+    if (tool === 'desk_key') ws.splice(1, 1)
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { key: 'ctrl+w' }, { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 50 }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(r.trace?.[2]?.skipped, true, JSON.stringify(r.trace))
+  assert.ok(!d.calls.some((c) => c.tool === 'desk_press'))
+})
+
+test('a verify after a skipped if_shown step confirms the unconfirmed press before the skip', async (t) => {
+  const nodes = [
+    { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] },
+    { ref: 1, id: 'b', parent: 0, depth: 1, role: 'button', name: 'Bold', states: ['showing'], bounds: [10, 10, 20, 20] },
+  ]
+  const d = desktop([user(), notepad()], ({ tool }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes, truncated: false })
+    if (tool === 'desk_press') return JSON.stringify({ ok: true, how: 'click', unverified: 'unverifiable: posted a click' })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { click: 'Bold' }, { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 50 }, { verify: 'Bold', enabled: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(r.trace?.[2]?.skipped, true, JSON.stringify(r.trace))
+  assert.equal(r.unverified, undefined)
+})
+
+test('a dialog that opens after a skipped if_shown step, at the end of the plan, stops it as still in front', async (t) => {
+  const ws: W[] = [user(), notepad()]
+  let keyed = 0
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_key') keyed = Date.now()
+    if (tool === 'desk_windows' && keyed && Date.now() - keyed > 250 && ws.length === 2) ws.push({ id: '2', title: 'Keep this draft?', role: 'dialog', pid: 4, active: false, owner: '1' })
+    if (tool === 'desk_snapshot' && (args.window === 'Keep this draft?' || args.id === '2')) return JSON.stringify({ window: ws[2], nodes: [{ ...root('dialog', 'Keep this draft?'), id: '2/1' }], truncated: false })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { key: 'ctrl+s' }, { click: 'Discard', window: 'Keep this draft?', if_shown: true, timeout_ms: 50 }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.trace?.[2]?.skipped, true, JSON.stringify(r.trace))
+  assert.match(String(r.escalate?.reason), /still in front/)
+})
+
+for (const during of [false, true]) {
+  test(`a background if_shown step is skipped with nothing sent when only another document's dialog of the app has the title, the plan window closing ${during ? 'during its wait' : 'before it'}`, async (t) => {
+    const ws: W[] = [user(), notepad(), { id: '5', title: 'Budget - Notepad', role: 'window', pid: 4, active: false }]
+    const nodes = [{ ...root('dialog', 'Save changes?'), id: '6/1' }, { ref: 1, id: '6/2', parent: 0, depth: 1, role: 'button', name: 'Don\'t Save', states: ['showing'], bounds: [10, 10, 80, 20] }]
+    const close = () => ws.splice(1, 1, { id: '6', title: 'Save changes?', role: 'dialog', pid: 4, active: false, owner: '5' })
+    let keyed = false
+    const d = desktop(ws, ({ tool, args }) => {
+      if (tool === 'desk_key') { keyed = true; if (!during) close() }
+      if (tool === 'desk_windows' && during && keyed && args.waiting && ws[1]?.id === '1') close()
+      if (tool === 'desk_snapshot' && (args.window === 'Save changes?' || args.id === '6')) return JSON.stringify({ window: ws[1], nodes, truncated: false })
+      if (tool === 'desk_read') return JSON.stringify(nodes.find((n) => n.id === args.id))
+      return undefined
+    })
+    await daemon(t, d.reply)
+    const r = await main({ steps: [{ app: 'Notepad', title: 'Untitled' }, { key: 'ctrl+w' }, { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 300 }] })
+    assert.equal(r.trace?.[2]?.skipped, true, JSON.stringify(r))
+    for (const tool of ['desk_press', 'desk_click', 'desk_act']) assert.ok(!d.calls.some((c) => c.tool === tool), tool)
+  })
+}
+
+test('a background if_shown step runs in a dialog the plan window owns', async (t) => {
+  const ws: W[] = [user(), notepad(), { id: '2', title: 'Save changes?', role: 'dialog', pid: 4, active: false, owner: '1' }]
+  const nodes = [{ ...root('dialog', 'Save changes?'), id: '2/1' }, { ref: 1, id: '2/2', parent: 0, depth: 1, role: 'button', name: 'Don\'t Save', states: ['showing'], bounds: [10, 10, 80, 20] }]
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_snapshot' && (args.window === 'Save changes?' || args.id === '2')) return JSON.stringify({ window: ws[2], nodes, truncated: false })
+    if (tool === 'desk_read') return JSON.stringify(nodes.find((n) => n.id === args.id))
+    if (tool === 'desk_press') ws.splice(2, 1)
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 300 }] })
+  assert.equal(r.trace?.[1]?.skipped, undefined, JSON.stringify(r))
+  assert.deepEqual(sent(d.calls, 'desk_press'), [{ id: '2/2' }])
 })
