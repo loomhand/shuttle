@@ -1217,3 +1217,20 @@ test('a dialog that opens after a skipped if_shown step, at the end of the plan,
   assert.equal(r.trace?.[2]?.skipped, true, JSON.stringify(r.trace))
   assert.match(String(r.escalate?.reason), /still in front/)
 })
+
+test('a background if_shown step after the plan window closed stops with nothing sent when another document\'s dialog of the app has the title', async (t) => {
+  const ws: W[] = [user(), notepad(), { id: '5', title: 'Budget - Notepad', role: 'window', pid: 4, active: false }]
+  const nodes = [{ ...root('dialog', 'Save changes?'), id: '6/1' }, { ref: 1, id: '6/2', parent: 0, depth: 1, role: 'button', name: 'Don\'t Save', states: ['showing'], bounds: [10, 10, 80, 20] }]
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_key') ws.splice(1, 1, { id: '6', title: 'Save changes?', role: 'dialog', pid: 4, active: false, owner: '5' })
+    if (tool === 'desk_snapshot' && (args.window === 'Save changes?' || args.id === '6')) return JSON.stringify({ window: ws[1], nodes, truncated: false })
+    if (tool === 'desk_read') return JSON.stringify(nodes.find((n) => n.id === args.id))
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad', title: 'Untitled' }, { key: 'ctrl+w' }, { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 50 }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.escalate?.step, 2)
+  assert.match(String(r.escalate?.reason), /is gone/)
+  for (const tool of ['desk_press', 'desk_click', 'desk_act']) assert.ok(!d.calls.some((c) => c.tool === tool), tool)
+})

@@ -1477,7 +1477,10 @@ async function cropState(n: Node, unsent = true, w?: Win) {
 }
 
 async function run(s: Step, rec: Rec, kept?: Kept) {
-  if (s.if_shown && s.window !== undefined && !await listedSoon(s.window, Math.min(s.timeout_ms ?? OPENING, deadline - Date.now()), s.seen)) { rec.skipped = true; return }
+  if (s.if_shown && s.window !== undefined) {
+    if (!await listedSoon(s.window, Math.min(s.timeout_ms ?? OPENING, deadline - Date.now()), s.seen)) { rec.skipped = true; return }
+    if (BG && doubt) throw new Surprise(doubt, await seen())
+  }
   if (s.app) {
     const ws = await listNow(); const before = new Set(ws.map((w) => w.id)); const pids = new Set(ws.map((w) => w.pid))
     let launched = false; let background = false
