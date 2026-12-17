@@ -633,12 +633,17 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let out = match human {
             Some(out) => out,
             None => self.driver.call(tool, args).await.map_err(|e| {
-                if matches!(tool, "get_window_state" | "list_windows") {
-                    e
-                } else {
-                    e.replace("get_window_state", "desk snapshot")
-                        .replace("list_windows", "desk windows")
-                }
+                let kept = match tool {
+                    "get_window_state" | "list_windows" => {
+                        e.find(tool).map_or(0, |at| at + tool.len())
+                    }
+                    _ => 0,
+                };
+                let (head, rest) = e.split_at(kept);
+                let rest = rest
+                    .replace("get_window_state", "desk snapshot")
+                    .replace("list_windows", "desk windows");
+                format!("{head}{rest}")
             })?,
         };
         if INPUT_TOOLS.contains(&tool) {
@@ -3990,6 +3995,8 @@ pub(crate) mod tests {
     const MENU_REFUSED: &str = "Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window. If the user allows it, call bring_to_front for this window first, then invoke_menu, or send the app's keyboard shortcut with hotkey and delivery_mode:\"foreground\".";
     const QT5_UNKNOWN: &str = "the Qt5 AT-SPI write had started, but the Qt5 route ran out of time; whether the text landed is unknown. Read the field back (get_window_state) before typing again.";
     const CLICK_UNKNOWN: &str = "the AT-SPI action for the point (50, 50) was sent, but the action timed out; whether it took effect is unknown. Refresh state (get_window_state or a screenshot) before clicking again.";
+    const STALE_WINDOW: &str =
+        "Window target pid 4, window_id 1 is stale or no longer running; refresh list_windows.";
     const LAUNCH_UNCONFIRMED: &str = "'gedit' was handed off for D-Bus activation but no new window appeared within 10s; the launch could not be confirmed. Call list_windows to check whether it started anyway, or retry.";
     const NOTEPAD: (i64, &str) = (4, "Untitled - Notepad");
     const LONG_TITLE: &str = "Example Competitive Analysis: Pricing and GTM (October 2026) - Example Docs - Google Chrome \u{2013} Work (example.com)";
@@ -4323,15 +4330,11 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_desk_read_that_fails_keeps_the_name_of_the_call_desk_made() {
+    async fn a_desk_read_that_fails_keeps_the_name_of_the_call_desk_made_and_names_desk_windows() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(
             || Ok(Apps),
-            Fails(
-                Behind(Arc::clone(&calls)),
-                "get_window_state",
-                "refresh list_windows",
-            ),
+            Fails(Behind(Arc::clone(&calls)), "get_window_state", STALE_WINDOW),
             Os::Linux,
         );
         let err = desk
@@ -4339,9 +4342,11 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         assert!(
-            err.contains("get_window_state: refresh list_windows"),
+            err.contains("get_window_state: Window target pid 4"),
             "{err}"
         );
+        assert!(err.contains("refresh desk windows"), "{err}");
+        assert!(!err.contains("list_windows"), "{err}");
         assert_eq!(sent(&calls, "get_window_state").len(), 1);
     }
 
