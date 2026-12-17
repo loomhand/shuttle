@@ -1171,3 +1171,49 @@ test('a background password line whose first read after typing is stale is still
   assert.match(r.escalate?.reason ?? '', /^the password showed in "Untitled - Notepad", so it was not submitted/)
   assert.deepEqual(sent(d.calls, 'desk_type').map((a) => a.text), ['hunter2'])
 })
+
+test('a background if_shown step after the plan window closed is skipped, and the plan passes', async (t) => {
+  const ws = [user(), notepad()]
+  const d = desktop(ws, ({ tool }) => {
+    if (tool === 'desk_key') ws.splice(1, 1)
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { key: 'ctrl+w' }, { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 50 }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(r.trace?.[2]?.skipped, true, JSON.stringify(r.trace))
+  assert.ok(!d.calls.some((c) => c.tool === 'desk_press'))
+})
+
+test('a check after a skipped if_shown step confirms the unconfirmed press before the skip', async (t) => {
+  const nodes = [
+    { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] },
+    { ref: 1, id: 'b', parent: 0, depth: 1, role: 'button', name: 'Bold', states: ['showing'], bounds: [10, 10, 20, 20] },
+  ]
+  const d = desktop([user(), notepad()], ({ tool }) => {
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes, truncated: false })
+    if (tool === 'desk_press') return JSON.stringify({ ok: true, how: 'click', unverified: 'unverifiable: posted a click' })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { click: 'Bold' }, { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 50 }, { verify: 'Bold', enabled: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(r.trace?.[2]?.skipped, true, JSON.stringify(r.trace))
+  assert.equal(r.unverified, undefined)
+})
+
+test('a dialog that opens after a skipped if_shown step, at the end of the plan, stops it as still in front', async (t) => {
+  const ws: W[] = [user(), notepad()]
+  let keyed = 0
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_key') keyed = Date.now()
+    if (tool === 'desk_windows' && keyed && Date.now() - keyed > 250 && ws.length === 2) ws.push({ id: '2', title: 'Keep this draft?', role: 'dialog', pid: 4, active: false, owner: '1' })
+    if (tool === 'desk_snapshot' && (args.window === 'Keep this draft?' || args.id === '2')) return JSON.stringify({ window: ws[2], nodes: [{ ...root('dialog', 'Keep this draft?'), id: '2/1' }], truncated: false })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { key: 'ctrl+s' }, { click: 'Discard', window: 'Keep this draft?', if_shown: true, timeout_ms: 50 }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.trace?.[2]?.skipped, true, JSON.stringify(r.trace))
+  assert.match(String(r.escalate?.reason), /still in front/)
+})

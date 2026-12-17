@@ -224,7 +224,7 @@ async function perform(p: Params): Promise<Result> {
   const startAlert = !!startRead && isAlert(startRead.text)
   const startKept = start && startRead?.snap && startRead.nodes ? { id: start.id, snap: startRead.snap, nodes: startRead.nodes } : undefined
   const recs: Rec[] = []; const tops: (string | undefined)[] = []
-  let escalate: Escalation | null = null; let done = plan.length; let diverged = false; let lastWs = ws0; let ran = -1
+  let escalate: Escalation | null = null; let done = plan.length; let diverged = false; let lastWs = ws0; let lastRan = (p.start ?? 0) - 1
   if (held && !held.dirty) putPending({ ...held, dirty: true })
   const left = () => {
     const at = (p.start ?? 0) + trace.length
@@ -241,10 +241,10 @@ async function perform(p: Params): Promise<Result> {
         const was = f
         const heir = (x: Win | null) => !!x && !x.stale && (x.id === was.id || (x.pid !== null && x.pid === was.pid) || (!!was.app && x.app === was.app) || (!!s.window && norm(x.title).includes(norm(s.window))))
         for (const end = Date.now() + STALE_WAIT; !heir(f) && Date.now() < end; await sleep(50)) { ws = await desk.windows(); since = Date.now(); f = BG ? frontOf(ws) : desk.front(ws) }
-        if (!heir(f)) throw new Surprise(frozen(was, i, plan[i - 1]), { window: was.title, windows: titles(ws) })
+        if (!heir(f)) throw new Surprise(frozen(was, i, plan[lastRan]), { window: was.title, windows: titles(ws) })
       }
-      stepWs = { ws, at: since }; stepPid = f?.pid ?? null; tops[i] = f?.title; prior = new Set(lastWs.map((x) => x.id)); lastWs = ws
-      if (BG && doubt && !s.app && !s.wait) throw new Surprise(doubt, await seen())
+      stepWs = { ws, at: since }; stepPid = f?.pid ?? target?.pid ?? null; tops[i] = f?.title; prior = new Set(lastWs.map((x) => x.id)); lastWs = ws
+      if (BG && doubt && !s.app && !s.wait && !s.if_shown) throw new Surprise(doubt, await seen())
       if (BG && i > (p.start ?? 0)) { const r = taken(ws); if (r) throw new Stolen(r, i - 1) }
       const m = s.close ? null : await hiddenModal(ws, f)
       if (m) throw new Surprise(modalBlocks(m), await seen())
@@ -259,7 +259,7 @@ async function perform(p: Params): Promise<Result> {
       sealStep = () => { rec.secret = true; if (secure(planned)) return; planned.secret = s.secret = true; left() }
       await run(s, rec, kept).catch(async (e: unknown) => {
         const late = (x: unknown) => x instanceof Surprise && x.late
-        if (!late(e) || !(prev?.menu || prev?.click || prev?.key)) throw e
+        if (!late(e) || !(plan[lastRan]?.menu || plan[lastRan]?.click || plan[lastRan]?.key)) throw e
         for (const end = Date.now() + 3000; ; await sleep(200)) {
           try { return await run(s, rec) } catch (again: unknown) { if (!late(again) || Date.now() > end) throw again }
         }
@@ -270,15 +270,15 @@ async function perform(p: Params): Promise<Result> {
       if (actioned && !s.after) rec.caveat = ACTION_ONLY
       if (noop) rec.caveat ??= NOOP
       if (desk.foreground.runs + foreground.steps > runs) { rec.fg = true; fronted = true; BG = false; settleWs = null }
-      const before = recs[ran]
-      if (before && (s.expect || (s.verify && ((s.value ?? s.on ?? s.enabled) !== undefined || rec.waited)) || (s.wait && rec.seen !== tops[ran]))) before.confirmed = true
+      const before = recs[lastRan]
+      if (before && (s.expect || (s.verify && ((s.value ?? s.on ?? s.enabled) !== undefined || rec.waited)) || (s.wait && rec.seen !== tops[lastRan]))) before.confirmed = true
     } catch (e: unknown) {
       if (s.type !== undefined && String(e instanceof Error ? e.message : e).endsWith(INTO_PASSWORD)) sealStep()
       const sp = e instanceof Surprise ? e : new Surprise(e instanceof Error ? e.message : String(e), await seen())
       if ((sp.late || sp.seen.window === undefined) && sp.seen.outline === undefined && sp.reason !== NO_FRONT) sp.seen = await seen()
       if (sp.reason === NO_FRONT || sp.seen.outline === `(${NO_FRONT})`) { const u = await desk.unanswered().catch(() => null); const why = u ? `front app "${u.app ?? u.title}" (pid ${u.pid}) is not answering accessibility` : NO_FRONT; if (sp.reason === NO_FRONT) sp.reason = why; if (sp.seen.outline === `(${NO_FRONT})`) sp.seen.outline = `(${why})` }
       const step = e instanceof Stolen ? e.step : i
-      const note = step === i && !recs[ran]?.confirmed ? recs[ran]?.unverified : undefined
+      const note = step === i && !recs[lastRan]?.confirmed ? recs[lastRan]?.unverified : undefined
       const theft = BG && !(e instanceof Stolen) ? taken(await desk.windows()) : null
       const reason = `${sp.reason}${note ? ` (the step before was sent but not confirmed: ${note})` : ''}${theft ? `; meanwhile ${theft}` : ''}`
       const { outline, ...shown } = sp.seen
@@ -290,17 +290,17 @@ async function perform(p: Params): Promise<Result> {
     log.push({ ...rec, ...T }); recs[i] = rec
     trace.push(traced(i, rec, s, !!escalate))
     if (escalate) break
-    if (!rec.skipped) ran = i
+    if (!rec.skipped) lastRan = i
     left()
   }
-  const last = plan[ran] ?? {}
+  const last = plan[lastRan] ?? {}
   let opened = false
   let end: Win | null = null
   if (!escalate) {
     const ts = Date.now(); let { ws } = await afterSettle(); const front = frontOf(ws); const was = front?.title
     const quiet = (last.type !== undefined && !last.type.includes('\n')) || (last.key !== undefined && (INERT_KEY.test(last.key) || (ARROW_KEY.test(last.key) && front?.role === 'window')))
-    if ((last.key || last.type !== undefined || last.click) && !recs[ran]?.submit && !quiet) {
-      ws = await until((ws) => frontOf(ws)?.title !== was, recs[ran]?.inert ? SETTLE : 560, ws)
+    if ((last.key || last.type !== undefined || last.click) && !recs[lastRan]?.submit && !quiet) {
+      ws = await until((ws) => frontOf(ws)?.title !== was, recs[lastRan]?.inert ? SETTLE : 560, ws)
       if (frontOf(ws)?.title !== was) { await sleep(80); ws = await desk.windows() }
     }
     const acted = !!(last.click || last.check || last.set || last.menu || last.key || last.close || last.type !== undefined)
@@ -311,7 +311,7 @@ async function perform(p: Params): Promise<Result> {
     const open = recs.find((r) => r?.unverified && !r.confirmed)
     if (theft) escalate = { step: plan.length - 1, reason: theft, ...(await seen()) }
     else if (open) { const { outline, ...shown } = await seen(); escalate = { step: open.i, reason: `step ${open.i} (${open.op}) was sent but not confirmed, and no later step read its effect, so the plan cannot say it landed: ${open.unverified}`, ...shown, ...(secure(plan[open.i] ?? {}) ? {} : { outline }) } }
-    else if (f && blocked(o) && recs[ran]?.how !== 'wm') escalate = { step: plan.length, reason: unanswered(f.title), ...(await seen()) }
+    else if (f && blocked(o) && recs[lastRan]?.how !== 'wm') escalate = { step: plan.length, reason: unanswered(f.title), ...(await seen()) }
     else if (f && (isAlert(o) || left)) escalate = { step: plan.length, reason: `the plan ended with "${f.title || o.split('\n')[0]}" still in front`, ...(await seen()) }
     opened = !!f && !startTitles.has(f.title) && isDialog(o)
   }
@@ -849,7 +849,7 @@ function alertText(w: Win, under?: Win) { return `an untitled dialog of "${w.app
 function lone(w: Win) { return OS === 'darwin' && w.role === 'dialog' && !w.title.trim() && w.owner === undefined }
 function alertIn(w: Win, under: Win) { return lone(w) && w.pid === under.pid && w.id !== under.id }
 function awaited(title: string, want: string, saw?: string) { return norm(title).includes(norm(want)) || (!!saw && title === saw) }
-async function shown(want: string, ms: number, saw?: string) {
+async function listedSoon(want: string, ms: number, saw?: string) {
   const hit = (ws: Win[]) => ws.some((x) => (stepPid === null || x.pid === stepPid) && awaited(x.title, want, saw))
   const k = stepWs
   return hit(await until(hit, ms, k && Date.now() - k.at < LIST_REUSE ? k.ws : undefined))
@@ -1477,7 +1477,7 @@ async function cropState(n: Node, unsent = true, w?: Win) {
 }
 
 async function run(s: Step, rec: Rec, kept?: Kept) {
-  if (s.if_shown && s.window !== undefined && !await shown(s.window, s.timeout_ms ?? OPENING, s.seen)) { rec.skipped = true; return }
+  if (s.if_shown && s.window !== undefined && !await listedSoon(s.window, Math.min(s.timeout_ms ?? OPENING, deadline - Date.now()), s.seen)) { rec.skipped = true; return }
   if (s.app) {
     const ws = await listNow(); const before = new Set(ws.map((w) => w.id)); const pids = new Set(ws.map((w) => w.pid))
     let launched = false; let background = false
