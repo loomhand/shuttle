@@ -1,7 +1,7 @@
 //! The macOS desk backend: window trees by a budgeted AX walk with one batched attribute read per element.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, c_void};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::ffi::OsStrExt;
@@ -45,6 +45,7 @@ const AX_NO_VALUE: i32 = -25212;
 
 const POINT_TYPE: u32 = 1;
 const SIZE_TYPE: u32 = 2;
+const RANGE_TYPE: u32 = 4;
 const ON_SCREEN_ONLY: u32 = 1;
 const EXCLUDE_DESKTOP: u32 = 1 << 4;
 const FLOATING_LEVEL: i64 = 3;
@@ -60,6 +61,14 @@ const PROMPT_OWNERS: [&str; 6] = [
     "CoreLocationAgent",
 ];
 const OWNER_UNREAD: &str = "the process that owns the element could not be read, so shuttle did not act on it: take a new snapshot";
+const INSERT_UNSET: &str = "the focused field answered the accessibility write of the text with an error and may still take it, so no keys were sent: read the field before typing again; the next type into this app sends keys";
+const INSERT_UNREAD: &str = "the focused field read back otherwise after the accessibility write of the text and may still take it, so no keys were sent: read the field before typing again; the next type into this app sends keys";
+const SELECTED_TEXT: &str = "AXSelectedText";
+const SELECTED_RANGE: &str = "AXSelectedTextRange";
+const TEXT_ROLES: [&str; 2] = ["AXTextField", "AXTextArea"];
+const FIELD_ATTRS: [&str; 2] = ["AXRole", "AXSubrole"];
+const KEYED_SUBROLES: [&str; 2] = ["AXSecureTextField", "AXSearchField"];
+const VCL_EXE: &str = "soffice";
 const PATH_MAX: usize = 4096;
 const PATH_MAX_DEPTH: usize = 16;
 const NAME_CHARS: usize = 200;
@@ -138,8 +147,10 @@ pub struct Ax {
     app_names: CFArray<CFString>,
     frame_names: CFArray<CFString>,
     climb_names: CFArray<CFString>,
+    field_names: CFArray<CFString>,
     ids: HashMap<String, CFType>,
     hashes: HashMap<usize, Vec<(CFType, String)>>,
+    keyed: HashSet<i32>,
 }
 
 impl Ax {
@@ -159,8 +170,10 @@ impl Ax {
             app_names: names(APP_ATTRS),
             frame_names: names(FRAME_ATTRS),
             climb_names: names(CLIMB_ATTRS),
+            field_names: names(FIELD_ATTRS),
             ids: HashMap::new(),
             hashes: HashMap::new(),
+            keyed: HashSet::new(),
         })
     }
 
@@ -616,6 +629,49 @@ impl Access for Ax {
         chromium(pid)
     }
 
+    fn insert_text(&mut self, text: &str, at: (f64, f64)) -> Result<bool, String> {
+        let Some(el) = attr(&system_wide(), "AXFocusedUIElement") else {
+            return Ok(false);
+        };
+        let Some(owner) = pid(&el).filter(|p| !self.keyed.contains(p)) else {
+            return Ok(false);
+        };
+        let (x, y) = (at.0.round() as i32, at.1.round() as i32);
+        if hit(&system_wide(), x, y, display_scale()).as_ref() != Some(&el) {
+            return Ok(false);
+        }
+        let [role, subrole] = values(&self.field_names, &el);
+        let can_set = || settable(&el, SELECTED_TEXT);
+        if !inserts(&string(role), &string(subrole), text, can_set)
+            || vcl(exe_path(owner).as_deref())
+            || in_web(&self.climb_names, &el)
+        {
+            return Ok(false);
+        }
+        let before = attr(&el, "AXValue").and_then(|v| v.downcast::<CFString>());
+        let Some((before, selected)) =
+            before.zip(attr(&el, SELECTED_RANGE).and_then(|v| range(&v)))
+        else {
+            return Ok(false);
+        };
+        let before = before.to_string();
+        let Some(want) = spliced(&before, selected, text).filter(|want| *want != before) else {
+            return Ok(false);
+        };
+        if !set_attr(&el, SELECTED_TEXT, &CFString::new(text).as_CFType()) {
+            self.keyed.insert(owner);
+            return Err(INSERT_UNSET.to_owned());
+        }
+        if attr(&el, "AXValue")
+            .and_then(|v| v.downcast::<CFString>())
+            .is_some_and(|after| after == want.as_str())
+        {
+            return Ok(true);
+        }
+        self.keyed.insert(owner);
+        Err(INSERT_UNREAD.to_owned())
+    }
+
     fn web(&mut self, pid: u32, on: bool) -> Result<bool, String> {
         if !chromium(pid) {
             return Err(format!("process {pid} is no Chromium app"));
@@ -822,6 +878,13 @@ struct Pair {
     b: f64,
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Range {
+    location: isize,
+    length: isize,
+}
+
 struct Cgs {
     main_connection: unsafe extern "C" fn() -> i32,
     managed_spaces: unsafe extern "C" fn(i32) -> CFArrayRef,
@@ -890,6 +953,7 @@ unsafe extern "C" {
     ) -> i32;
     fn AXUIElementPerformAction(e: CFTypeRef, action: CFStringRef) -> i32;
     fn AXUIElementSetAttributeValue(e: CFTypeRef, attr: CFStringRef, value: CFTypeRef) -> i32;
+    fn AXUIElementIsAttributeSettable(e: CFTypeRef, attr: CFStringRef, out: *mut u8) -> i32;
     fn AXUIElementCopyElementAtPosition(app: CFTypeRef, x: f32, y: f32, out: *mut CFTypeRef)
     -> i32;
     fn AXUIElementGetPid(e: CFTypeRef, pid: *mut i32) -> i32;
@@ -1384,8 +1448,11 @@ fn took_selection(el: &CFType) -> bool {
 }
 
 fn set_bool(el: &CFType, name: &'static str, on: bool) -> bool {
+    set_attr(el, name, &CFBoolean::from(on).as_CFType())
+}
+
+fn set_attr(el: &CFType, name: &'static str, value: &CFType) -> bool {
     let name = CFString::from_static_string(name);
-    let value = CFBoolean::from(on);
     // SAFETY: `el` is a live AXUIElement; `name` and `value` are live CF objects.
     unsafe {
         AXUIElementSetAttributeValue(
@@ -1394,6 +1461,66 @@ fn set_bool(el: &CFType, name: &'static str, on: bool) -> bool {
             value.as_CFTypeRef(),
         ) == AX_SUCCESS
     }
+}
+
+fn settable(el: &CFType, name: &'static str) -> bool {
+    let name = CFString::from_static_string(name);
+    let mut out = 0;
+    // SAFETY: `el` is a live AXUIElement, `name` a live CFString and `out` a valid out pointer.
+    let err = unsafe {
+        AXUIElementIsAttributeSettable(el.as_CFTypeRef(), name.as_concrete_TypeRef(), &mut out)
+    };
+    err == AX_SUCCESS && out != 0
+}
+
+fn in_web(climb: &CFArray<CFString>, el: &CFType) -> bool {
+    let mut up = attr(el, "AXParent");
+    for _ in 0..MAX_DEPTH {
+        let Some(p) = up.take() else { break };
+        let [role, parent] = values(climb, &p);
+        match string(role).as_str() {
+            "AXWebArea" => return true,
+            "AXWindow" => break,
+            _ => up = parent,
+        }
+    }
+    false
+}
+
+fn inserts(role: &str, subrole: &str, text: &str, settable: impl FnOnce() -> bool) -> bool {
+    TEXT_ROLES.contains(&role)
+        && !KEYED_SUBROLES.contains(&subrole)
+        && !text.is_empty()
+        && !text.chars().any(char::is_control)
+        && settable()
+}
+
+fn vcl(exe: Option<&Path>) -> bool {
+    exe.is_some_and(|e| e.ends_with(VCL_EXE))
+}
+
+fn spliced(before: &str, (at, len): (usize, usize), text: &str) -> Option<String> {
+    let units: Vec<u16> = before.encode_utf16().collect();
+    let head = String::from_utf16(units.get(..at)?).ok()?;
+    let tail = String::from_utf16(units.get(at.checked_add(len)?..)?).ok()?;
+    Some(head + text + &tail)
+}
+
+fn range(v: &CFType) -> Option<(usize, usize)> {
+    // SAFETY: only reads the type ids of live CF objects.
+    if unsafe { CFGetTypeID(v.as_CFTypeRef()) != AXValueGetTypeID() } {
+        return None;
+    }
+    let mut r = Range::default();
+    // SAFETY: `v` is a live AXValue and `r` matches the layout of CFRange, two CFIndex fields.
+    let ok = unsafe { AXValueGetValue(v.as_CFTypeRef(), RANGE_TYPE, (&raw mut r).cast()) };
+    if !ok {
+        return None;
+    }
+    Some((
+        usize::try_from(r.location).ok()?,
+        usize::try_from(r.length).ok()?,
+    ))
 }
 
 fn pid(el: &CFType) -> Option<i32> {
@@ -1886,6 +2013,71 @@ mod tests {
     use crate::keys::Os;
     use crate::model::MAX_IDS;
     use crate::press::{hit_centre, plan_press};
+
+    #[test]
+    fn only_a_settable_native_text_field_takes_plain_text_by_accessibility() {
+        assert!(inserts("AXTextField", "", "report.txt", || true));
+        assert!(inserts("AXTextArea", "", "héllo wörld", || true));
+        for (role, subrole, settable, text) in [
+            ("AXTextField", "", false, "report.txt"),
+            ("AXTextField", "AXSecureTextField", true, "hunter2"),
+            ("AXTextField", "AXSearchField", true, "report"),
+            ("AXComboBox", "", true, "report.txt"),
+            ("AXWebArea", "", true, "report.txt"),
+            ("AXTextField", "", true, ""),
+            ("AXTextArea", "", true, "line\nnext"),
+            ("AXTextField", "", true, "a\tb"),
+        ] {
+            assert!(
+                !inserts(role, subrole, text, || settable),
+                "{role} {subrole} settable={settable} {text:?} must keep keystrokes"
+            );
+        }
+    }
+
+    #[test]
+    fn a_libreoffice_field_keeps_keystrokes() {
+        assert!(vcl(Some(Path::new(
+            "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+        ))));
+        for exe in [
+            Some(Path::new(
+                "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit",
+            )),
+            Some(Path::new("/opt/soffice.bin")),
+            None,
+        ] {
+            assert!(!vcl(exe), "{exe:?}");
+        }
+    }
+
+    #[test]
+    fn the_expected_value_puts_the_text_in_place_of_the_selected_utf16_range() {
+        for (before, range, want) in [
+            ("", (0, 0), "report.txt"),
+            ("Untitled", (0, 8), "report.txt"),
+            ("Untitled.rtf", (0, 8), "report.txt.rtf"),
+            ("a😀b", (3, 1), "a😀report.txt"),
+        ] {
+            assert_eq!(
+                spliced(before, range, "report.txt").as_deref(),
+                Some(want),
+                "{before:?} {range:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_selected_range_outside_the_value_or_inside_a_surrogate_pair_has_no_expected_value() {
+        for (before, range) in [
+            ("ab", (3, 0)),
+            ("ab", (1, 2)),
+            ("a😀b", (2, 1)),
+            ("a", (usize::MAX, 1)),
+        ] {
+            assert_eq!(spliced(before, range, "x"), None, "{before:?} {range:?}");
+        }
+    }
 
     #[test]
     fn a_window_takes_the_bundle_of_its_app_only_from_that_bundle_s_main_executable() {
@@ -2463,8 +2655,10 @@ mod tests {
             app_names: names(APP_ATTRS),
             frame_names: names(FRAME_ATTRS),
             climb_names: names(CLIMB_ATTRS),
+            field_names: names(FIELD_ATTRS),
             ids: HashMap::new(),
             hashes: HashMap::new(),
+            keyed: HashSet::new(),
         }
     }
 

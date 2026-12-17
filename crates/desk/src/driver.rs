@@ -78,6 +78,15 @@ pub trait Input {
     ) -> impl Future<Output = T> + Send {
         click
     }
+
+    /// Runs `input` once foreground input as `tool` may go to the desktop.
+    fn admitted<T: Send>(
+        &self,
+        _tool: &str,
+        input: impl Future<Output = Result<T, String>> + Send,
+    ) -> impl Future<Output = Result<T, String>> + Send {
+        input
+    }
 }
 
 /// A client of the cua-driver daemon at `endpoint`, in a desktop session, or the window session a call names; on Linux each call runs in a session of its own, except window reads, whose session the next window input shares and ends.
@@ -306,6 +315,15 @@ impl Input for std::sync::Arc<Driver> {
         }
         let _stamp = ClickStamp(last, (x, y));
         click.await
+    }
+
+    async fn admitted<T: Send>(
+        &self,
+        tool: &str,
+        input: impl Future<Output = Result<T, String>> + Send,
+    ) -> Result<T, String> {
+        self.admit(tool, &json!({})).await?;
+        input.await
     }
 }
 
