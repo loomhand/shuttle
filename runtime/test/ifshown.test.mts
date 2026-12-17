@@ -58,6 +58,16 @@ test('a plan with a malformed if_shown step runs nothing', async (t) => {
   assert.deepEqual(d.calls, [])
 })
 
+test('a plan whose if_shown window is empty once params fill it runs nothing', async (t) => {
+  const d = desktop([doc(), question()])
+  await daemon(t, d.reply)
+  for (const dialog of ['', '...']) {
+    const r = await main({ steps: [{ key: 'Return', window: '{{dialog}}', if_shown: true }], params: { dialog } })
+    assert.equal(r.escalate?.reason, 'step 0: if_shown needs a window name that is not empty once params fill it; nothing ran', dialog)
+  }
+  assert.deepEqual(d.calls, [])
+})
+
 test('the run log keeps the step and reason a plan stopped at, without the reason of a password step', async (t) => {
   const d = desktop([{ ...doc(), active: false }, { id: '3', title: 'Login', role: 'dialog', pid: process.pid, active: true, modal: 'hidden', blocks: doc().title } as W])
   await daemon(t, d.reply)

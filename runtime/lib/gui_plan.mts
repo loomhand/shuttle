@@ -162,6 +162,7 @@ let fronted = false
 let T: Record<string, number> = {}
 let stepWs: { ws: Win[]; at: number } | null = null
 let stepPid: number | null = null
+let ifShown = false
 let prior = new Set<string>()
 let settleWs: { ws: Win[]; at: number; calls: number } | null = null
 let picked: Win[] = []
@@ -212,6 +213,9 @@ async function perform(p: Params): Promise<Result> {
   const gap = plan.findIndex((s, i) => i >= (p.start ?? 0) && unfilled(s))
   const gapStep = plan[gap]
   if (gapStep) return { ok: false, done: 0, ms: 0, trace, escalate: { step: gap, plan_step: unrecorded(gapStep), reason: `no value for {{${unfilled(gapStep)}}}: pass it in params; nothing ran` } }
+  const blank = plan.findIndex((s, i) => i >= (p.start ?? 0) && s.if_shown && !norm(fill(s, params).window ?? ''))
+  const blankStep = plan[blank]
+  if (blankStep) return { ok: false, done: 0, ms: 0, trace, escalate: { step: blank, plan_step: unrecorded(blankStep), reason: `step ${blank}: if_shown needs a window name that is not empty once params fill it; nothing ran` } }
   BG = BEHIND
   const held = pending()
   const ws0 = await desk.windows(); const at0 = Date.now(); for (const w of ws0) known.add(w.title); atStart = new Set(ws0.map((w) => w.id))
@@ -233,7 +237,7 @@ async function perform(p: Params): Promise<Result> {
   left()
   for (const [i, planned] of plan.entries()) {
     if (i < (p.start ?? 0)) continue
-    const s = fill(planned, params); T = {}; const rec: Rec = { i, op: ops(s)[0] }
+    const s = fill(planned, params); T = {}; ifShown = !!s.if_shown; const rec: Rec = { i, op: ops(s)[0] }
     const ts = Date.now(); const calls = desk.served.length
     try {
       let { ws, at: since } = i === (p.start ?? 0) ? { ws: ws0, at: at0 } : await afterSettle(); let f = BG ? frontOf(ws) : desk.front(ws)
@@ -793,7 +797,7 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
     if (w && (w.id === to?.id || (!alive && awaited(w.title, want, saw) && (!open || w.pid === to.pid)))) return found(w, t0)
     if (BG) {
       const t = target
-      const hits = ws.filter((x) => awaited(x.title, want, saw)); const own = hits.filter((x) => x.pid === t?.pid)
+      const hits = ws.filter((x) => awaited(x.title, want, saw) && (!ifShown || !t || ours(x, ws))); const own = hits.filter((x) => x.pid === t?.pid)
       const pool = own.length || (t && Date.now() - t0 <= 150) ? own : hits; const exact = pool.filter((x) => norm(x.title) === norm(want))
       const [bg, other] = exact.length ? exact : pool; many = exact.length || pool.length
       if (bg && !other) { follow(bg, ws); return found(bg, t0) }
