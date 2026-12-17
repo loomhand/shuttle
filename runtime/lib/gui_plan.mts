@@ -17,7 +17,7 @@ type Step = {
   app?: string; title?: string; menu?: string; click?: string; check?: string; on?: boolean; set?: string; value?: string
   type?: string; key?: string; wait?: string; expect?: string; verify?: string; close?: boolean; role?: string; window?: string
   timeout_ms?: number; enabled?: boolean; fp?: Fp; seen?: string; blank?: Fp; after?: string; recorded?: Recorded; focus?: Focus | 'unverified'
-  button?: string; count?: number; mods?: string[]; url?: string; web?: Web; intent?: string; secret?: boolean; gone?: boolean
+  button?: string; count?: number; mods?: string[]; url?: string; web?: Web; intent?: string; secret?: boolean; gone?: boolean; if_shown?: boolean
 }
 // frame is the role of the field's window or sheet
 type Focus = { role?: string; name?: string; frame?: string; secure?: boolean; id?: string }
@@ -37,7 +37,7 @@ type Rec = {
   i: number; op?: string; ms?: number; served?: unknown[]; how?: string; via?: string; window?: string; seen?: string; submit?: boolean; waited?: boolean
   blank?: Fp; fp?: Fp; was?: boolean | 'mixed' | 'unknown' | null; now?: boolean; noop?: boolean; state?: string; opened?: number; path?: string[]; pick?: number[]
   focused?: string; p?: number; p_zoom?: number | null; p_full?: number | null; verdict?: Vision; ground_hit?: string; checked?: string; value?: string; ref?: string; unsaved?: boolean
-  unverified?: string; menu_open?: string; caveat?: string; confirmed?: boolean; fg?: boolean; secret?: boolean; inert?: boolean
+  unverified?: string; menu_open?: string; caveat?: string; confirmed?: boolean; fg?: boolean; secret?: boolean; inert?: boolean; skipped?: boolean
 }
 type Vision = { on?: boolean; ok?: boolean; why?: string }
 type Seen = { window?: string | null; windows?: string[]; outline?: string }
@@ -47,7 +47,7 @@ type Escalation = Seen & { reason: string; step?: number; plan_step?: Bare }
 type Grounding = { what: string; ok: boolean; check: string; p?: number; p_zoom?: number | null; p_full?: number | null; why?: string; cover?: string }
 type Ground = Omit<Grounding, 'what' | 'ok' | 'why' | 'cover'> & { hit: string }
 type View = { png: Buffer; area: desk.Size; of?: Win }
-type Trace = { i: number; op?: string; how?: string; input?: 'foreground'; ms?: number; was?: 'on' | 'off' | 'mixed' | 'unknown'; now?: 'on' | 'off'; noop?: boolean; ground?: Ground }
+type Trace = { i: number; op?: string; how?: string; input?: 'foreground'; ms?: number; was?: 'on' | 'off' | 'mixed' | 'unknown'; now?: 'on' | 'off'; noop?: boolean; skipped?: boolean; ground?: Ground }
 
 const OS = process.platform
 const BEHIND = process.env.SHUTTLE_INPUT === 'background' || process.env.SHUTTLE_INPUT === 'auto'
@@ -161,6 +161,7 @@ let BG = BEHIND
 let fronted = false
 let T: Record<string, number> = {}
 let stepWs: { ws: Win[]; at: number } | null = null
+let stepPid: number | null = null
 let prior = new Set<string>()
 let settleWs: { ws: Win[]; at: number; calls: number } | null = null
 let picked: Win[] = []
@@ -223,7 +224,7 @@ async function perform(p: Params): Promise<Result> {
   const startAlert = !!startRead && isAlert(startRead.text)
   const startKept = start && startRead?.snap && startRead.nodes ? { id: start.id, snap: startRead.snap, nodes: startRead.nodes } : undefined
   const recs: Rec[] = []; const tops: (string | undefined)[] = []
-  let escalate: Escalation | null = null; let done = plan.length; let diverged = false; let lastWs = ws0
+  let escalate: Escalation | null = null; let done = plan.length; let diverged = false; let lastWs = ws0; let ran = -1
   if (held && !held.dirty) putPending({ ...held, dirty: true })
   const left = () => {
     const at = (p.start ?? 0) + trace.length
@@ -242,7 +243,7 @@ async function perform(p: Params): Promise<Result> {
         for (const end = Date.now() + STALE_WAIT; !heir(f) && Date.now() < end; await sleep(50)) { ws = await desk.windows(); since = Date.now(); f = BG ? frontOf(ws) : desk.front(ws) }
         if (!heir(f)) throw new Surprise(frozen(was, i, plan[i - 1]), { window: was.title, windows: titles(ws) })
       }
-      stepWs = { ws, at: since }; tops[i] = f?.title; prior = new Set(lastWs.map((x) => x.id)); lastWs = ws
+      stepWs = { ws, at: since }; stepPid = f?.pid ?? null; tops[i] = f?.title; prior = new Set(lastWs.map((x) => x.id)); lastWs = ws
       if (BG && doubt && !s.app && !s.wait) throw new Surprise(doubt, await seen())
       if (BG && i > (p.start ?? 0)) { const r = taken(ws); if (r) throw new Stolen(r, i - 1) }
       const m = s.close ? null : await hiddenModal(ws, f)
@@ -263,20 +264,21 @@ async function perform(p: Params): Promise<Result> {
           try { return await run(s, rec) } catch (again: unknown) { if (!late(again) || Date.now() > end) throw again }
         }
       })
-      if (s.after && await landed(s.after, s.timeout_ms ?? 5000, ws)) rec.confirmed = true
+      if (rec.skipped) pressedId = lastPress
+      if (!rec.skipped && s.after && await landed(s.after, s.timeout_ms ?? 5000, ws)) rec.confirmed = true
       if (unheard && !rec.unverified) rec.unverified = unheard
       if (actioned && !s.after) rec.caveat = ACTION_ONLY
       if (noop) rec.caveat ??= NOOP
       if (desk.foreground.runs + foreground.steps > runs) { rec.fg = true; fronted = true; BG = false; settleWs = null }
-      const before = recs[i - 1]
-      if (before && (s.expect || (s.verify && ((s.value ?? s.on ?? s.enabled) !== undefined || rec.waited)) || (s.wait && rec.seen !== tops[i - 1]))) before.confirmed = true
+      const before = recs[ran]
+      if (before && (s.expect || (s.verify && ((s.value ?? s.on ?? s.enabled) !== undefined || rec.waited)) || (s.wait && rec.seen !== tops[ran]))) before.confirmed = true
     } catch (e: unknown) {
       if (s.type !== undefined && String(e instanceof Error ? e.message : e).endsWith(INTO_PASSWORD)) sealStep()
       const sp = e instanceof Surprise ? e : new Surprise(e instanceof Error ? e.message : String(e), await seen())
       if ((sp.late || sp.seen.window === undefined) && sp.seen.outline === undefined && sp.reason !== NO_FRONT) sp.seen = await seen()
       if (sp.reason === NO_FRONT || sp.seen.outline === `(${NO_FRONT})`) { const u = await desk.unanswered().catch(() => null); const why = u ? `front app "${u.app ?? u.title}" (pid ${u.pid}) is not answering accessibility` : NO_FRONT; if (sp.reason === NO_FRONT) sp.reason = why; if (sp.seen.outline === `(${NO_FRONT})`) sp.seen.outline = `(${why})` }
       const step = e instanceof Stolen ? e.step : i
-      const note = step === i && !recs[i - 1]?.confirmed ? recs[i - 1]?.unverified : undefined
+      const note = step === i && !recs[ran]?.confirmed ? recs[ran]?.unverified : undefined
       const theft = BG && !(e instanceof Stolen) ? taken(await desk.windows()) : null
       const reason = `${sp.reason}${note ? ` (the step before was sent but not confirmed: ${note})` : ''}${theft ? `; meanwhile ${theft}` : ''}`
       const { outline, ...shown } = sp.seen
@@ -288,16 +290,17 @@ async function perform(p: Params): Promise<Result> {
     log.push({ ...rec, ...T }); recs[i] = rec
     trace.push(traced(i, rec, s, !!escalate))
     if (escalate) break
+    if (!rec.skipped) ran = i
     left()
   }
-  const last = plan.at(-1) ?? {}
+  const last = plan[ran] ?? {}
   let opened = false
   let end: Win | null = null
   if (!escalate) {
     const ts = Date.now(); let { ws } = await afterSettle(); const front = frontOf(ws); const was = front?.title
     const quiet = (last.type !== undefined && !last.type.includes('\n')) || (last.key !== undefined && (INERT_KEY.test(last.key) || (ARROW_KEY.test(last.key) && front?.role === 'window')))
-    if ((last.key || last.type !== undefined || last.click) && !recs.at(-1)?.submit && !quiet) {
-      ws = await until((ws) => frontOf(ws)?.title !== was, recs.at(-1)?.inert ? SETTLE : 560, ws)
+    if ((last.key || last.type !== undefined || last.click) && !recs[ran]?.submit && !quiet) {
+      ws = await until((ws) => frontOf(ws)?.title !== was, recs[ran]?.inert ? SETTLE : 560, ws)
       if (frontOf(ws)?.title !== was) { await sleep(80); ws = await desk.windows() }
     }
     const acted = !!(last.click || last.check || last.set || last.menu || last.key || last.close || last.type !== undefined)
@@ -308,7 +311,7 @@ async function perform(p: Params): Promise<Result> {
     const open = recs.find((r) => r?.unverified && !r.confirmed)
     if (theft) escalate = { step: plan.length - 1, reason: theft, ...(await seen()) }
     else if (open) { const { outline, ...shown } = await seen(); escalate = { step: open.i, reason: `step ${open.i} (${open.op}) was sent but not confirmed, and no later step read its effect, so the plan cannot say it landed: ${open.unverified}`, ...shown, ...(secure(plan[open.i] ?? {}) ? {} : { outline }) } }
-    else if (f && blocked(o) && recs.at(-1)?.how !== 'wm') escalate = { step: plan.length, reason: unanswered(f.title), ...(await seen()) }
+    else if (f && blocked(o) && recs[ran]?.how !== 'wm') escalate = { step: plan.length, reason: unanswered(f.title), ...(await seen()) }
     else if (f && (isAlert(o) || left)) escalate = { step: plan.length, reason: `the plan ended with "${f.title || o.split('\n')[0]}" still in front`, ...(await seen()) }
     opened = !!f && !startTitles.has(f.title) && isDialog(o)
   }
@@ -347,7 +350,8 @@ async function perform(p: Params): Promise<Result> {
   }
   const ms = Date.now() - t0
   try { if (statSync(LOG).size > LOG_MAX) rmSync(LOG) } catch {}
-  try { appendFileSync(LOG, `${JSON.stringify({ at: new Date().toISOString(), flow: p.flow ?? null, ok: !escalate, ms, jevs, saved: saved ?? null, usage: desk.usage, steps: log })}\n`, PRIVATE) } catch {}
+  const halt = escalate && { escalate: { step: escalate.step, ...(secure(plan[escalate.step ?? -1] ?? {}) ? {} : { reason: escalate.reason }) } }
+  try { appendFileSync(LOG, `${JSON.stringify({ at: new Date().toISOString(), flow: p.flow ?? null, ok: !escalate, ms, jevs, saved: saved ?? null, usage: desk.usage, steps: log, ...halt })}\n`, PRIVATE) } catch {}
   const out: Result = { ok: !escalate, done, ms, trace }
   if (saved) out[flow ? 'flow' : 'saved'] = saved
   if (flow?.usage) out.recorded_usage = flow.usage
@@ -524,6 +528,7 @@ function traced(i: number, rec: Rec, s: Step, escalated: boolean): Trace {
     ...(rec.was !== undefined ? { was: rec.was === null ? 'unknown' : typeof rec.was === 'string' ? rec.was : rec.was ? 'on' : 'off', now: rec.noop || s.verify || escalated || !rec.confirmed ? undefined : s.on === false ? 'off' : 'on' } : {}),
     ...(rec.now !== undefined ? { now: rec.now ? 'on' : 'off' } : {}),
     ...(rec.noop ? { noop: true } : {}),
+    ...(rec.skipped ? { skipped: true } : {}),
     ...(rec.checked !== undefined ? { ground: { check: rec.checked, p: rec.p, p_zoom: rec.p_zoom, p_full: rec.p_full, hit: rec.ground_hit ?? '' } } : {}),
   }
 }
@@ -844,6 +849,11 @@ function alertText(w: Win, under?: Win) { return `an untitled dialog of "${w.app
 function lone(w: Win) { return OS === 'darwin' && w.role === 'dialog' && !w.title.trim() && w.owner === undefined }
 function alertIn(w: Win, under: Win) { return lone(w) && w.pid === under.pid && w.id !== under.id }
 function awaited(title: string, want: string, saw?: string) { return norm(title).includes(norm(want)) || (!!saw && title === saw) }
+async function shown(want: string, ms: number, saw?: string) {
+  const hit = (ws: Win[]) => ws.some((x) => (stepPid === null || x.pid === stepPid) && awaited(x.title, want, saw))
+  const k = stepWs
+  return hit(await until(hit, ms, k && Date.now() - k.at < LIST_REUSE ? k.ws : undefined))
+}
 function found(w: Win, t0: number): Win { known.add(w.title); tick('wait', t0); return w }
 
 function named(nodes: Node[], i: number) { for (const [, a] of up(nodes, nodes[i]?.parent ?? -1)) if (a.name) return a.name; return '' }
@@ -1467,6 +1477,7 @@ async function cropState(n: Node, unsent = true, w?: Win) {
 }
 
 async function run(s: Step, rec: Rec, kept?: Kept) {
+  if (s.if_shown && s.window !== undefined && !await shown(s.window, s.timeout_ms ?? OPENING, s.seen)) { rec.skipped = true; return }
   if (s.app) {
     const ws = await listNow(); const before = new Set(ws.map((w) => w.id)); const pids = new Set(ws.map((w) => w.pid))
     let launched = false; let background = false
@@ -1870,7 +1881,9 @@ function malformed(s: Step, limit: number) {
   const key = TEXTS.find((k) => s[k] !== undefined && typeof s[k] !== 'string' && (s[k] !== null || k === 'type'))
   if (key) return `${key} takes a string`
   if (s.secret !== undefined && typeof s.secret !== 'boolean') return 'secret takes true or false'
-  if (s.verify !== undefined && s.timeout_ms !== undefined && (!Number.isInteger(s.timeout_ms) || s.timeout_ms < 1 || s.timeout_ms > limit)) return `timeout_ms takes a whole number of milliseconds from 1 to ${limit}, the run's limit`
+  if (s.if_shown !== undefined && typeof s.if_shown !== 'boolean') return 'if_shown takes true or false'
+  if (s.if_shown && (!s.window || s.app || s.wait || s.expect || s.verify)) return 'if_shown needs window, and goes on a menu, click, check, set, type, key or close step'
+  if ((s.verify !== undefined || s.if_shown) && s.timeout_ms !== undefined && (!Number.isInteger(s.timeout_ms) || s.timeout_ms < 1 || s.timeout_ms > limit)) return `timeout_ms takes a whole number of milliseconds from 1 to ${limit}, the run's limit`
   if (s.gone !== undefined && typeof s.gone !== 'boolean') return 'gone takes true or false'
   if (s.gone && (s.value ?? s.on ?? s.enabled) !== undefined) return 'gone takes no value, on or enabled: the element it waits on is no longer there'
   if (s.secret === true && typeof s.type === 'string' && s.type.replace(/\n$/, '').includes('\n')) return 'a secret step holds only the password line; put the command in its own type step'
