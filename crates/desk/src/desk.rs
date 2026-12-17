@@ -1322,7 +1322,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     }
                     return Ok(());
                 }
-                let clicked_at = *lock(&self.plain_click);
+                let clicked_at = lock(&self.plain_click).take();
                 if self.os == Os::Mac
                     && to.is_none()
                     && raised.is_none()
@@ -7574,7 +7574,8 @@ pub(crate) mod tests {
                 None,
                 true,
             ),
-            (at, Some(json!({"keys": "tab"})), true),
+            (at.clone(), Some(("desk_key", json!({"keys": "tab"}))), true),
+            (at, Some(("desk_type", json!({"text": "a"}))), true),
         ];
         for (i, (click, between, keys)) in cases.into_iter().enumerate() {
             let calls = Arc::new(Mutex::new(Vec::new()));
@@ -7592,8 +7593,8 @@ pub(crate) mod tests {
             let clicks = sent(&calls, "click");
             assert_eq!(clicks.len(), 1, "{i}");
             assert_eq!(clicks[0]["session"], WINDOW_SESSION, "{i} {clicks:?}");
-            if let Some(between) = between {
-                desk.run("desk_key", between).await.unwrap();
+            if let Some((tool, args)) = between {
+                desk.run(tool, args).await.unwrap();
             }
             desk.run("desk_type", json!({"text": "report.txt"}))
                 .await
