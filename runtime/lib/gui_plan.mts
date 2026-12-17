@@ -241,9 +241,9 @@ async function perform(p: Params): Promise<Result> {
         const was = f
         const heir = (x: Win | null) => !!x && !x.stale && (x.id === was.id || (x.pid !== null && x.pid === was.pid) || (!!was.app && x.app === was.app) || (!!s.window && norm(x.title).includes(norm(s.window))))
         for (const end = Date.now() + STALE_WAIT; !heir(f) && Date.now() < end; await sleep(50)) { ws = await desk.windows(); since = Date.now(); f = BG ? frontOf(ws) : desk.front(ws) }
-        if (!heir(f)) throw new Surprise(frozen(was, i, plan[lastRan]), { window: was.title, windows: titles(ws) })
+        if (!heir(f)) throw new Surprise(frozen(was, lastRan, i, plan[lastRan]), { window: was.title, windows: titles(ws) })
       }
-      stepWs = { ws, at: since }; stepPid = f?.pid ?? target?.pid ?? null; tops[i] = f?.title; prior = new Set(lastWs.map((x) => x.id)); lastWs = ws
+      stepWs = { ws, at: since }; stepPid = f?.pid ?? null; tops[i] = f?.title; prior = new Set(lastWs.map((x) => x.id)); lastWs = ws
       if (BG && doubt && !s.app && !s.wait && !s.if_shown) throw new Surprise(doubt, await seen())
       if (BG && i > (p.start ?? 0)) { const r = taken(ws); if (r) throw new Stolen(r, i - 1) }
       const m = s.close ? null : await hiddenModal(ws, f)
@@ -677,7 +677,7 @@ async function echoed(w: Win, line: string, shown: Map<string, Text> | null) {
 function late(w: Win) { return new Surprise(`the password showed in "${w.title}" after its Return was sent; clear it (in a terminal, for example \`clear\`) before any screenshot`, { window: w.title }) }
 function changed(w: Win, note: string) { return `"${w.title}" changed while the password was typed, and nothing showed that a prompt took it, so it was not submitted: ${note}` }
 
-function frozen(w: Win, i: number, prev: Step | undefined) { return `"${w.title}" stopped answering accessibility${prev ? ` after step ${i - 1} ${JSON.stringify(unrecorded(prev))}` : ''}: its app is busy or hung; wait and continue from step ${i}, or close it${ACTION_FROZE}` }
+function frozen(w: Win, ran: number, i: number, prev: Step | undefined) { return `"${w.title}" stopped answering accessibility${prev ? ` after step ${ran} ${JSON.stringify(unrecorded(prev))}` : ''}: its app is busy or hung; wait and continue from step ${i}, or close it${ACTION_FROZE}` }
 function titles(ws: Win[]) { return ws.filter((x) => x.title && !isShell(x)).map((x) => x.title) }
 function unlisted(w: Win) { return `"${w.title}" did not answer the window list in time, so where it is now is unknown and nothing was clicked` }
 function unresponsive(app: string, w: Win) { return `app "${app}" is not answering accessibility: "${w.title}" (pid ${w.pid ?? 'unknown'}) is busy or hung; wait and retry, or close it; a launch would open a second instance${ACTION_FROZE}` }
@@ -850,7 +850,7 @@ function lone(w: Win) { return OS === 'darwin' && w.role === 'dialog' && !w.titl
 function alertIn(w: Win, under: Win) { return lone(w) && w.pid === under.pid && w.id !== under.id }
 function awaited(title: string, want: string, saw?: string) { return norm(title).includes(norm(want)) || (!!saw && title === saw) }
 async function listedSoon(want: string, ms: number, saw?: string) {
-  const hit = (ws: Win[]) => ws.some((x) => (stepPid === null || x.pid === stepPid) && awaited(x.title, want, saw))
+  const hit = (ws: Win[]) => BG && target ? (targetIn(ws), ws.some((x) => awaited(x.title, want, saw) && ours(x, ws))) : ws.some((x) => (stepPid === null || x.pid === stepPid) && awaited(x.title, want, saw))
   const k = stepWs
   return hit(await until(hit, ms, k && Date.now() - k.at < LIST_REUSE ? k.ws : undefined))
 }
