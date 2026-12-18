@@ -80,3 +80,20 @@ test('on macOS a menu toggle whose submenu is gone at the first open closes only
   assert.equal(on, true)
   assert.deepEqual([open, stray], [0, 0])
 })
+
+test('on macOS a check on an unmarked menu entry sets its mark through its menus', { skip: process.platform !== 'darwin' }, async (t) => {
+  let on = false
+  const pressed: string[] = []
+  const marked = () => tree(on).map((n) => n.id === '1/5' ? { ...n, role: on ? 'menuitemcheckbox' : 'menuitem' } : n)
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: marked() })
+    if (tool === 'desk_press') { pressed.push(String(args.id)); if (args.id === '1/5') on = !on; return '{"ok":true,"how":"action"}' }
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ check: 'Check Spelling While Typing', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(on, true)
+  assert.equal(pressed.filter((id) => id === '1/5').length, 1, pressed.join(' '))
+  assert.equal(r.trace?.[0]?.now, 'on', JSON.stringify(r))
+})

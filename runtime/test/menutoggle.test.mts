@@ -110,3 +110,84 @@ test('a Windows menu toggle read by pixels keeps the menu the plan opened and ne
   assert.deepEqual(presses, ['1/3', 'p/2'])
   assert.equal(state.on, false)
 })
+
+test('a check on a gtk menu entry that reports a plain menuitem sets it through its action, and an entry already on takes no input', { skip: process.platform !== 'linux' }, async (t) => {
+  const bin = mkdtempSync(`${tmpdir()}/gtk-`)
+  const comm = readFileSync('/proc/self/comm', 'utf8').trim()
+  writeFileSync(`${bin}/gdbus`, `#!/bin/sh
+case "$*" in
+*ListNames*) echo "(['org.freedesktop.DBus', 'org.test.${comm}'],)" ;;
+*Menus.Start*) echo "([(uint32 0, uint32 0, [{'label': <'_File'>, ':submenu': <(uint32 1, uint32 0)>}, {'label': <'_View'>, ':submenu': <(uint32 2, uint32 0)>}]), (uint32 2, uint32 0, [{'label': <'Show _Line Numbers'>, 'action': <'win.view.line-numbers'>}, {'label': <'_Word Wrap'>, 'action': <'win.document.word-wrap'>}])],)" ;;
+*Introspect*) echo "('<node><node name=\\"1\\"/></node>',)" ;;
+*Actions.Describe*document.word-wrap*) read -r state < ${bin}/state; echo "((true, signature '', [<$state>]),)" ;;
+*Actions.Describe*) echo "((true, signature '', [<false>]),)" ;;
+esac
+`, { mode: 0o755 })
+  const path = process.env.PATH
+  process.env.PATH = bin
+  t.after(() => { process.env.PATH = path; rmSync(bin, { recursive: true, force: true }) })
+  const mousepad = { id: '1.4/117', title: 'Untitled 1 - Mousepad', role: 'window', pid: process.pid, active: true, app: 'mousepad', bounds: [0, 0, 650, 514] }
+  const view = { open: false }
+  const presses: string[] = []; const keys: string[] = []
+  const entry = (ref: number, id: string, name: string, y: number) => ({ ref, id, parent: 4, depth: 3, role: 'menuitem', name, states: view.open ? ['showing', 'visible'] : ['visible'], ...(view.open ? { bounds: [280, y, 160, 22] } : {}) })
+  const nodes = () => [
+    { ref: 0, id: '1.4/117', parent: -1, depth: 0, role: 'window', name: mousepad.title, states: ['active', 'showing', 'visible'] },
+    { ref: 1, id: '1.4/9', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing', 'visible'] },
+    { ref: 2, id: '1.4/10', parent: 1, depth: 2, role: 'menu', name: 'File', states: ['showing', 'visible'], bounds: [0, 0, 40, 26] },
+    { ref: 3, id: '1.4/31', parent: 2, depth: 3, role: 'menuitem', name: 'New', states: ['visible'] },
+    { ref: 4, id: '1.4/83', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing', 'visible'], bounds: [270, 0, 48, 26] },
+    entry(5, '1.4/124', 'Show Line Numbers', 30),
+    entry(6, '1.4/125', 'Word Wrap', 56),
+  ]
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_screen') return '{"width":1280,"height":1024}'
+    if (tool === 'desk_windows') return JSON.stringify([mousepad])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: mousepad, truncated: false, nodes: nodes() })
+    if (tool === 'desk_read') return JSON.stringify(nodes().find((n) => n.id === args.id))
+    if (tool === 'desk_key') { keys.push(String(args.keys)); return '{"ok":true}' }
+    if (tool === 'desk_press') {
+      presses.push(String(args.id))
+      if (args.id === '1.4/83') view.open = !view.open
+      if (args.id === '1.4/125') { writeFileSync(`${bin}/state`, `${readFileSync(`${bin}/state`, 'utf8').trim() === 'true' ? 'false' : 'true'}\n`); view.open = false }
+      return '{"ok":true,"how":"click"}'
+    }
+    return '{"ok":true}'
+  })
+  const steps = [{ app: 'mousepad' }, { menu: 'View' }, { check: 'Word Wrap', on: true }, { verify: 'Word Wrap', on: true }]
+  for (const [before, sent, was] of [['false', ['1.4/83', '1.4/125'], 'off'], ['true', ['1.4/83'], 'on']] as const) {
+    writeFileSync(`${bin}/state`, `${before}\n`); view.open = false; presses.length = 0; keys.length = 0
+    const r = await main({ steps })
+    const row = `${before}: ${JSON.stringify(r)}`
+    assert.equal(r.ok, true, row)
+    assert.equal(r.done, 4, row)
+    assert.equal(r.trace?.[2]?.was, was, row)
+    assert.deepEqual(presses, sent, row)
+    assert.deepEqual(keys, [], row)
+    assert.equal(readFileSync(`${bin}/state`, 'utf8').trim(), 'true', row)
+  }
+})
+
+test('a check on a checkbox keeps the checkbox when a closed menu holds an entry of the same name', async (t) => {
+  const state = { on: false }
+  const presses: string[] = []
+  const box = () => ({ ref: 4, id: '1/5', parent: 0, depth: 1, role: 'checkbox', name: 'Word Wrap', states: state.on ? ['showing', 'checked'] : ['showing'], bounds: [20, 60, 120, 20] })
+  const nodes = () => [
+    { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
+    { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing'] },
+    { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 0, 40, 20] },
+    { ref: 3, id: '1/4', parent: 2, depth: 3, role: 'menuitem', name: 'Word Wrap', states: [] },
+    box(),
+  ]
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
+    if (tool === 'desk_read') return JSON.stringify(nodes().find((n) => n.id === args.id))
+    if (tool === 'desk_press') { presses.push(String(args.id)); if (args.id === '1/5') state.on = !state.on; return '{"ok":true,"how":"click"}' }
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ check: 'Word Wrap', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(presses, ['1/5'], JSON.stringify(r))
+  assert.equal(r.trace?.[0]?.now, 'on', JSON.stringify(r))
+})

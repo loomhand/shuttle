@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { daemon } from './daemon.mts'
+import { daemon, usage } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 const win = { id: '1', title: 'Untitled 1 - Mousepad', role: 'window', pid: process.pid, active: true }
@@ -23,6 +23,7 @@ async function mousepad(t: { after(fn: () => void): void }) {
     if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
     if (tool === 'desk_read') return JSON.stringify(nodes().find((n) => n.id === args.id))
     if (tool === 'desk_press') { if (args.id === '1/5') open = true; return '{"ok":true,"how":"click"}' }
+    if (tool === 'model_decide') return JSON.stringify({ answers: { pick: { choice: 'none', confidence: 0.95, probabilities: { none: 0.95 } } }, served: { model: 'm', build: null, id: null }, usage })
     if (tool.startsWith('model_')) return { text: 'model request failed: dns error', error: true }
     return '{"ok":true}'
   })
@@ -30,9 +31,9 @@ async function mousepad(t: { after(fn: () => void): void }) {
 
 test('a step that finds no element in the menu the step before opened ends soon and names that menu\'s entries', async (t) => {
   await mousepad(t)
-  const r = await main({ steps: [{ menu: 'View' }, { check: 'Word Wrap', on: true }] })
+  const r = await main({ steps: [{ menu: 'View' }, { check: 'Show Whitespace', on: true }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.equal(r.escalate?.step, 1)
-  assert.equal(r.escalate?.reason, 'no element matches "Word Wrap"; the menu "View" that step 0 opened holds menuitem "Word Wrap", menuitem "Line Numbers"; a {menu: "View > entry"} step runs one of them, and with on sets a toggle')
+  assert.equal(r.escalate?.reason, 'no element matches "Show Whitespace"; the menu "View" that step 0 opened holds menuitem "Word Wrap", menuitem "Line Numbers"; a {menu: "View > entry"} step runs one of them, and with on sets a toggle')
   assert.ok((r.trace?.[1]?.ms ?? Infinity) < 1500, JSON.stringify(r.trace))
 })
