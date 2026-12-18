@@ -12,6 +12,8 @@ test('a plan with a malformed step or an unfilled param makes no desk call', asy
   assert.match(two.escalate?.reason ?? '', /needs exactly one op/)
   const gap = await main({ steps: [{ type: '{{name}}' }] })
   assert.match(gap.escalate?.reason ?? '', /no value for \{\{name\}\}/)
+  const url = await main({ steps: [{ click: 'Pay', web: { url: 'https://x/{{page}}' } }] })
+  assert.match(url.escalate?.reason ?? '', /no value for \{\{page\}\}/)
   assert.deepEqual(calls, [])
 })
 
