@@ -20,7 +20,7 @@ test('a plan, a save and a reindex write flows, the index, the pending chain and
   assert.equal((await main({ reindex: true })).ok, true)
   const flows = process.env.SHUTTLE_FLOWS ?? ''
   for (const n of ['.runs.jsonl', '.pending.json', 'INDEX', 'saved.json']) assert.ok(existsSync(`${flows}/${n}`), n)
-  assert.ok(!existsSync(`${flows}/mousepad.json`))
+  assert.ok(!existsSync(`${flows}/mousepad-save.json`))
   const tools = process.platform !== 'darwin' || spawnSync('xcode-select', ['-p']).status === 0
   if (tools && spawnSync('git', ['--version']).status === 0) assert.ok(existsSync(`${flows}/.git`))
   if (process.platform !== 'win32') {

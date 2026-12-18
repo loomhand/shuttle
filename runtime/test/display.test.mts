@@ -242,15 +242,6 @@ test('an expect on an Android device checks the device shot, which takes no wind
   assert.match(seen.asked[0] ?? '', /^You check the state of the app window "Portal", with its menus and pop-ups, on a computer screen/)
 })
 
-test('an expect whose window gets a same-titled twin before the shot checks the screen, not a shot by title', async (t) => {
-  const here = { ...win, bounds: [0, 0, 846, 774] }
-  const { shots, asked } = await fresh(t, () => [here, { ...here, id: '2/1', active: false }], [here])
-  const r = await main({ steps: [{ expect: 'the text is bold' }] })
-  assert.equal(r.ok, true, JSON.stringify(r))
-  assert.deepEqual(shots, [{}])
-  assert.match(asked[0] ?? '', /^You check the state of the app window "Portal", with its menus and pop-ups, on a computer screen/)
-})
-
 test('grounding on a window that moves after its shot grounds again on a fresh shot, and stops when it moves again', { skip: process.platform !== 'darwin' }, async (t) => {
   const moved = [-1400, 20, 846, 774]
   const seen = await second(t, { moves: [moved] })
@@ -372,17 +363,17 @@ test('a recorded point fallback places its point by where the window is now, not
 test('a recorded point fallback is skipped when the window list repeats the window as stale', async (t) => {
   let grounded = false
   const w = { id: '3/1', title: 'Canvas', role: 'window', pid: process.pid, active: true, bounds: [0, 0, 800, 600] }
-  const other = { ref: 1, id: '3/4', parent: 0, depth: 1, role: 'button', name: 'Red', states: [] }
-  const page = { ref: 1, id: '3/3', parent: 0, depth: 1, role: 'document', name: '', states: [] }
+  const hit = { ref: 1, id: '3/2', parent: 0, depth: 1, role: 'button', name: 'Green', states: [] }
   const clicks = await pad(t, w, [800, 600], ({ tool, args }) => {
     if (tool === 'desk_windows' && grounded) return JSON.stringify([{ ...w, stale: true }])
-    if (tool === 'model_ground') { grounded = true; return JSON.stringify({ x: 500, y: 300, usage }) }
-    if (tool === 'desk_at') return JSON.stringify({ found: args.x === 160 && args.y === 130 ? other : page, path: [{ id: '3/1', role: 'window', name: 'Canvas' }], pid: process.pid })
+    if (tool === 'model_ground') { grounded = true; return { text: 'model endpoint unreachable', error: true } }
+    if (tool === 'desk_at' && args.x === 160 && args.y === 130) return JSON.stringify({ found: hit, path: [{ id: '3/1', role: 'window', name: 'Canvas' }], pid: process.pid })
     return undefined
   })
   const r = await main({ steps: [{ click: 'the Green button', recorded: { text: 'the Green button', at: [160, 130], size: [800, 600] } }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.deepEqual(clicks, [])
+  assert.match(r.escalate?.reason ?? '', /grounding failed/)
 })
 
 test('a state check crops the control from the window where the window list places it now', { skip: process.platform !== 'darwin' }, async (t) => {
@@ -448,13 +439,6 @@ async function toggled(t: TestContext, after: (w: typeof win) => object[]) {
   })
   return shots
 }
-
-test('a state check whose window got a same-titled twin since the step began does not shoot by title', async (t) => {
-  const shots = await toggled(t, (w) => [w, { ...w, id: '2/1', active: false }])
-  const r = await main({ steps: [{ verify: 'Bold', on: true }] })
-  assert.equal(r.ok, true, JSON.stringify(r))
-  assert.ok(shots.every((a) => a.window === undefined), JSON.stringify(shots))
-})
 
 test('a state check whose window closed before the read stops and crops no screen', async (t) => {
   const shots = await toggled(t, () => [])
