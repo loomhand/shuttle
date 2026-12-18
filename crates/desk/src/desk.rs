@@ -611,10 +611,10 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     }
 
     async fn call(&self, tool: &str, mut args: Value) -> Result<Value, String> {
-        if self.os == Os::Mac && args["session"] == WINDOW_SESSION && REPORT_TOOLS.contains(&tool) {
+        let window = args["session"] == WINDOW_SESSION;
+        if self.os == Os::Mac && window && REPORT_TOOLS.contains(&tool) {
             args["post_action_wait"] = "none".into();
         }
-        let window = args["session"] == WINDOW_SESSION;
         if self.os == Os::Linux && window && tool != "get_window_state" {
             lock(&self.reads).clear();
         }
@@ -1919,16 +1919,24 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         if self.bg() {
             let (to, w) = self.background_window(a.window.as_deref(), a.pid).await?;
             let _session = self.session.lock().await;
-            if let (Some(x), Some(y)) = (a.x, a.y) {
-                let point = match a.window {
-                    Some(_) => self.desk_point(&w, (x, y)).await?,
-                    None => self.inside(&w, (x, y)).await?,
-                };
-                let (lx, ly) = self.local(&w, point).await?;
-                req["x"] = lx.into();
-                req["y"] = ly.into();
-            }
-            let out = self.call("scroll", background(req, to)).await?;
+            let point = match (a.x, a.y, a.window.as_deref()) {
+                (Some(x), Some(y), Some(_)) => Some(self.desk_point(&w, (x, y)).await?),
+                (Some(x), Some(y), None) => Some(self.inside(&w, (x, y)).await?),
+                _ => None,
+            };
+            let mut retry = point.is_some();
+            let out = loop {
+                if let Some(point) = point {
+                    let ((lx, ly), cached) = self.local(&w, point).await?;
+                    retry &= cached;
+                    req["x"] = lx.into();
+                    req["y"] = ly.into();
+                }
+                match self.call("scroll", background(req.clone(), to)).await {
+                    Err(e) if retry && e.contains(WINDOW_NEVER_READ) => retry = false,
+                    done => break done?,
+                }
+            };
             return Ok(ok_with(self.unverified(&out, Some(to), false)));
         }
         let (x, y) = match (a.x, a.y) {
@@ -2072,10 +2080,17 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             } else {
                 self.inside(&w, from).await?;
             }
-            let (fx, fy) = self.local(&w, from).await?;
-            let (tx, ty) = self.local(&w, to).await?;
-            let req = json!({"from_x": fx, "from_y": fy, "to_x": tx, "to_y": ty});
-            let out = self.call("drag", background(req, target)).await?;
+            let mut retry = true;
+            let out = loop {
+                let ((fx, fy), from_cached) = self.local(&w, from).await?;
+                let ((tx, ty), to_cached) = self.local(&w, to).await?;
+                retry &= from_cached || to_cached;
+                let req = json!({"from_x": fx, "from_y": fy, "to_x": tx, "to_y": ty});
+                match self.call("drag", background(req, target)).await {
+                    Err(e) if retry && e.contains(WINDOW_NEVER_READ) => retry = false,
+                    done => break done?,
+                }
+            };
             return Ok(ok_with(self.unverified(&out, Some(target), false)));
         }
         let (mut raised, mut behind) = (false, None);
@@ -2578,8 +2593,8 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         Ok((to, w))
     }
 
-    /// The desk point `(x, y)` in the screenshot pixels of driver window `w`, which the driver reads first as for a click.
-    async fn local(&self, w: &Value, (x, y): (f64, f64)) -> Result<(f64, f64), String> {
+    /// The desk point `(x, y)` in the screenshot pixels of driver window `w`, which the driver reads first as for a click, and whether its scale was kept.
+    async fn local(&self, w: &Value, (x, y): (f64, f64)) -> Result<((f64, f64), bool), String> {
         let scale = self.scale().await?;
         let under = Under::of(w, (x / scale, y / scale)).ok_or(BACKGROUND_TARGET)?;
         let cached = self.kept((under.pid, under.id, under.bounds), false);
@@ -2588,8 +2603,11 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             None => self.pixels(&under).await?.ok_or(BACKGROUND_DESKTOP)?,
         };
         Ok((
-            (under.point.0 - under.bounds[0]) * kx,
-            (under.point.1 - under.bounds[1]) * ky,
+            (
+                (under.point.0 - under.bounds[0]) * kx,
+                (under.point.1 - under.bounds[1]) * ky,
+            ),
+            cached.is_some(),
         ))
     }
 
@@ -3251,7 +3269,6 @@ struct Held {
     holders: HashSet<String>,
 }
 
-#[derive(Clone, Copy)]
 struct Read {
     bounds: [f64; 4],
     k: (f64, f64),
@@ -6676,21 +6693,34 @@ pub(crate) mod tests {
         let driver = Duo::new();
         let desk = Desk::new(|| Ok(notepad()), driver.clone(), Os::Mac).background(true);
         alternate(&desk, &driver, "scroll").await;
-        let (reads, landed) = (driver.reads(), driver.landed().len());
+        let reads = driver.reads();
         driver.forget();
-        let scroll = json!({"direction": "down", "x": 400.0, "y": 300.0, "window": "abD"});
-        let err = desk.run("desk_scroll", scroll.clone()).await.unwrap_err();
-        assert!(err.contains(WINDOW_NEVER_READ), "{err}");
-        assert_eq!(
-            (driver.reads() - reads, driver.landed().len() - landed),
-            (0, 0),
-            "refused scroll"
-        );
-        desk.run("desk_scroll", scroll).await.unwrap();
+        desk.run(
+            "desk_scroll",
+            json!({"direction": "down", "x": 400.0, "y": 300.0, "window": "abD"}),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             (driver.reads() - reads, driver.landed().last()),
             (1, Some(&(1100.0, 150.0))),
-            "second scroll"
+            "scroll"
+        );
+        let reads = driver.reads();
+        desk.run("desk_click", json!({"x": 300.0, "y": 200.0}))
+            .await
+            .unwrap();
+        driver.forget();
+        desk.run(
+            "desk_drag",
+            json!({"x": 300.0, "y": 200.0, "to_x": 500.0, "to_y": 200.0, "pid": 7}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (driver.reads() - reads, driver.sent("drag").len()),
+            (2, 2),
+            "drag"
         );
     }
 
