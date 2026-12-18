@@ -172,6 +172,7 @@ let picked: Win[] = []
 let atStart = new Set<string>()
 let aimed = false
 let deadline = 0
+let missBy = Infinity
 let sealStep = (): void => {}
 
 export async function main(p: Params): Promise<Result> {
@@ -241,6 +242,7 @@ async function perform(p: Params): Promise<Result> {
   for (const [i, planned] of plan.entries()) {
     if (i < (p.start ?? 0)) continue
     const s = fill(planned, params); T = {}; ifShown = !!s.if_shown; const rec: Rec = { i, op: ops(s)[0] }
+    missBy = s.window && !s.wait && plan.slice(p.start ?? 0, i).every((x) => !!(x.wait || x.verify || x.expect)) ? t0 + OPENING : Infinity
     const ts = Date.now(); const calls = desk.served.length
     try {
       let { ws, at: since } = i === (p.start ?? 0) ? { ws: ws0, at: at0 } : await afterSettle(); let f = BG ? frontOf(ws) : desk.front(ws)
@@ -798,6 +800,7 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
     const ws = picked = await desk.windows(); const w = frontOf(ws); const open = to?.pid != null && ws.some((x) => x.pid === to.pid)
     const alive = !!to && ws.some((x) => x.id === to.id && x.pid === to.pid)
     if (w && (w.id === to?.id || (!alive && awaited(w.title, want, saw) && (!open || w.pid === to.pid)))) return found(w, t0)
+    if (Date.now() > missBy && !ws.some((x) => awaited(x.title, want, saw))) { tick('wait', t0); throw new Surprise(`no window "${want}" is open, and no earlier step of this plan opens one; nothing was sent`, await seen()) }
     if (BG) {
       const t = target
       const hits = ws.filter((x) => awaited(x.title, want, saw) && (!ifShown || !t || ours(x, ws))); const own = hits.filter((x) => x.pid === t?.pid)
