@@ -120,7 +120,17 @@ fn builtins() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "steps": {"type": "array", "items": {"type": "object"}, "description": "The plan, one op per step"},
+                    "steps": {"type": "array", "items": {"type": "object", "properties": {
+                        "wait": {"type": "string", "description": "A window title to wait for"},
+                        "menu": {"type": "string", "description": "A menu path joined by >"},
+                        "check": {"type": "string", "description": "A toggle or menu toggle to set"},
+                        "on": {"type": "boolean", "description": "The state check sets or verify reads"},
+                        "set": {"type": "string", "description": "A field to set to value"},
+                        "value": {"type": "string", "description": "The text set types or verify reads"},
+                        "verify": {"type": "string", "description": "An element to read back"},
+                        "timeout_ms": {"type": "integer", "description": "How long verify re-reads or if_shown waits"},
+                        "window": {"type": "string", "description": "The title of the window the step acts in"}
+                    }}, "description": "The plan, one op per step"},
                     "flow": {"type": "string", "description": "Replay this saved flow instead of steps"},
                     "params": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Values for the {{name}} slots"},
                     "save": {"type": "string", "description": "Flow name for this plan"},
@@ -320,6 +330,30 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_gui_plan_steps_name_their_ops_and_keep_other_fields_open() {
+        let tools = list(&Plugins::default());
+        let step = &tools["tools"][0]["inputSchema"]["properties"]["steps"]["items"];
+        assert_eq!(tools["tools"][0]["name"], "gui_plan");
+        for op in [
+            "wait",
+            "menu",
+            "check",
+            "on",
+            "set",
+            "value",
+            "verify",
+            "timeout_ms",
+            "window",
+        ] {
+            assert!(
+                step["properties"][op]["description"].is_string(),
+                "{op}: {step}"
+            );
+        }
+        assert!(step.get("additionalProperties").is_none(), "{step}");
     }
 
     #[test]
