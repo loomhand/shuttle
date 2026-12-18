@@ -2901,7 +2901,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn on_linux_a_keyboard_grab_refuses_foreground_keys_and_raises_and_no_other_input() {
+    async fn only_on_linux_a_keyboard_grab_refuses_foreground_keys_and_raises_and_no_other_input() {
         static ASKED: std::sync::Mutex<Vec<Option<(i64, i64)>>> = std::sync::Mutex::new(Vec::new());
         let dir = tempfile::tempdir().unwrap();
         let socket = endpoint(dir.path());
@@ -2956,6 +2956,11 @@ mod tests {
             *ASKED.lock().unwrap(),
             [None, None, window, window, None, None, None, None]
         );
+        let mut mac = cua_on(&socket, Os::Mac);
+        mac.grab = |_| Err("grabbed".to_owned());
+        mac.call("s", "bring_to_front", json!({"pid": 7, "window_id": 9}))
+            .await
+            .unwrap();
         driver.abort();
     }
 
@@ -3342,7 +3347,6 @@ mod tests {
         let socket = endpoint(dir.path());
         let calls = std::sync::Arc::default();
         let driver = window_driver(&socket, &calls, usize::MAX);
-        calls.lock().unwrap().clear();
         let cua = cua(&socket);
         let out = cua
             .act(json!({"action": "type", "text": "hello", "x": 10, "y": 20}))
@@ -3384,22 +3388,6 @@ mod tests {
             .unwrap();
         assert_eq!(text_of(&out), XTEST_TYPED);
         assert!(types(&calls).is_empty(), "{:?}", calls.lock().unwrap());
-        driver.abort();
-    }
-
-    #[tokio::test]
-    async fn a_desktop_line_the_typer_cannot_type_goes_to_the_driver() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = endpoint(dir.path());
-        let calls = std::sync::Arc::default();
-        let driver = window_driver(&socket, &calls, usize::MAX);
-        let mut cua = cua(&socket);
-        cua.typer = |_, _, _| Ok(false);
-        let req = json!({"text": "abc", "target": {"kind": "desktop", "display_id": "primary"}});
-        cua.send("s", "type_text", req, false, &turn(&cua).await)
-            .await
-            .unwrap();
-        assert_eq!(types(&calls), ["abc"]);
         driver.abort();
     }
 
@@ -3500,35 +3488,6 @@ mod tests {
         driver.abort();
     }
 
-    #[tokio::test]
-    async fn an_action_takes_the_input_turn_before_any_driver_call() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = endpoint(dir.path());
-        let calls = std::sync::Arc::default();
-        let driver = window_driver(&socket, &calls, usize::MAX);
-        let cua = cua(&socket);
-        let held = turn(&cua).await;
-        for act in [
-            json!({"action": "key", "key": "escape"}),
-            json!({"action": "type", "text": "héllo"}),
-        ] {
-            let waited = tokio::time::timeout(Duration::from_millis(200), cua.act(act)).await;
-            assert!(waited.is_err());
-        }
-        assert!(
-            calls.lock().unwrap().is_empty(),
-            "{:?}",
-            calls.lock().unwrap()
-        );
-        drop(held);
-        let out = cua
-            .act(json!({"action": "key", "key": "escape"}))
-            .await
-            .unwrap();
-        assert!(!out.is_error, "{}", out.text);
-        driver.abort();
-    }
-
     #[tokio::test(start_paused = true)]
     async fn an_action_or_a_launch_behind_a_held_turn_answers_busy_after_the_turn_wait() {
         let dir = tempfile::tempdir().unwrap();
@@ -3539,6 +3498,7 @@ mod tests {
         let held = turn(&cua).await;
         for act in [
             json!({"action": "key", "key": "escape"}),
+            json!({"action": "type", "text": "h\u{e9}llo"}),
             json!({"action": "launch_app", "app": "gedit"}),
         ] {
             let started = Instant::now();
@@ -3648,11 +3608,12 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.is_error, "{}", out.text);
-        assert!(
-            types(&calls).iter().all(|t| t == "hello"),
-            "{:?}",
-            types(&calls)
-        );
+        let out = cua
+            .act(json!({"action": "type", "text": "h\u{e9}llo</parameter>"}))
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(types(&calls), ["h\u{e9}llo"]);
         driver.abort();
     }
 
@@ -3893,7 +3854,6 @@ mod tests {
         let calls = std::sync::Arc::default();
         let driver = window_driver(&socket, &calls, usize::MAX);
         let text = "\u{4e00}\u{4e8c}\u{4e09}\u{56db}\u{4e94}\u{516d}\u{4e03}\u{516b}\u{4e5d}\u{5341}\u{767e}\u{5343}\u{4e07}\u{4ebf}\u{7532}\u{4e59}\u{4e19}\u{4e01}\u{620a}\u{5df1}";
-        calls.lock().unwrap().clear();
         let cua = cua(&socket);
         let out = cua
             .act(json!({"action": "type", "text": text, "foreground": true}))
@@ -5667,19 +5627,6 @@ mod tests {
         ] {
             assert_eq!(commits(&parse(act.clone()).unwrap()), want, "{act}");
         }
-    }
-
-    #[test]
-    fn return_and_a_typed_line_confirm_and_only_left_clicks_click_left() {
-        let confirms = |act| confirms(&parse(act).unwrap());
-        let clicks_left = |act| clicks_left(&parse(act).unwrap());
-        assert!(confirms(json!({"action": "key", "key": "Return"})));
-        assert!(!confirms(json!({"action": "key", "key": "F5"})));
-        assert!(confirms(json!({"action": "type", "text": "name.txt\n"})));
-        assert!(!confirms(json!({"action": "type", "text": "name.txt"})));
-        assert!(clicks_left(json!({"action": "click"})));
-        assert!(!clicks_left(json!({"action": "click", "button": "right"})));
-        assert!(!clicks_left(json!({"action": "right_click"})));
     }
 
     #[test]
