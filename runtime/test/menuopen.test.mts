@@ -7,8 +7,8 @@ import { main } from '../lib/gui_plan.mts'
 const win = { id: '1', title: 'Untitled 1 - Mousepad', role: 'window', pid: process.pid, active: true }
 
 async function mousepad(t: { after(fn: () => void): void }) {
-  const state = { open: false }
-  const shown = () => state.open ? ['showing'] : []
+  let open = false
+  const shown = () => open ? ['showing'] : []
   const nodes = () => [
     { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
     { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing'] },
@@ -22,7 +22,7 @@ async function mousepad(t: { after(fn: () => void): void }) {
     if (tool === 'desk_windows') return JSON.stringify([win])
     if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
     if (tool === 'desk_read') return JSON.stringify(nodes().find((n) => n.id === args.id))
-    if (tool === 'desk_press') { if (args.id === '1/5') state.open = true; return '{"ok":true,"how":"click"}' }
+    if (tool === 'desk_press') { if (args.id === '1/5') open = true; return '{"ok":true,"how":"click"}' }
     if (tool.startsWith('model_')) return { text: 'model request failed: dns error', error: true }
     return '{"ok":true}'
   })

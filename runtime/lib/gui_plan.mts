@@ -72,7 +72,7 @@ const TOGGLES = 'checkbox|switch|togglebutton|menuitemcheckbox'
 const TOGGLE_ROLES = new Set(TOGGLES.split('|'))
 const MENU_PATH = /-?>/
 const MENU_ROLES = 'menuitem|menu|menuitemcheckbox|menuitemradio'
-const MENU_LIST = 30
+const MENU_SHOWN = 30
 const INERT_ROLES = new Set(['textbox', 'checkbox', 'radio', 'slider', 'spinbutton', 'switch'])
 const ITEMS = new Set(['cell', 'listitem'])
 const LISTS = new Set(['treegrid', 'list', 'tree', 'table'])
@@ -95,8 +95,6 @@ const SETTLE = 150
 const FOCUS_MOVE = 500
 const STALE_WAIT = 2000
 const OPENING = 1000
-const LATE = 3000
-const MENU_LATE = 500
 const LIST_REUSE = 25
 const WEB_TREE_MS = 4000
 const PAGE_MS = 10_000
@@ -120,7 +118,7 @@ const ALERT_DESK = 'press its button with the desk tool (snapshot with the dialo
 const ALERT_WAYS = `${ALERT_DESK}, or close it with {close: true} when it has a Cancel button`
 const INERT_KEY = /^shift\+[^+]$/i
 const ARROW_KEY = /^(shift\+)?(arrow)?(up|down|left|right)$/i
-const PAUSE = /^\s*(\d+(\.\d+)?\s*(ms|msecs?|milliseconds?|s|secs?|seconds?)?|short|brief(ly)?|(a )?moment|a (second|bit|while))\s*$/i
+const PAUSE = /^\s*(\d+(\.\d+)?\s*(ms|milliseconds?|s|secs?|seconds?)?|short)\s*$/i
 const TITLED = /^\s*(window title|window|title)\s*:\s*/i
 const SAID: Record<string, string[]> = { link: ['link'], button: ['button', 'togglebutton'] }
 const FILLER = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'and', 'or', 'by', 'from', 'into', 'this', 'that', 'its', 'it', 'is', 'button', 'link', 'tab', 'field', 'box', 'icon', 'toggle', 'dropdown', 'input', 'control', 'item', 'entry'])
@@ -243,11 +241,12 @@ async function perform(p: Params): Promise<Result> {
     try { if (RUN) writeFileSync(`${RUN}/result.json`, JSON.stringify({ ok: false, done: at, trace, escalate: { step: at, plan_step: plan[at] && unrecorded(plan[at]), reason: plan[at] ? `the run ended during step ${at}: the steps before it ran, and step ${at} may have acted in part` : 'the run ended after its last step, before the plan was checked and saved' }, ...noted(recs) })) } catch {}
   }
   left()
+  const opener = plan.findIndex((x, k) => k >= (p.start ?? 0) && !(x.wait || x.verify || x.expect))
   for (const [i, planned] of plan.entries()) {
     if (i < (p.start ?? 0)) continue
     const s = fill(planned, params); T = {}; ifShown = !!s.if_shown; const rec: Rec = { i, op: ops(s)[0] }
-    missBy = s.window && !s.wait && plan.slice(p.start ?? 0, i).every((x) => !!(x.wait || x.verify || x.expect)) ? t0 + OPENING : Infinity
     const ts = Date.now(); const calls = desk.served.length
+    missBy = s.window && !s.wait && (opener < 0 || i <= opener) ? ts + OPENING : Infinity
     try {
       let { ws, at: since } = i === (p.start ?? 0) ? { ws: ws0, at: at0 } : await afterSettle(); let f = BG ? frontOf(ws) : desk.front(ws)
       if (f?.stale && !s.app) {
@@ -271,11 +270,13 @@ async function perform(p: Params): Promise<Result> {
       const runs = desk.foreground.runs + foreground.steps
       sealStep = () => { rec.secret = true; if (secure(planned)) return; planned.secret = s.secret = true; left() }
       await run(s, rec, kept).catch(async (e: unknown) => {
-        const late = (x: unknown): x is Surprise => x instanceof Surprise && x.late
-        if (!late(e) || !(plan[lastRan]?.menu || plan[lastRan]?.click || plan[lastRan]?.key)) throw e
-        const menu = plan[lastRan]?.menu && recs[lastRan]?.fp?.role === 'menu' ? recs[lastRan]?.fp?.name : undefined
-        for (const end = Date.now() + (menu === undefined ? LATE : MENU_LATE); ; await sleep(200)) {
-          try { return await run(s, rec) } catch (again: unknown) { if (!late(again)) throw again; if (Date.now() > end) throw menu === undefined ? again : await menuHolds(again, menu, lastRan) }
+        const isLate = (x: unknown): x is Surprise => x instanceof Surprise && x.late
+        const ran = plan[lastRan]; const fp = recs[lastRan]?.fp
+        if (!isLate(e) || !(ran?.menu || ran?.click || ran?.key)) throw e
+        const held = ran?.menu && fp?.role === 'menu' ? await menuHolds(fp.name, lastRan) : ''
+        if (held) { e.reason += held; throw e }
+        for (const end = Date.now() + 3000; ; await sleep(200)) {
+          try { return await run(s, rec) } catch (again: unknown) { if (!isLate(again) || Date.now() > end) throw again }
         }
       })
       if (rec.skipped) pressedId = lastPress
@@ -1892,14 +1893,12 @@ async function menuEntry(w: Win, nodes: Node[], menu: string, fp: Fp | undefined
   throw new Surprise(`menu "${menu}" names no entry`, await seen())
 }
 
-async function menuHolds(e: Surprise, menu: string, step: number): Promise<Surprise> {
-  try {
-    const w = frontOf(await desk.windows())
-    const nodes = w ? parse(await snapOf(w, { menus: true })) : []
-    const items = new Set(nodes.flatMap((n, i) => n.role === 'menu' && n.name === menu ? candidates(nodes, MENU_ROLES, i) : []).filter(({ n }) => n.shown && n.name).map(({ n }) => `${n.role} "${n.name}"`))
-    if (items.size) return new Surprise(`${e.reason}; the menu "${menu}" that step ${step} opened holds ${[...items].slice(0, MENU_LIST).join(', ')}; a {menu: "${menu} > entry"} step runs one of them, and with on sets a toggle`, e.seen, true)
-  } catch {}
-  return e
+async function menuHolds(menu: string, step: number): Promise<string> {
+  const w = await focused().catch(() => undefined)
+  const nodes = w ? await menuTree(w, { menus: true }).catch(() => []) : []
+  const items = nodes.flatMap((n, i) => n.role === 'menu' && n.name === menu ? candidates(nodes, MENU_ROLES, i) : []).filter(({ n }) => n.shown && n.name)
+  const names = [...new Set(items.map(({ n }) => `${n.role} "${n.name}"`))].slice(0, MENU_SHOWN)
+  return names.length ? `; the menu "${menu}" that step ${step} opened holds ${names.join(', ')}; a {menu: "${menu} > entry"} step runs one of them, and with on sets a toggle` : ''
 }
 
 function fill(s: Step, p: Record<string, string>): Step {

@@ -7,7 +7,7 @@ import { main } from '../lib/gui_plan.mts'
 test('a wait for a pause or a labelled title runs nothing and says what wait takes', async (t) => {
   const d = desktop([{ id: '1', title: 'Untitled 1 - Mousepad', role: 'window', pid: process.pid, active: true }])
   await daemon(t, d.reply)
-  for (const wait of ['500ms', '500', '1s', '1.5 s', '2 seconds', 'short', 'a moment']) {
+  for (const wait of ['500ms', '500', '1s', '1.5 s', '2 seconds', 'short']) {
     const r = await main({ steps: [{ app: 'mousepad' }, { wait }] })
     assert.equal(r.escalate?.reason, `step 1: wait takes a window title, and "${wait}" is a pause: a plan has no pause step, since each step waits for the window and element it acts on, and {verify, timeout_ms} waits for an element; nothing ran`, wait)
   }

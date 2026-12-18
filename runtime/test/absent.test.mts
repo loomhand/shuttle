@@ -6,14 +6,14 @@ import type { W } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 const doc = (active: boolean): W => ({ id: '1', title: '*Untitled 1 - Mousepad', role: 'window', pid: process.pid, active })
-const dialog = (): W => ({ id: '2', title: 'Save As', role: 'dialog', pid: process.pid, active: true })
+const dialog: W = { id: '2', title: 'Save As', role: 'dialog', pid: process.pid, active: true }
 
 async function mousepad(t: { after(fn: () => void): void }, o: { at?: number; afterKey?: number }) {
   const keys: unknown[] = []
   let at = o.at ?? Infinity
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_key') { keys.push(args.keys); if (o.afterKey !== undefined && at === Infinity) at = Date.now() + o.afterKey }
-    const ws = Date.now() >= at ? [doc(false), dialog()] : [doc(true)]
+    const ws = Date.now() >= at ? [doc(false), dialog] : [doc(true)]
     const w = ws.find((x) => x.active) ?? doc(true)
     if (tool === 'desk_windows') return JSON.stringify(ws)
     if (tool === 'desk_snapshot') return JSON.stringify({ window: w, truncated: false, nodes: [{ ref: 0, id: `${w.id}/1`, parent: -1, depth: 0, role: w.role, name: w.title, states: ['showing'] }] })
