@@ -282,8 +282,8 @@ async function perform(p: Params): Promise<Result> {
         const isLate = (x: unknown): x is Surprise => x instanceof Surprise && x.late
         const ran = plan[lastRan]; const fp = recs[lastRan]?.fp
         if (!isLate(e) || !(ran?.menu || ran?.click || ran?.key)) throw e
-        const held = ran?.menu && fp?.role === 'menu' ? await menuHolds(fp.name, lastRan) : ''
-        if (held) { e.reason += held; throw e }
+        const hint = ran?.menu && fp?.role === 'menu' ? await menuHolds(fp.name, lastRan) : ''
+        if (hint) { e.reason += hint; throw e }
         for (const end = Date.now() + 3000; ; await sleep(200)) {
           try { return await run(s, rec) } catch (again: unknown) { if (!isLate(again) || Date.now() > end) throw again }
         }
