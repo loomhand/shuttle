@@ -71,6 +71,8 @@ const ACTIVE = new Set(['button', 'checkbox', 'menuitem', 'menu', 'tab', 'textbo
 const TOGGLES = 'checkbox|switch|togglebutton|menuitemcheckbox'
 const TOGGLE_ROLES = new Set(TOGGLES.split('|'))
 const MENU_PATH = /-?>/
+const MENU_ROLES = 'menuitem|menu|menuitemcheckbox|menuitemradio'
+const MENU_LIST = 30
 const INERT_ROLES = new Set(['textbox', 'checkbox', 'radio', 'slider', 'spinbutton', 'switch'])
 const ITEMS = new Set(['cell', 'listitem'])
 const LISTS = new Set(['treegrid', 'list', 'tree', 'table'])
@@ -93,6 +95,8 @@ const SETTLE = 150
 const FOCUS_MOVE = 500
 const STALE_WAIT = 2000
 const OPENING = 1000
+const LATE = 3000
+const MENU_LATE = 500
 const LIST_REUSE = 25
 const WEB_TREE_MS = 4000
 const PAGE_MS = 10_000
@@ -267,10 +271,11 @@ async function perform(p: Params): Promise<Result> {
       const runs = desk.foreground.runs + foreground.steps
       sealStep = () => { rec.secret = true; if (secure(planned)) return; planned.secret = s.secret = true; left() }
       await run(s, rec, kept).catch(async (e: unknown) => {
-        const late = (x: unknown) => x instanceof Surprise && x.late
+        const late = (x: unknown): x is Surprise => x instanceof Surprise && x.late
         if (!late(e) || !(plan[lastRan]?.menu || plan[lastRan]?.click || plan[lastRan]?.key)) throw e
-        for (const end = Date.now() + 3000; ; await sleep(200)) {
-          try { return await run(s, rec) } catch (again: unknown) { if (!late(again) || Date.now() > end) throw again }
+        const menu = plan[lastRan]?.menu && recs[lastRan]?.fp?.role === 'menu' ? recs[lastRan]?.fp?.name : undefined
+        for (const end = Date.now() + (menu === undefined ? LATE : MENU_LATE); ; await sleep(200)) {
+          try { return await run(s, rec) } catch (again: unknown) { if (!late(again)) throw again; if (Date.now() > end) throw menu === undefined ? again : await menuHolds(again, menu, lastRan) }
         }
       })
       if (rec.skipped) pressedId = lastPress
@@ -1876,7 +1881,7 @@ async function menuEntry(w: Win, nodes: Node[], menu: string, fp: Fp | undefined
     }
     hit = (k === 0 && role ? barMenu(nodes, part) : null) ?? await soft(part, role, within) ?? (role ? await soft(part, undefined, within) : null)
     if (!hit) {
-      const leaf = await resolve(nodes, parts.at(-1) ?? part, 'menuitem|menu|menuitemcheckbox|menuitemradio', undefined, 0.5, undefined, false)
+      const leaf = await resolve(nodes, parts.at(-1) ?? part, MENU_ROLES, undefined, 0.5, undefined, false)
       if (leaf?.how !== 'ax') throw new Surprise(`menu entry "${part}" not found`, await seen())
       rec.how = 'ax-anywhere'; rec.path = menus(nodes, leaf.n.parent).map((q) => q.name).reverse()
       return { hit: leaf, nodes }
@@ -1885,6 +1890,16 @@ async function menuEntry(w: Win, nodes: Node[], menu: string, fp: Fp | undefined
     if (k === parts.length - 1) return { hit, nodes }
   }
   throw new Surprise(`menu "${menu}" names no entry`, await seen())
+}
+
+async function menuHolds(e: Surprise, menu: string, step: number): Promise<Surprise> {
+  try {
+    const w = frontOf(await desk.windows())
+    const nodes = w ? parse(await snapOf(w, { menus: true })) : []
+    const items = new Set(nodes.flatMap((n, i) => n.role === 'menu' && n.name === menu ? candidates(nodes, MENU_ROLES, i) : []).filter(({ n }) => n.shown && n.name).map(({ n }) => `${n.role} "${n.name}"`))
+    if (items.size) return new Surprise(`${e.reason}; the menu "${menu}" that step ${step} opened holds ${[...items].slice(0, MENU_LIST).join(', ')}; a {menu: "${menu} > entry"} step runs one of them, and with on sets a toggle`, e.seen, true)
+  } catch {}
+  return e
 }
 
 function fill(s: Step, p: Record<string, string>): Step {
