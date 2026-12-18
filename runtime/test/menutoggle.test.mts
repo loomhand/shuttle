@@ -221,3 +221,45 @@ test('a check on a checkbox keeps the checkbox when a closed menu holds an entry
   assert.deepEqual(presses, ['1/5'], JSON.stringify(r))
   assert.equal(r.trace?.[0]?.now, 'on', JSON.stringify(r))
 })
+
+test('a check on a gtk menu entry in a closed submenu of the open menu that is already on closes the open menu', { skip: process.platform !== 'linux' }, async (t) => {
+  const bin = mkdtempSync(`${tmpdir()}/gtk-`)
+  const comm = readFileSync('/proc/self/comm', 'utf8').trim()
+  writeFileSync(`${bin}/gdbus`, `#!/bin/sh
+case "$*" in
+*ListNames*) echo "(['org.freedesktop.DBus', 'org.test.${comm}'],)" ;;
+*Menus.Start*) echo "([(uint32 0, uint32 0, [{'label': <'_View'>, ':submenu': <(uint32 1, uint32 0)>}]), (uint32 1, uint32 0, [{'label': <'_Document'>, ':submenu': <(uint32 2, uint32 0)>}]), (uint32 2, uint32 0, [{'label': <'_Word Wrap'>, 'action': <'win.document.word-wrap'>}])],)" ;;
+*Introspect*) echo "('<node><node name=\\"1\\"/></node>',)" ;;
+*Actions.Describe*) echo "((true, signature '', [<true>]),)" ;;
+esac
+`, { mode: 0o755 })
+  const path = process.env.PATH
+  process.env.PATH = bin
+  t.after(() => { process.env.PATH = path; rmSync(bin, { recursive: true, force: true }) })
+  const mousepad = { id: '1.4/117', title: 'Untitled 1 - Mousepad', role: 'window', pid: process.pid, active: true, app: 'mousepad', bounds: [0, 0, 650, 514] }
+  let open = false
+  const presses: string[] = []; const keys: string[] = []
+  const shown = () => open ? ['showing', 'visible'] : ['visible']
+  const nodes = () => [
+    { ref: 0, id: '1.4/117', parent: -1, depth: 0, role: 'window', name: mousepad.title, states: ['active', 'showing', 'visible'] },
+    { ref: 1, id: '1.4/9', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing', 'visible'] },
+    { ref: 2, id: '1.4/83', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing', 'visible'], bounds: [270, 0, 48, 26] },
+    { ref: 3, id: '1.4/90', parent: 2, depth: 3, role: 'menu', name: 'Document', states: shown(), ...(open ? { bounds: [280, 30, 160, 22] } : {}) },
+    { ref: 4, id: '1.4/125', parent: 3, depth: 4, role: 'menuitem', name: 'Word Wrap', states: ['visible'] },
+  ]
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_screen') return '{"width":1280,"height":1024}'
+    if (tool === 'desk_windows') return JSON.stringify([mousepad])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: mousepad, truncated: false, nodes: nodes() })
+    if (tool === 'desk_read') return JSON.stringify(nodes().find((n) => n.id === args.id))
+    if (tool === 'desk_key') { keys.push(String(args.keys)); if (args.keys === 'Escape') open = false; return '{"ok":true}' }
+    if (tool === 'desk_press') { presses.push(String(args.id)); if (args.id === '1.4/83') open = !open; return '{"ok":true,"how":"click"}' }
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ app: 'mousepad' }, { menu: 'View' }, { check: 'Word Wrap', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(r.trace?.[2]?.was, 'on', JSON.stringify(r))
+  assert.deepEqual(presses, ['1.4/83'], JSON.stringify(r))
+  assert.deepEqual(keys, ['Escape'], JSON.stringify(r))
+  assert.equal(open, false, JSON.stringify(r))
+})

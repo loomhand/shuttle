@@ -1522,9 +1522,9 @@ async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec
   const opened = rec.opened ?? 0
   if (BG && (!AUTO || opened)) { for (let k = 0; k < opened; k++) await desk.key('Escape', at(w)); throw new Surprise(`the state of "${hit.n.name}" needs a look at the screen: ${NO_PIXELS}`, await seen()) }
   if (BG) await front(w)
-  if (!opened) for (const q of chain) { await act(q); await sleep(120) }
+  for (const q of chain.slice(opened)) { await act(q); await sleep(120) }
   const was = await cropState(hit.n); rec.was = was; rec.state = 'vision'
-  if (was === on) { for (let k = 0; k < (opened || chain.length); k++) await desk.key('Escape', at(w)); rec.noop = true; return }
+  if (was === on) { for (let k = 0; k < chain.length; k++) await desk.key('Escape', at(w)); rec.noop = true; return }
   await act(hit.n); await settle(w.title); rec.caveat = TOGGLE_UNREAD
 }
 
@@ -1837,7 +1837,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     if (read) await replaced(nodes, read, before); else if (inert(nodes, hit.n, tree.snap.nodes[hit.i])) rec.inert = true; else await settle(w.title)
     return
   }
-  if (s.check) { if (hit.n.role !== 'menuitem') { await setState(s, hit, rec, w); return } if (hit.n.shown) rec.opened = menus(nodes, hit.n.parent).length; await menuToggle(w, nodes, hit, s.on ?? true, rec); return }
+  if (s.check) { if (hit.n.role !== 'menuitem') { await setState(s, hit, rec, w); return } rec.opened = menus(nodes, hit.n.parent).filter((q) => nodes.some((c) => c.shown && nodes[c.parent] === q)).length; await menuToggle(w, nodes, hit, s.on ?? true, rec); return }
   const raw = s.value
   if (raw === undefined) throw new Surprise(`set "${target}" needs a value`, await seen())
   const guarded = !!tree.snap.nodes[hit.i]?.states.includes('protected')

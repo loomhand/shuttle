@@ -128,7 +128,7 @@ fn builtins() -> Value {
                         "set": {"type": "string", "description": "A field to set to value"},
                         "value": {"type": "string", "description": "The text set types or verify reads"},
                         "verify": {"type": "string", "description": "An element to read back"},
-                        "timeout_ms": {"type": "integer", "description": "How long verify re-reads or if_shown waits"},
+                        "timeout_ms": {"type": "integer", "description": "How long a wait or after waits for its window (default 5000), verify re-reads, or if_shown waits (default 1000)"},
                         "window": {"type": "string", "description": "The title of the window the step acts in"}
                     }}, "description": "The plan, one op per step"},
                     "flow": {"type": "string", "description": "Replay this saved flow instead of steps"},

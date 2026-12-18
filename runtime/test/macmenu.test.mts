@@ -87,7 +87,7 @@ test('on macOS a check on an unmarked menu entry sets its mark through its menus
   const marked = () => tree(on).map((n) => n.id === '1/5' ? { ...n, role: on ? 'menuitemcheckbox' : 'menuitem' } : n)
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_windows') return JSON.stringify([win])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: marked() })
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: args.menus ? marked() : marked().slice(0, 1) })
     if (tool === 'desk_press') { pressed.push(String(args.id)); if (args.id === '1/5') on = !on; return '{"ok":true,"how":"action"}' }
     return '{"ok":true}'
   })
