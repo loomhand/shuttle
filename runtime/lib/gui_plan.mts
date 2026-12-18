@@ -1923,16 +1923,19 @@ function templated(steps: Step[], params: Record<string, string>) {
       ...(/[\\/]/.test(x) && base.length > 2 ? [{ n, x: base, to: `{{${n}:base}}`, whole: false }] : []),
     ]
   }).sort((a, b) => b.x.length - a.x.length || Number(b.whole) - Number(a.whole))
-  for (const t of out) for (const k of ['wait', 'expect', 'verify', 'window', 'after', 'url'] as const) {
-    let v = t[k]; if (!v) continue
-    const matched = new Set<string>()
+  const named = (text: string) => {
+    let v = text; const matched = new Set<string>()
     for (const { n, x, to, whole } of pieces) {
       if (!whole && matched.has(n)) continue
       const next = outside(v, x, to)
       if (whole && next !== v) matched.add(n)
       v = next
     }
-    t[k] = v
+    return v
+  }
+  for (const t of out) {
+    for (const k of ['wait', 'expect', 'verify', 'window', 'after', 'url'] as const) { const v = t[k]; if (v) t[k] = named(v) }
+    if (t.web?.url) t.web = { ...t.web, url: named(t.web.url) }
   }
   return { steps: out, params: unsecret(out, p) }
 }
