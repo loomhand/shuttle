@@ -1070,13 +1070,13 @@ pub fn typing() -> (Option<u32>, bool) {
         .and_then(pid)
         .and_then(|p| u32::try_from(p).ok())
         .or_else(front_app);
-    let secure = secure_input();
-    let field = focused.is_some_and(|f| {
-        [attr(&f, "AXSubrole"), attr(&f, "AXRole")]
-            .into_iter()
-            .any(|a| string(a) == "AXSecureTextField")
-    });
-    (pid, secure || field)
+    let secure = secure_input()
+        || focused.is_some_and(|f| {
+            values::<2>(&names(FIELD_ATTRS), &f)
+                .into_iter()
+                .any(|a| string(a) == "AXSecureTextField")
+        });
+    (pid, secure)
 }
 
 pub fn focused() -> Option<Focused> {
