@@ -43,6 +43,34 @@ test('an if_shown step whose window is listed runs in it', async (t) => {
   assert.equal(r.trace?.[0]?.skipped, undefined, JSON.stringify(r.trace))
 })
 
+test('an if_shown click pinned to the window a shortcut went to reads it after the question the shortcut opens inside it', async (t) => {
+  const np: W = { id: '42-1', title: '*notes - Notepad', role: 'window', pid: process.pid, active: true }
+  const el = (parent: number, role: string, name: string, more: object = {}) => ({ parent, role, name, states: ['showing'], ...more })
+  const question = [
+    el(0, 'window', 'Popup'), el(0, 'dialog', 'Notepad'), el(2, 'text', 'Notepad'), el(2, 'text', 'Do you want to save changes to notes.txt?'),
+    el(2, 'button', 'Save', { states: ['focusable', 'focused', 'showing'], bounds: [114, 212, 96, 32] }), el(5, 'text', 'Save'),
+    el(2, 'button', 'Don\'t save', { states: ['focusable', 'showing'], bounds: [218, 212, 96, 32] }), el(7, 'text', 'Don\'t save'),
+    el(2, 'button', 'Cancel', { states: ['focusable', 'showing'], bounds: [322, 212, 96, 32] }), el(9, 'text', 'Cancel'),
+  ]
+  const nodes = (asked: boolean) => [el(-1, 'window', np.title), ...(asked ? question : []), el(0, 'document', 'Text editor', { bounds: [0, 100, 500, 300] }), el(0, 'button', 'Close', { bounds: [454, 27, 47, 30] })]
+    .map((n, i) => ({ ...n, ref: i, id: `42-1/${i}`, depth: n.parent < 0 ? 0 : n.parent === 0 ? 1 : n.parent < 5 ? 2 : 3 }))
+  let keyed = 0
+  const pressed: unknown[] = []
+  const shown = () => keyed > 0 && Date.now() - keyed > 60
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(pressed.length ? [] : [np])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: np, truncated: false, nodes: nodes(shown()) })
+    if (tool === 'desk_read') return JSON.stringify(nodes(shown()).find((n) => n.id === args.id))
+    if (tool === 'desk_key') { keyed = Date.now(); return JSON.stringify({ ok: true, effect: 'unverifiable' }) }
+    if (tool === 'desk_press') { pressed.push(args.id); return JSON.stringify({ ok: true, how: 'action' }) }
+    if (tool.startsWith('model_')) return { text: 'tcp connect error: no model in this test', error: true }
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ key: 'ctrl+w' }, { click: 'Don\'t Save', window: np.title, if_shown: true, timeout_ms: 3000 }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(pressed, ['42-1/7'])
+})
+
 test('a plan with a malformed if_shown step runs nothing', async (t) => {
   const d = desktop([doc()])
   await daemon(t, d.reply)

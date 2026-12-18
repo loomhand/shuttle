@@ -1709,6 +1709,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     tick('act', t0); if (!await closed(title, pid, id)) throw new Surprise(`"${title}" is still open after ${ANDROID ? '' : 'Escape and '}a close`, await seen())
     return
   }
+  if (s.window && pressed) await current()
   let w = await windowFor(s.window, 3000, s.seen, kept)
   if (s.click || s.check || s.set || s.menu) { behindAlert(w, picked); ({ w, ws: picked } = await pastModal(w, picked, !!s.window)) }
   rec.seen = w.title; if (w.title.trim()) lastSeen = w.title
