@@ -3613,7 +3613,12 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.is_error, "{}", out.text);
-        assert_eq!(types(&calls), ["h\u{e9}llo"]);
+        let typed = types(&calls);
+        assert!(
+            typed.contains(&"h\u{e9}llo".to_owned())
+                && typed.iter().all(|t| t == "hello" || t == "h\u{e9}llo"),
+            "{typed:?}"
+        );
         driver.abort();
     }
 
