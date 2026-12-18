@@ -249,7 +249,7 @@ async function perform(p: Params): Promise<Result> {
       }
       stepWs = { ws, at: since }; stepPid = f?.pid ?? null; tops[i] = f?.title; prior = new Set(lastWs.map((x) => x.id)); lastWs = ws
       if (BG && doubt && !s.app && !s.wait && !s.if_shown) throw new Surprise(doubt, await seen())
-      if (BG && i > (p.start ?? 0)) { const r = taken(ws); if (r) throw new Stolen(r, i - 1) }
+      if (BG && i > (p.start ?? 0)) { const r = taken(ws); if (r) throw new Stolen(r, lastRan >= (p.start ?? 0) ? lastRan : i) }
       const m = s.close ? null : await hiddenModal(ws, f)
       if (m) throw new Surprise(modalBlocks(m), await seen())
       const r = reads(s)
@@ -313,7 +313,7 @@ async function perform(p: Params): Promise<Result> {
     const left = f && !startTitles.has(f.title) && isDialog(o) && !(last.wait || last.app || (last.window && norm(f.title).includes(norm(last.window))))
     const theft = BG ? taken(ws) : null
     const open = recs.find((r) => r?.unverified && !r.confirmed)
-    if (theft) escalate = { step: plan.length - 1, reason: theft, ...(await seen()) }
+    if (theft) escalate = { step: lastRan >= (p.start ?? 0) ? lastRan : plan.length, reason: theft, ...(await seen()) }
     else if (open) { const { outline, ...shown } = await seen(); escalate = { step: open.i, reason: `step ${open.i} (${open.op}) was sent but not confirmed, and no later step read its effect, so the plan cannot say it landed: ${open.unverified}`, ...shown, ...(secure(plan[open.i] ?? {}) ? {} : { outline }) } }
     else if (f && blocked(o) && recs[lastRan]?.how !== 'wm') escalate = { step: plan.length, reason: unanswered(f.title), ...(await seen()) }
     else if (f && (isAlert(o) || left)) escalate = { step: plan.length, reason: `the plan ended with "${f.title || o.split('\n')[0]}" still in front`, ...(await seen()) }
@@ -1905,6 +1905,7 @@ function pinned(s: Step) { return !PINNED.some((k) => s[k]?.includes('{{')) }
 
 function templated(steps: Step[], params: Record<string, string>) {
   const p = { ...params }; const used = new Set([...JSON.stringify(steps).matchAll(/\{\{(\w+)/g)].map((m) => m[1]))
+  const from: Record<string, number> = {}
   const out = steps.map((s) => {
     const t = secure(s) ? unsaid(s) : { ...s }
     for (const k of ['value', 'type'] as const) {
@@ -1916,6 +1917,7 @@ function templated(steps: Step[], params: Record<string, string>) {
     }
     return t
   })
+  for (const [i, t] of out.entries()) for (const v of [t.type, t.value]) for (const [, n] of (v ?? '').matchAll(/\{\{(\w+)/g)) if (n) from[n] ??= i
   const pieces = Object.entries(p).flatMap(([n, x]) => {
     const base = win32.basename(x)
     return [
@@ -1923,19 +1925,19 @@ function templated(steps: Step[], params: Record<string, string>) {
       ...(/[\\/]/.test(x) && base.length > 2 ? [{ n, x: base, to: `{{${n}:base}}`, whole: false }] : []),
     ]
   }).sort((a, b) => b.x.length - a.x.length || Number(b.whole) - Number(a.whole))
-  const named = (text: string) => {
+  const named = (text: string, before = Infinity) => {
     let v = text; const matched = new Set<string>()
     for (const { n, x, to, whole } of pieces) {
-      if (!whole && matched.has(n)) continue
+      if ((!whole && matched.has(n)) || (from[n] ?? -1) >= before) continue
       const next = outside(v, x, to)
       if (whole && next !== v) matched.add(n)
       v = next
     }
     return v
   }
-  for (const t of out) {
+  for (const [i, t] of out.entries()) {
     for (const k of ['wait', 'expect', 'verify', 'window', 'after', 'url'] as const) { const v = t[k]; if (v) t[k] = named(v) }
-    if (t.web?.url) t.web = { ...t.web, url: named(t.web.url) }
+    if (t.web?.url) t.web = { ...t.web, url: named(t.web.url, i) }
   }
   return { steps: out, params: unsecret(out, p) }
 }

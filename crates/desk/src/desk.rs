@@ -2331,7 +2331,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         }
     }
 
-    /// Raises a normal (layer 0) window `w`, the target of pointer input named by `window` or `pid`, when the point lies in it and another window than one of [`Self::own_popup`] is on top there.
+    /// Raises a normal (layer 0) window `w`, the target of pointer input named by `window` or `pid`, when the point lies in it and the window on top there is not `w`, one of [`Self::own_popup`] or, with no title named, a raised window of `w`'s app, or, off macOS, when no window is on top there.
     async fn raise_past(
         &self,
         w: &Value,
