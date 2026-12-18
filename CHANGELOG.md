@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.68 - 2026-12-18
 
 - **`gui_plan`: a saved flow puts a param in the page address of a web step where that address holds a typed value.** When a passing plan is saved, each typed value becomes a param, and the same text in a `wait`, `expect`, `verify`, `window`, `after` or `url` becomes `{{name}}`, but the address in `web.url` kept the value. A flow that typed an order number on `https://shop.test/orders/A123` replayed with another number checked the page against `/orders/A123` and stopped. The address now gets the same `{{name}}` for a value typed or set at an earlier step; a value first typed at the web step itself or after it stays in the address as it is, since the step checks its page before it acts. Cost: none while a plan runs; one more pass over the params for each web step's address when a passing plan is saved.
 - **`gui_plan`: a `{{name}}` in a step's `web.url` with no value in params stops the plan before anything runs.** A missing value in any other field of a step stopped the plan with `no value for {{name}}` and nothing sent; a missing value in `web.url` was not checked, so the steps before it ran and the web step then failed on the literal `{{name}}` in the address. Cost: one more field read per step before the plan runs.
