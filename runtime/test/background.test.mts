@@ -139,6 +139,23 @@ test('an app that brings itself to the front during a step fails that step with 
   assert.match(String(r.escalate?.reason), /brought itself to the front/)
 })
 
+test('an app that brings itself to the front while a pinned step waits out a shortcut fails the shortcut step and sends nothing more', async (t) => {
+  const ws = [user(), notepad()]
+  let keyed = false
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_key') keyed = true
+    if (keyed && args.waiting) { ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: true } }
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: notepad(), nodes: [root('window', 'Untitled - Notepad'), { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'button', name: 'OK', states: ['showing'], bounds: [10, 10, 20, 20] }], truncated: false })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { key: 'ctrl+s' }, { click: 'OK', window: 'Untitled' }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.escalate?.step, 1)
+  assert.match(String(r.escalate?.reason), /brought itself to the front/)
+  assert.deepEqual(d.calls.slice(d.calls.findIndex((c) => c.tool === 'desk_key') + 1).filter((c) => !['desk_windows', 'desk_snapshot'].includes(c.tool)).map((c) => c.tool), [])
+})
+
 test('a macOS menu step in the background refuses before it acts', { skip: process.platform !== 'darwin' }, async (t) => {
   const d = desktop([user(), notepad()])
   await daemon(t, d.reply)
