@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -173,4 +174,18 @@ test('a DOM id finds its row among a hundred same-named controls', async (t) => 
   const r = await main({ steps: [{ click: 'Delete', role: 'button', web: { url: 'https://shop.test/admin', id: 'delete90' } }] })
   assert.equal(r.ok, true, JSON.stringify(r).slice(0, 300))
   assert.deepEqual(pressed(calls), ['7/100'])
+})
+
+test('a saved flow templates a typed value in the page address of a web step, and replays with another value', async (t) => {
+  let calls: Call[] = []; let from = 0
+  const url = () => { const typed = calls.slice(from).filter((c) => c.tool === 'desk_type').at(-1)?.args.text; return typed ? `https://shop.test/orders/${typed}` : 'https://shop.test/orders' }
+  calls = await browser(t, { url, focused: '7/3', els: [{ id: '7/3', role: 'textbox', name: 'Order' }, { id: '7/4', role: 'button', name: 'Submit' }] })
+  const r = await main({ steps: [{ app: 'Browser' }, { type: 'A123', web: { url: 'https://shop.test/orders' } }, { click: 'Submit', role: 'button', web: { url: 'https://shop.test/orders/A123' } }] })
+  assert.equal(typeof r.saved, 'string', JSON.stringify(r).slice(0, 300))
+  const saved = JSON.parse(readFileSync(`${process.env.SHUTTLE_FLOWS}/${r.saved}.json`, 'utf8')) as { steps: { web?: { url: string } }[] }
+  assert.deepEqual(saved.steps.map((s) => s.web?.url), [undefined, 'https://shop.test/orders', 'https://shop.test/orders/{{text}}'])
+  from = calls.length
+  const replay = await main({ flow: String(r.saved), params: { text: 'B456' } })
+  assert.equal(replay.ok, true, JSON.stringify(replay).slice(0, 300))
+  assert.deepEqual(pressed(calls.slice(from)), ['7/4'])
 })
