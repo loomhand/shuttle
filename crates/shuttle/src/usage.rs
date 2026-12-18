@@ -1119,6 +1119,7 @@ mod tests {
         assert_eq!(client("mcp-claude-code-1a2b3c4d"), "claude-code");
         assert_eq!(client("mcp-codex-mcp-client-0badf00d"), "codex-mcp-client");
         assert_eq!(client("mcp-1a2b3c4d"), "mcp");
+        assert_eq!(client("mcp-http-0123456789abcdef"), "http");
         assert_eq!(client("user"), "user");
         assert_eq!(client("box-agent-7"), "box");
     }

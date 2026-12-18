@@ -118,7 +118,7 @@ pub struct Daemon<H> {
 }
 
 impl<H: Handler> Daemon<H> {
-    /// A daemon that fails every call but the stop while `models` holds the configuration's error.
+    /// A daemon that fails every call but the stop, the resume and `usage` while `models` holds the configuration's error.
     pub fn new(desk: H, models: Result<Models, String>, runner: Runner, guard: Guard) -> Self {
         let actions = Arc::new(AtomicUsize::new(0));
         Self {
