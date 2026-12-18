@@ -222,6 +222,12 @@ async function perform(p: Params): Promise<Result> {
   const blank = plan.findIndex((s, i) => i >= (p.start ?? 0) && s.if_shown && !norm(fill(s, params).window ?? ''))
   const blankStep = plan[blank]
   if (blankStep) return { ok: false, done: 0, ms: 0, trace, escalate: { step: blank, plan_step: unrecorded(blankStep), reason: `step ${blank}: if_shown needs a window name that is not empty once params fill it and title matching drops underscores, ellipses, a trailing colon and spaces; nothing ran` } }
+  const misWait = plan.findIndex((s, i) => i >= (p.start ?? 0) && oddWait(fill(s, params).wait))
+  const oddWaitStep = plan[misWait]
+  if (oddWaitStep) {
+    const v = fill(oddWaitStep, params).wait ?? ''
+    if (TITLED.test(v) || !(await desk.windows()).some((w) => awaited(w.title, v))) return { ok: false, done: 0, ms: 0, trace, escalate: { step: misWait, plan_step: unrecorded(oddWaitStep), reason: `step ${misWait}: ${waitMisuse(v)}; nothing ran` } }
+  }
   BG = BEHIND
   const held = pending()
   const ws0 = await desk.windows(); const at0 = Date.now(); for (const w of ws0) known.add(w.title); atStart = new Set(ws0.map((w) => w.id))
@@ -1908,11 +1914,14 @@ function fill(s: Step, p: Record<string, string>): Step {
   return out
 }
 
+function oddWait(v: string | undefined) { return !!v && (TITLED.test(v) || PAUSE.test(v)) }
+function waitMisuse(v: string) {
+  return TITLED.test(v) ? `wait takes the window title alone, as {wait: "${v.replace(TITLED, '')}"}` : `wait takes a window title, and "${v}" is a pause: a plan has no pause step, since each step waits for the window and element it acts on, and {verify, timeout_ms} waits for an element`
+}
+
 function malformed(s: Step, limit: number) {
   const key = TEXTS.find((k) => s[k] !== undefined && typeof s[k] !== 'string' && (s[k] !== null || k === 'type'))
   if (key) return `${key} takes a string`
-  if (s.wait && TITLED.test(s.wait)) return `wait takes the window title alone, as {wait: "${s.wait.replace(TITLED, '')}"}`
-  if (s.wait && PAUSE.test(s.wait)) return `wait takes a window title, and "${s.wait}" is a pause: a plan has no pause step, since each step waits for the window and element it acts on, and {verify, timeout_ms} waits for an element`
   if (s.secret !== undefined && typeof s.secret !== 'boolean') return 'secret takes true or false'
   if (s.if_shown !== undefined && typeof s.if_shown !== 'boolean') return 'if_shown takes true or false'
   if (s.if_shown && (!s.window || s.app || s.wait || s.expect || s.verify)) return 'if_shown needs window, and goes on a menu, click, check, set, type, key or close step'
