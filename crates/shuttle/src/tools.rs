@@ -116,11 +116,21 @@ fn builtins() -> Value {
     json!({"tools": [
         {
             "name": "gui_plan",
-            "description": "Run a desktop-app GUI plan in one call: each step runs on the accessibility tree, is checked, and the plan stops at the first surprise, also before it acts in a window behind an untitled alert of its app on macOS; caveats lists the steps whose effect no later step read back, such as an accessibility action's reply on Linux or an Android type the device could not check: read their effect before relying on them; menu_open lists the steps after which a menu the driver opened on macOS may still be open: press Escape on the window before other input. One op per step: {app}, {menu}, {click}, {check, on}, {set, value}, {type}, {key}, {wait}, {expect}, {verify}, {close: true}. A step with if_shown: true and window runs only when a window whose title holds that text, of the front window's app when one is in front or, under background input once the plan has a window, the plan's window or a dialog it owns, is listed within timeout_ms (default 1000), and is otherwise skipped with nothing sent, its trace entry saying skipped: true. A {verify} with timeout_ms re-reads the window until its element shows, with its value, on or enabled when given, and with gone: true until the element is gone. On Linux, a {verify, on} whose trace gives was: \"unknown\" found no check state in the accessibility tree: read that state on a screenshot. A password typed at a terminal prompt (read -s, sudo, ssh) goes in its own step as {type, secret: true}, one line, and a password into a field as {type, secret: true} or {set, value, secret: true}, so it is never quoted back or saved as text. A passing plan can be saved as a flow with save, and replayed with flow and params. One that starts with an app step is usually saved without it too: the reply then names the flow in saved. An error that says what it left reports the steps that ran before it.",
+            "description": "Run a desktop-app GUI plan in one call: each step runs on the accessibility tree, is checked, and the plan stops at the first surprise, also before it acts in a window behind an untitled alert of its app on macOS; caveats lists the steps whose effect no later step read back, such as an accessibility action's reply on Linux or an Android type the device could not check: read their effect before relying on them; menu_open lists the steps after which a menu the driver opened on macOS may still be open: press Escape on the window before other input. One op per step: {app}, {menu}, {click}, {check, on}, {set, value}, {type}, {key}, {wait}, {expect}, {verify}, {close: true}. A {wait} takes a window title and waits for that window; a plan has no pause step. A step with if_shown: true and window runs only when a window whose title holds that text, of the front window's app when one is in front or, under background input once the plan has a window, the plan's window or a dialog it owns, is listed within timeout_ms (default 1000), and is otherwise skipped with nothing sent, its trace entry saying skipped: true. A {verify} with timeout_ms re-reads the window until its element shows, with its value, on or enabled when given, and with gone: true until the element is gone. On Linux, a {verify, on} whose trace gives was: \"unknown\" found no check state in the accessibility tree: read that state on a screenshot. A password typed at a terminal prompt (read -s, sudo, ssh) goes in its own step as {type, secret: true}, one line, and a password into a field as {type, secret: true} or {set, value, secret: true}, so it is never quoted back or saved as text. A passing plan can be saved as a flow with save, and replayed with flow and params. One that starts with an app step is usually saved without it too: the reply then names the flow in saved. An error that says what it left reports the steps that ran before it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "steps": {"type": "array", "items": {"type": "object"}, "description": "The plan, one op per step"},
+                    "steps": {"type": "array", "items": {"type": "object", "properties": {
+                        "wait": {"type": "string", "description": "A window title to wait for"},
+                        "menu": {"type": "string", "description": "A menu path joined by >"},
+                        "check": {"type": "string", "description": "A toggle or menu toggle to set"},
+                        "on": {"type": "boolean", "description": "The state check sets or verify reads"},
+                        "set": {"type": "string", "description": "A field to set to value"},
+                        "value": {"type": "string", "description": "The text set types or verify reads"},
+                        "verify": {"type": "string", "description": "An element to read back"},
+                        "timeout_ms": {"type": "integer", "description": "How long a wait or after waits for its window (default 5000), verify re-reads, or if_shown waits (default 1000)"},
+                        "window": {"type": "string", "description": "The title of the window the step acts in"}
+                    }}, "description": "The plan, one op per step"},
                     "flow": {"type": "string", "description": "Replay this saved flow instead of steps"},
                     "params": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Values for the {{name}} slots"},
                     "save": {"type": "string", "description": "Flow name for this plan"},
@@ -320,6 +330,30 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_gui_plan_steps_name_their_ops_and_keep_other_fields_open() {
+        let tools = list(&Plugins::default());
+        let step = &tools["tools"][0]["inputSchema"]["properties"]["steps"]["items"];
+        assert_eq!(tools["tools"][0]["name"], "gui_plan");
+        for op in [
+            "wait",
+            "menu",
+            "check",
+            "on",
+            "set",
+            "value",
+            "verify",
+            "timeout_ms",
+            "window",
+        ] {
+            assert!(
+                step["properties"][op]["description"].is_string(),
+                "{op}: {step}"
+            );
+        }
+        assert!(step.get("additionalProperties").is_none(), "{step}");
     }
 
     #[test]

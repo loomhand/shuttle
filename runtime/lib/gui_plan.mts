@@ -70,6 +70,10 @@ const PRIVATE = { mode: 0o600 }
 const ACTIVE = new Set(['button', 'checkbox', 'menuitem', 'menu', 'tab', 'textbox', 'spinbutton', 'slider', 'combobox', 'radio', 'link', 'switch', 'option', 'treeitem', 'togglebutton', 'searchbox', 'menuitemcheckbox', 'menuitemradio'])
 const TOGGLES = 'checkbox|switch|togglebutton|menuitemcheckbox'
 const TOGGLE_ROLES = new Set(TOGGLES.split('|'))
+const TOGGLE_ITEMS = `${TOGGLES}|menuitem`
+const MENU_PATH = /-?>/
+const MENU_ROLES = 'menuitem|menu|menuitemcheckbox|menuitemradio'
+const MENU_SHOWN = 30
 const INERT_ROLES = new Set(['textbox', 'checkbox', 'radio', 'slider', 'spinbutton', 'switch'])
 const ITEMS = new Set(['cell', 'listitem'])
 const LISTS = new Set(['treegrid', 'list', 'tree', 'table'])
@@ -115,6 +119,9 @@ const ALERT_DESK = 'press its button with the desk tool (snapshot with the dialo
 const ALERT_WAYS = `${ALERT_DESK}, or close it with {close: true} when it has a Cancel button`
 const INERT_KEY = /^shift\+[^+]$/i
 const ARROW_KEY = /^(shift\+)?(arrow)?(up|down|left|right)$/i
+const PAUSE = /^\s*(\d+(\.\d+)?\s*(ms|milliseconds?|s|secs?|seconds?)?|short)\s*$/i
+const TITLED = /^\s*(window title|window|title)\s*:\s*/i
+const BARE = /^\s*\d+(\.\d+)?\s*$/
 const SAID: Record<string, string[]> = { link: ['link'], button: ['button', 'togglebutton'] }
 const FILLER = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'and', 'or', 'by', 'from', 'into', 'this', 'that', 'its', 'it', 'is', 'button', 'link', 'tab', 'field', 'box', 'icon', 'toggle', 'dropdown', 'input', 'control', 'item', 'entry'])
 const OPS = ['app', 'menu', 'click', 'check', 'set', 'type', 'key', 'wait', 'expect', 'verify', 'close'] as const
@@ -169,6 +176,7 @@ let picked: Win[] = []
 let atStart = new Set<string>()
 let aimed = false
 let deadline = 0
+let missBy = Infinity
 let sealStep = (): void => {}
 
 export async function main(p: Params): Promise<Result> {
@@ -216,6 +224,13 @@ async function perform(p: Params): Promise<Result> {
   const blank = plan.findIndex((s, i) => i >= (p.start ?? 0) && s.if_shown && !norm(fill(s, params).window ?? ''))
   const blankStep = plan[blank]
   if (blankStep) return { ok: false, done: 0, ms: 0, trace, escalate: { step: blank, plan_step: unrecorded(blankStep), reason: `step ${blank}: if_shown needs a window name that is not empty once params fill it and title matching drops underscores, ellipses, a trailing colon and spaces; nothing ran` } }
+  const spelled = (v: string, i: number) => BARE.test(v) && plan.slice(p.start ?? 0, i).some((x) => Object.values(fill(x, params)).some((y) => typeof y === 'string' && y.includes(v.trim())))
+  const misWait = plan.findIndex((s, i) => { const v = fill(s, params).wait; return i >= (p.start ?? 0) && oddWait(v) && !spelled(v ?? '', i) })
+  const oddWaitStep = plan[misWait]
+  if (oddWaitStep) {
+    const v = fill(oddWaitStep, params).wait ?? ''
+    if (TITLED.test(v) || !(await desk.windows()).some((w) => awaited(w.title, v))) return { ok: false, done: 0, ms: 0, trace, escalate: { step: misWait, plan_step: unrecorded(oddWaitStep), reason: `step ${misWait}: ${waitMisuse(v)}; nothing ran` } }
+  }
   BG = BEHIND
   const held = pending()
   const ws0 = await desk.windows(); const at0 = Date.now(); for (const w of ws0) known.add(w.title); atStart = new Set(ws0.map((w) => w.id))
@@ -235,10 +250,12 @@ async function perform(p: Params): Promise<Result> {
     try { if (RUN) writeFileSync(`${RUN}/result.json`, JSON.stringify({ ok: false, done: at, trace, escalate: { step: at, plan_step: plan[at] && unrecorded(plan[at]), reason: plan[at] ? `the run ended during step ${at}: the steps before it ran, and step ${at} may have acted in part` : 'the run ended after its last step, before the plan was checked and saved' }, ...noted(recs) })) } catch {}
   }
   left()
+  const opener = plan.findIndex((x, k) => k >= (p.start ?? 0) && !(x.wait || x.verify || x.expect))
   for (const [i, planned] of plan.entries()) {
     if (i < (p.start ?? 0)) continue
     const s = fill(planned, params); T = {}; ifShown = !!s.if_shown; const rec: Rec = { i, op: ops(s)[0] }
     const ts = Date.now(); const calls = desk.served.length
+    missBy = s.window && !s.wait && (opener < 0 || i <= opener) ? ts + OPENING : Infinity
     try {
       let { ws, at: since } = i === (p.start ?? 0) ? { ws: ws0, at: at0 } : await afterSettle(); let f = BG ? frontOf(ws) : desk.front(ws)
       if (f?.stale && !s.app) {
@@ -262,10 +279,13 @@ async function perform(p: Params): Promise<Result> {
       const runs = desk.foreground.runs + foreground.steps
       sealStep = () => { rec.secret = true; if (secure(planned)) return; planned.secret = s.secret = true; left() }
       await run(s, rec, kept).catch(async (e: unknown) => {
-        const late = (x: unknown) => x instanceof Surprise && x.late
-        if (!late(e) || !(plan[lastRan]?.menu || plan[lastRan]?.click || plan[lastRan]?.key)) throw e
+        const isLate = (x: unknown): x is Surprise => x instanceof Surprise && x.late
+        const ran = plan[lastRan]; const fp = recs[lastRan]?.fp
+        if (!isLate(e) || !(ran?.menu || ran?.click || ran?.key)) throw e
+        const hint = ran?.menu && fp?.role === 'menu' ? await menuHolds(fp.name, lastRan) : ''
+        if (hint) { e.reason += hint; throw e }
         for (const end = Date.now() + 3000; ; await sleep(200)) {
-          try { return await run(s, rec) } catch (again: unknown) { if (!late(again) || Date.now() > end) throw again }
+          try { return await run(s, rec) } catch (again: unknown) { if (!isLate(again) || Date.now() > end) throw again }
         }
       })
       if (rec.skipped) pressedId = lastPress
@@ -569,8 +589,8 @@ async function answered(w: Win, r: Reads, tree: Tree): Promise<Tree | null> {
 }
 function busy(w: Win, since: number) { return `"${w.title}" gave no answer to the accessibility read for ${((Date.now() - since) / 1000).toFixed(1)} s: its app is busy` }
 function targetRole(s: Step) {
-  if (s.verify !== undefined) return s.role ?? (s.value !== undefined ? FIELDS : s.on !== undefined ? `${TOGGLES}|menuitem` : undefined)
-  return s.role ?? (s.check ? TOGGLES : s.set ? FIELDS : undefined)
+  if (s.verify !== undefined) return s.role ?? (s.value !== undefined ? FIELDS : s.on !== undefined ? TOGGLE_ITEMS : undefined)
+  return s.role ?? (s.check ? TOGGLE_ITEMS : s.set ? FIELDS : undefined)
 }
 function reads(s: Step): Reads {
   return { keys: !!(s.menu || s.click), menus: !!s.menu || (!!s.verify && s.on !== undefined) }
@@ -758,8 +778,8 @@ function gdbus(dest: string, path: string, method: string, ...args: string[]) {
   return execFileSync('gdbus', ['call', '--session', '--dest', dest, '--object-path', path, '--method', method, ...args], { encoding: 'utf8', timeout: 2000 })
 }
 // a GtkApplication menu toggle: its label maps to an action in org.gtk.Menus, whose state org.gtk.Actions reports
-function gtkToggle(pid: number, label: string): boolean | null {
-  if (OS !== 'linux') return null
+function gtkToggle(pid: number | null, label: string): boolean | null {
+  if (OS !== 'linux' || pid === null) return null
   const t0 = Date.now()
   try {
     const comm = readFileSync(`/proc/${pid}/comm`, 'utf8').trim().toLowerCase()
@@ -795,6 +815,7 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
     const ws = picked = await desk.windows(); const w = frontOf(ws); const open = to?.pid != null && ws.some((x) => x.pid === to.pid)
     const alive = !!to && ws.some((x) => x.id === to.id && x.pid === to.pid)
     if (w && (w.id === to?.id || (!alive && awaited(w.title, want, saw) && (!open || w.pid === to.pid)))) return found(w, t0)
+    if (Date.now() > missBy && !ws.some((x) => awaited(x.title, want, saw))) { tick('wait', t0); throw new Surprise(`no window "${want}" is open, and no earlier step of this plan opens one; nothing was sent`, await seen()) }
     if (BG) {
       const t = target
       const hits = ws.filter((x) => awaited(x.title, want, saw) && (!ifShown || !t || ours(x, ws))); const own = hits.filter((x) => x.pid === t?.pid)
@@ -1450,6 +1471,63 @@ async function flip(n: Node, on: boolean, gtk?: () => boolean | null) {
   return now
 }
 
+async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec) {
+  const gtk = () => gtkToggle(w.pid, hit.n.name)
+  const action = gtk()
+  if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && OS !== 'darwin')) {
+    const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
+    if (was === on) { for (let k = 0; k < (rec.opened ?? 0); k++) await desk.key('Escape', at(w)); rec.noop = true; unheard = undefined; return }
+    if (was !== null) {
+      const got = await flip(hit.n, on, action === null ? undefined : gtk); if (action === null) await settle(w.title)
+      if (got === null) { rec.caveat = TOGGLE_UNREAD; return }
+      if (got !== on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${got === 'mixed' ? 'mixed' : got ? 'on' : 'off'}`, await seen())
+      rec.confirmed = true; return
+    }
+  }
+  const chain = menus(nodes, hit.n.parent).reverse()
+  if (!chain.length) throw new Surprise(`"${hit.n.name}" is not inside a menu`, await seen())
+  if (OS === 'darwin') {
+    const path = [...chain.map((q) => q.name), hit.n.name]
+    const locate = (ns: Node[], upto: number): Node | undefined => {
+      let at = -1
+      for (let k = 0; k <= upto; k++) {
+        const want = norm(path[k] ?? '')
+        at = ns.findIndex((x) => norm(x.name) === want && (k === 0 ? x.role === 'menu' && ns[x.parent]?.role === 'menubar' : [...up(ns, x.parent)].some(([a]) => a === at)))
+        if (at < 0) return undefined
+      }
+      return ns[at]
+    }
+    let levels = 0
+    const shut = async () => { for (; levels > 0; levels--) await desk.key('Escape', at(w)) }
+    let cur = nodes
+    const open = async () => {
+      for (let k = 0; k < chain.length; k++) {
+        const q = locate(cur, k); if (!q) throw new Surprise(`menu "${path[k]}" not found`, await seen())
+        await act(q); levels++; await sleep(120)
+      }
+    }
+    const read = async () => {
+      try { await open() } catch (e: unknown) { if (!String(e).includes('is gone')) throw e; await shut(); cur = await menuTree(w, { menus: true }); await open() }
+      await shut(); cur = await menuTree(w, { menus: true })
+      const leaf = locate(cur, chain.length); if (!leaf) throw new Surprise(`menu entry "${hit.n.name}" not found`, await seen())
+      return { leaf, on: leaf.checked }
+    }
+    const was = await read(); rec.was = was.on; rec.state = 'ax-validated'
+    if (was.on === on) { rec.noop = true; return }
+    await act(was.leaf); await settle(w.title)
+    const now = await read()
+    if (now.on !== on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${now.on ? 'on' : 'off'}`, await seen())
+    rec.confirmed = true; return
+  }
+  const opened = rec.opened ?? 0
+  if (BG && (!AUTO || opened)) { for (let k = 0; k < opened; k++) await desk.key('Escape', at(w)); throw new Surprise(`the state of "${hit.n.name}" needs a look at the screen: ${NO_PIXELS}`, await seen()) }
+  if (BG) await front(w)
+  for (const q of chain.slice(opened)) { await act(q); await sleep(120) }
+  const was = await cropState(hit.n); rec.was = was; rec.state = 'vision'
+  if (was === on) { for (let k = 0; k < chain.length; k++) await desk.key('Escape', at(w)); rec.noop = true; return }
+  await act(hit.n); await settle(w.title); rec.caveat = TOGGLE_UNREAD
+}
+
 async function option(combo: Node, opts: Node[], value: string, target: string, rec: Rec) {
   const exact = opts.filter((n) => norm(n.name) === norm(value)); const near = opts.filter((n) => norm(n.name).includes(norm(value)))
   const o = exact.length === 1 ? exact[0] : near.length === 1 ? near[0] : null
@@ -1688,7 +1766,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
       const bad: string[] = []
       if (s.value !== undefined) { let v = ''; let url: string | undefined; try { const r = await desk.read(hit.n.id); url = r.url; v = r.url ?? r.value ?? '' } catch (e: unknown) { await unblocked(e, w); v = hit.n.value }; if (url !== undefined ? url !== s.value : !holds(hit.n.role, v, s.value)) bad.push(`reads "${v}"`) }
       if (s.enabled !== undefined && hit.n.disabled === s.enabled) bad.push(hit.n.disabled ? 'is disabled' : 'is enabled')
-      if (s.on !== undefined) { const c = (w.pid === null ? null : gtkToggle(w.pid, hit.n.name)) ?? (await checked(hit.n, true)) ?? (ask ? await cropState(hit.n, true, w) : null); rec.was = c; if (c !== s.on) bad.push(c === 'unknown' ? 'has an unknown state: the accessibility tree shows no check state for it' : c === 'mixed' ? 'is mixed' : c ? 'is on' : 'is off') }
+      if (s.on !== undefined) { const c = gtkToggle(w.pid, hit.n.name) ?? (await checked(hit.n, true)) ?? (ask ? await cropState(hit.n, true, w) : null); rec.was = c; if (c !== s.on) bad.push(c === 'unknown' ? 'has an unknown state: the accessibility tree shows no check state for it' : c === 'mixed' ? 'is mixed' : c ? 'is on' : 'is off') }
       return bad.length ? `verify: "${hit.n.name || want}" ${bad.join(', ')}` : ''
     }
     const end = Math.min(Date.now() + (s.timeout_ms ?? 0), deadline)
@@ -1709,62 +1787,8 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const hit = entry.hit; nodes = entry.nodes
     rec.fp = fingerprint(nodes, hit)
     if (hit.p !== undefined) rec.pick = [hit.p, hit.margin ?? 0]
-    const pid = w.pid
-    const gtk = () => pid === null ? null : gtkToggle(pid, hit.n.name)
-    if (s.on === undefined) { if (rec.opened) rec.via = await act(hit.n); else await choose(nodes, hit.n, rec, false, w); await settle(w.title); const now = gtk(); if (now !== null) rec.now = now; return }
-    const action = gtk()
-    if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && OS !== 'darwin')) {
-      const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
-      if (was === s.on) { for (let k = 0; k < (rec.opened ?? 0); k++) await desk.key('Escape', at(w)); rec.noop = true; unheard = undefined; return }
-      if (was !== null) {
-        const got = await flip(hit.n, s.on, action === null ? undefined : gtk); if (action === null) await settle(w.title)
-        if (got === null) { rec.caveat = TOGGLE_UNREAD; return }
-        if (got !== s.on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${got === 'mixed' ? 'mixed' : got ? 'on' : 'off'}`, await seen())
-        rec.confirmed = true; return
-      }
-    }
-    const chain = menus(nodes, hit.n.parent).reverse()
-    if (!chain.length) throw new Surprise(`"${hit.n.name}" is not inside a menu`, await seen())
-    if (OS === 'darwin') {
-      const path = [...chain.map((q) => q.name), hit.n.name]
-      const locate = (ns: Node[], upto: number): Node | undefined => {
-        let at = -1
-        for (let k = 0; k <= upto; k++) {
-          const want = norm(path[k] ?? '')
-          at = ns.findIndex((x) => norm(x.name) === want && (k === 0 ? x.role === 'menu' && ns[x.parent]?.role === 'menubar' : [...up(ns, x.parent)].some(([a]) => a === at)))
-          if (at < 0) return undefined
-        }
-        return ns[at]
-      }
-      let levels = 0
-      const shut = async () => { for (; levels > 0; levels--) await desk.key('Escape', at(w)) }
-      let cur = nodes
-      const open = async () => {
-        for (let k = 0; k < chain.length; k++) {
-          const q = locate(cur, k); if (!q) throw new Surprise(`menu "${path[k]}" not found`, await seen())
-          await act(q); levels++; await sleep(120)
-        }
-      }
-      const read = async () => {
-        try { await open() } catch (e: unknown) { if (!String(e).includes('is gone')) throw e; await shut(); cur = await menuTree(w, { menus: true }); await open() }
-        await shut(); cur = await menuTree(w, { menus: true })
-        const leaf = locate(cur, chain.length); if (!leaf) throw new Surprise(`menu entry "${hit.n.name}" not found`, await seen())
-        return { leaf, on: leaf.checked }
-      }
-      const was = await read(); rec.was = was.on; rec.state = 'ax-validated'
-      if (was.on === s.on) { rec.noop = true; return }
-      await act(was.leaf); await settle(w.title)
-      const now = await read()
-      if (now.on !== s.on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${now.on ? 'on' : 'off'}`, await seen())
-      rec.confirmed = true; return
-    }
-    const opened = rec.opened ?? 0
-    if (BG && (!AUTO || opened)) { for (let k = 0; k < opened; k++) await desk.key('Escape', at(w)); throw new Surprise(`the state of "${hit.n.name}" needs a look at the screen: ${NO_PIXELS}`, await seen()) }
-    if (BG) await front(w)
-    if (!opened) for (const q of chain) { await act(q); await sleep(120) }
-    const on = await cropState(hit.n); rec.was = on; rec.state = 'vision'
-    if (on === s.on) { for (let k = 0; k < (opened || chain.length); k++) await desk.key('Escape', at(w)); rec.noop = true; return }
-    await act(hit.n); await settle(w.title); rec.caveat = TOGGLE_UNREAD; return
+    if (s.on === undefined) { if (rec.opened) rec.via = await act(hit.n); else await choose(nodes, hit.n, rec, false, w); await settle(w.title); const now = gtkToggle(w.pid, hit.n.name); if (now !== null) rec.now = now; return }
+    await menuToggle(w, nodes, hit, s.on, rec); return
   }
   const target = s.click ?? s.check ?? s.set ?? ''
   const least = s.set ? 0.5 : 0.7
@@ -1781,8 +1805,8 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   }
   rec.how = hit.how; rec.ref = `${hit.n.role} "${hit.n.name}"`; rec.fp = fingerprint(nodes, hit)
   if (hit.p !== undefined) rec.pick = [+hit.p.toFixed(2), +(hit.margin ?? 0).toFixed(2)]
-  const bar = BG && OS === 'darwin' && !!s.click && hit.n.role === 'menuitem' && [...up(nodes, hit.n.parent)].some(([, a]) => a.role === 'menubar')
-  if (bar && !AUTO) throw new Surprise(`the macOS menu bar belongs to the front app, and an app behind it runs no menu entry: background gui_plan cannot click "${hit.n.name}" in "${w.title}"`, await seen())
+  const bar = BG && OS === 'darwin' && !!(s.click || s.check) && hit.n.role === 'menuitem' && [...up(nodes, hit.n.parent)].some(([, a]) => a.role === 'menubar')
+  if (bar && !AUTO) throw new Surprise(`the macOS menu bar belongs to the front app, and an app behind it runs no menu entry: background gui_plan cannot ${s.click ? 'click' : 'set'} "${hit.n.name}" in "${w.title}"`, await seen())
   if (bar) await front(w)
   if (hit.n.disabled) {
     t0 = Date.now(); let on = false
@@ -1813,7 +1837,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     if (read) await replaced(nodes, read, before); else if (inert(nodes, hit.n, tree.snap.nodes[hit.i])) rec.inert = true; else await settle(w.title)
     return
   }
-  if (s.check) { await setState(s, hit, rec, w); return }
+  if (s.check) { if (hit.n.role !== 'menuitem') { await setState(s, hit, rec, w); return } rec.opened = menus(nodes, hit.n.parent).filter((q) => nodes.some((c) => c.shown && nodes[c.parent] === q)).length; await menuToggle(w, nodes, hit, s.on ?? true, rec); return }
   const raw = s.value
   if (raw === undefined) throw new Surprise(`set "${target}" needs a value`, await seen())
   const guarded = !!tree.snap.nodes[hit.i]?.states.includes('protected')
@@ -1849,7 +1873,7 @@ async function menuTree(w: Win, r: Reads) {
 async function menuEntry(w: Win, nodes: Node[], menu: string, fp: Fp | undefined, rec: Rec, tries = OS === 'darwin' ? 2 : 0): Promise<{ hit: Hit; nodes: Node[] }> {
   const pinned = byFp(nodes, fp)
   if (pinned) { rec.how = 'fp'; return { hit: pinned, nodes } }
-  const parts = menu.split('>').map((x) => x.trim())
+  const parts = menu.split(MENU_PATH).map((x) => x.trim())
   const soft = async (target: string, role: string | undefined, inside?: number) => { try { return await resolve(nodes, target, role, inside, 0.7) } catch (e: unknown) { if (e instanceof Surprise) return null; throw e } }
   const plain = (target: string, role: string | undefined, inside?: number) => resolve(nodes, target, role, inside, 0.7, undefined, false)
   let within: number | undefined
@@ -1870,7 +1894,7 @@ async function menuEntry(w: Win, nodes: Node[], menu: string, fp: Fp | undefined
     }
     hit = (k === 0 && role ? barMenu(nodes, part) : null) ?? await soft(part, role, within) ?? (role ? await soft(part, undefined, within) : null)
     if (!hit) {
-      const leaf = await resolve(nodes, parts.at(-1) ?? part, 'menuitem|menu|menuitemcheckbox|menuitemradio', undefined, 0.5, undefined, false)
+      const leaf = await resolve(nodes, parts.at(-1) ?? part, MENU_ROLES, undefined, 0.5, undefined, false)
       if (leaf?.how !== 'ax') throw new Surprise(`menu entry "${part}" not found`, await seen())
       rec.how = 'ax-anywhere'; rec.path = menus(nodes, leaf.n.parent).map((q) => q.name).reverse()
       return { hit: leaf, nodes }
@@ -1881,11 +1905,24 @@ async function menuEntry(w: Win, nodes: Node[], menu: string, fp: Fp | undefined
   throw new Surprise(`menu "${menu}" names no entry`, await seen())
 }
 
+async function menuHolds(menu: string, step: number): Promise<string> {
+  const w = await focused().catch(() => undefined)
+  const nodes = w ? await menuTree(w, { menus: true }).catch(() => []) : []
+  const items = nodes.flatMap((n, i) => n.role === 'menu' && n.name === menu ? candidates(nodes, MENU_ROLES, i) : []).filter(({ n }) => n.shown && n.name)
+  const names = [...new Set(items.map(({ n }) => `${n.role} "${n.name}"`))].slice(0, MENU_SHOWN)
+  return names.length ? `; the menu "${menu}" that step ${step} opened holds ${names.join(', ')}; a {menu: "${menu} > entry"} step runs one of them, and with on sets a toggle` : ''
+}
+
 function fill(s: Step, p: Record<string, string>): Step {
   const sub = (v: string) => v.replace(/\{\{(\w+)(:base)?\}\}/g, (all: string, n: string, b: string | undefined) => { const x = p[n]; return x === undefined ? all : b ? win32.basename(x) : x })
   const out = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, typeof v === 'string' ? sub(v) : k === 'web' ? { ...(v as Web), url: sub((v as Web).url) } : v])) as Step
   if (!pinned(s)) { delete out.fp; delete out.seen }
   return out
+}
+
+function oddWait(v: string | undefined) { return !!v && (TITLED.test(v) || PAUSE.test(v)) }
+function waitMisuse(v: string) {
+  return TITLED.test(v) ? `wait takes the window title alone, as {wait: "${v.replace(TITLED, '')}"}` : `wait takes a window title, and "${v}" is a pause: a plan has no pause step, since each step waits for the window and element it acts on, and {verify, timeout_ms} waits for an element`
 }
 
 function malformed(s: Step, limit: number) {
@@ -1999,7 +2036,7 @@ function bare(s: Step, p: Record<string, string>, hide = secure(s)) { return JSO
 
 function store(chain: Chain) {
   const tpl = templated(chain.steps, chain.params)
-  const targets = chain.steps.filter((s) => s.menu || s.check || s.set || s.click || SHORTCUT_VERBS[s.key?.toLowerCase() ?? '']).slice(-2).map((s) => s.key ? SHORTCUT_VERBS[s.key.toLowerCase()] : (s.menu ?? s.check ?? s.set ?? s.click ?? '').split('>').at(-1))
+  const targets = chain.steps.filter((s) => s.menu || s.check || s.set || s.click || SHORTCUT_VERBS[s.key?.toLowerCase() ?? '']).slice(-2).map((s) => s.key ? SHORTCUT_VERBS[s.key.toLowerCase()] : (s.menu ?? s.check ?? s.set ?? s.click ?? '').split(MENU_PATH).at(-1))
   const base = slug([chain.steps[0]?.app, ...targets].filter((x): x is string => !!x).map((x) => x.split(' ').slice(0, 3).join(' ')).join(' ')) || undefined
   let auto = base
   for (let n = 2; !chain.named && base && auto && (byName(auto) || othersHold(auto)); n++) auto = slug(`${base.slice(0, 39 - String(n).length)}-${n}`)

@@ -1,8 +1,51 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { daemon } from './daemon.mts'
+import { daemon, desktop } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
+
+test('a wait for a pause or a labelled title runs nothing and says what wait takes', async (t) => {
+  const d = desktop([{ id: '1', title: 'Untitled 1 - Mousepad', role: 'window', pid: process.pid, active: true }])
+  await daemon(t, d.reply)
+  for (const wait of ['500ms', '500', '1s', '1.5 s', '2 seconds', 'short']) {
+    const r = await main({ steps: [{ app: 'mousepad' }, { wait }] })
+    assert.equal(r.escalate?.reason, `step 1: wait takes a window title, and "${wait}" is a pause: a plan has no pause step, since each step waits for the window and element it acts on, and {verify, timeout_ms} waits for an element; nothing ran`, wait)
+  }
+  for (const [wait, title] of [['window title: Save As', 'Save As'], ['Title: Mousepad', 'Mousepad']] as const) {
+    const r = await main({ steps: [{ wait }] })
+    assert.equal(r.escalate?.reason, `step 0: wait takes the window title alone, as {wait: "${title}"}; nothing ran`, wait)
+  }
+  assert.deepEqual(d.calls.filter((c) => c.tool !== 'desk_windows'), [])
+})
+
+test('a wait whose value a param fills with a pause is refused before the step before it is sent', async (t) => {
+  const d = desktop([{ id: '1', title: 'Untitled 1 - Mousepad', role: 'window', pid: process.pid, active: true }])
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ key: 'ctrl+s' }, { wait: '{{w}}' }], params: { w: '500ms' } })
+  assert.equal(r.escalate?.reason, 'step 1: wait takes a window title, and "500ms" is a pause: a plan has no pause step, since each step waits for the window and element it acts on, and {verify, timeout_ms} waits for an element; nothing ran')
+  assert.deepEqual(d.calls.filter((c) => c.tool !== 'desk_windows'), [])
+})
+
+test('a wait for a number that a listed window title holds waits for that window', async (t) => {
+  await daemon(t, desktop([{ id: '1', title: '2026 - Editor', role: 'window', pid: process.pid, active: true }]).reply)
+  const r = await main({ steps: [{ wait: '2026', timeout_ms: 400 }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+})
+
+test('a wait for a number that an earlier step types waits for the window that step opens', async (t) => {
+  const ws = [{ id: '1', title: 'Untitled 1 - Editor', role: 'window', pid: process.pid, active: true }]
+  await daemon(t, desktop(ws, (c) => { if (c.tool === 'desk_type') setTimeout(() => { ws[0]!.title = '2026 - Editor' }, 100); return undefined }).reply)
+  const r = await main({ steps: [{ key: 'ctrl+o' }, { type: '/tmp/2026\n' }, { wait: '2026', timeout_ms: 2000 }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+})
+
+for (const [wait, title] of [['10 s timer', '10 s timer - Clock'], ['Short story.txt', 'Short story.txt - Mousepad'], ['Moment 2', 'Moment 2 - Viewer']] as const) {
+  test(`a wait for "${wait}", a title that holds a number, a unit or a pause word, waits for that window`, async (t) => {
+    await daemon(t, desktop([{ id: '1', title, role: 'window', pid: process.pid, active: true }]).reply)
+    const r = await main({ steps: [{ wait, timeout_ms: 400 }] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+  })
+}
 
 function retitled() {
   const calls: string[] = []
