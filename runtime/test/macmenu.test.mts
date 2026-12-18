@@ -81,7 +81,7 @@ test('on macOS a menu toggle whose submenu is gone at the first open closes only
   assert.deepEqual([open, stray], [0, 0])
 })
 
-test('on macOS a check on an unmarked menu entry sets its mark through its menus', { skip: process.platform !== 'darwin' }, async (t) => {
+test('on macOS a check on an unmarked menu entry, which shows no state, is refused with nothing sent, and its menu path with on sets it', { skip: process.platform !== 'darwin' }, async (t) => {
   let on = false
   const pressed: string[] = []
   const marked = () => tree(on).map((n) => n.id === '1/5' ? { ...n, role: on ? 'menuitemcheckbox' : 'menuitem' } : n)
@@ -91,9 +91,32 @@ test('on macOS a check on an unmarked menu entry sets its mark through its menus
     if (tool === 'desk_press') { pressed.push(String(args.id)); if (args.id === '1/5') on = !on; return '{"ok":true,"how":"action"}' }
     return '{"ok":true}'
   })
-  const r = await main({ steps: [{ check: 'Check Spelling While Typing', on: true }] })
+  const refused = await main({ steps: [{ check: 'Check Spelling While Typing', on: true }] })
+  assert.equal(refused.ok, false, JSON.stringify(refused))
+  assert.equal(refused.escalate?.reason, 'menuitem "Check Spelling While Typing" shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "Edit > Spelling and Grammar > Check Spelling While Typing", on: true}')
+  assert.deepEqual([pressed, on], [[], false])
+  const r = await main({ steps: [{ menu: 'Edit > Spelling and Grammar > Check Spelling While Typing', on: true }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.equal(on, true)
   assert.equal(pressed.filter((id) => id === '1/5').length, 1, pressed.join(' '))
-  assert.equal(r.trace?.[0]?.now, 'on', JSON.stringify(r))
+})
+
+test('on macOS a check on a marked entry presses it once, and a check back on, now unmarked, is refused with nothing sent', { skip: process.platform !== 'darwin' }, async (t) => {
+  let on = true
+  const pressed: string[] = []
+  const marked = () => tree(on).map((n) => n.id === '1/5' ? { ...n, role: on ? 'menuitemcheckbox' : 'menuitem' } : n)
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: marked() })
+    if (tool === 'desk_read') return JSON.stringify(marked().find((n) => n.id === args.id))
+    if (tool === 'desk_press') { pressed.push(String(args.id)); if (args.id === '1/5') on = !on; return '{"ok":true,"how":"action"}' }
+    return '{"ok":true}'
+  })
+  const off = await main({ steps: [{ check: 'Check Spelling While Typing', on: false }] })
+  assert.equal(off.ok, true, JSON.stringify(off))
+  assert.deepEqual([pressed.filter((id) => id === '1/5').length, on], [1, false], pressed.join(' '))
+  const back = await main({ steps: [{ check: 'Check Spelling While Typing', on: true }] })
+  assert.equal(back.ok, false, JSON.stringify(back))
+  assert.equal(back.escalate?.reason, 'menuitem "Check Spelling While Typing" shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "Edit > Spelling and Grammar > Check Spelling While Typing", on: true}')
+  assert.deepEqual([pressed.filter((id) => id === '1/5').length, on], [1, false], pressed.join(' '))
 })

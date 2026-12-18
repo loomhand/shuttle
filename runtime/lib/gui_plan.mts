@@ -151,7 +151,7 @@ let gitWorks: boolean | undefined
 let lastSeen = ''
 let recording = false
 let typed = false
-let pressed: { title: string; at: number } | null = null
+let pressed: { title: string; at: number; step: number } | null = null
 let acted: { id: string; at: number } | null = null
 let pressedId: string | undefined
 let lastPress: string | undefined
@@ -225,11 +225,11 @@ async function perform(p: Params): Promise<Result> {
   const blankStep = plan[blank]
   if (blankStep) return { ok: false, done: 0, ms: 0, trace, escalate: { step: blank, plan_step: unrecorded(blankStep), reason: `step ${blank}: if_shown needs a window name that is not empty once params fill it and title matching drops underscores, ellipses, a trailing colon and spaces; nothing ran` } }
   const spelled = (v: string, i: number) => BARE.test(v) && plan.slice(p.start ?? 0, i).some((x) => Object.values(fill(x, params)).some((y) => typeof y === 'string' && y.includes(v.trim())))
-  const misWait = plan.findIndex((s, i) => { const v = fill(s, params).wait; return i >= (p.start ?? 0) && oddWait(v) && !spelled(v ?? '', i) })
-  const oddWaitStep = plan[misWait]
-  if (oddWaitStep) {
-    const v = fill(oddWaitStep, params).wait ?? ''
-    if (TITLED.test(v) || !(await desk.windows()).some((w) => awaited(w.title, v))) return { ok: false, done: 0, ms: 0, trace, escalate: { step: misWait, plan_step: unrecorded(oddWaitStep), reason: `step ${misWait}: ${waitMisuse(v)}; nothing ran` } }
+  let wins: Win[] | undefined
+  for (const [i, s] of plan.entries()) {
+    const v = i < (p.start ?? 0) ? undefined : fill(s, params).wait
+    if (!oddWait(v) || spelled(v, i)) continue
+    if (TITLED.test(v) || !(wins ??= await desk.windows()).some((w) => awaited(w.title, v))) return { ok: false, done: 0, ms: 0, trace, escalate: { step: i, plan_step: unrecorded(s), reason: `step ${i}: ${waitMisuse(v)}; nothing ran` } }
   }
   BG = BEHIND
   const held = pending()
@@ -282,7 +282,7 @@ async function perform(p: Params): Promise<Result> {
         const isLate = (x: unknown): x is Surprise => x instanceof Surprise && x.late
         const ran = plan[lastRan]; const fp = recs[lastRan]?.fp
         if (!isLate(e) || !(ran?.menu || ran?.click || ran?.key)) throw e
-        const hint = ran?.menu && fp?.role === 'menu' ? await menuHolds(fp.name, lastRan) : ''
+        const hint = ran?.menu && fp?.role === 'menu' ? await menuHolds(fp.name, lastRan, s.click ?? s.check ?? s.set ?? '') : ''
         if (hint) { e.reason += hint; throw e }
         for (const end = Date.now() + 3000; ; await sleep(200)) {
           try { return await run(s, rec) } catch (again: unknown) { if (!isLate(again) || Date.now() > end) throw again }
@@ -568,7 +568,9 @@ async function until(ok: (ws: Win[]) => boolean, ms: number, seed?: Win[]) {
 async function current(bound = SETTLE) {
   const k = pressed; pressed = null; const t0 = Date.now()
   const ws = k ? await until((ws) => { const f = frontOf(ws); return !!f && f.title !== k.title }, bound - (t0 - k.at), await listNow()) : await listNow()
-  tick('settle', t0); return ws
+  tick('settle', t0)
+  if (BG && k) { const r = taken(ws); if (r) throw new Stolen(r, k.step) }
+  return ws
 }
 function isShell(w: Win) { return !!w.shell || (OS === 'win32' && w.title === 'Program Manager') }
 function titledIn(ws: Win[], title: string, pid: number | null, id?: string) { return pid !== null && ws.some((x) => x.title === title && x.pid === pid && (id === undefined || x.id === id)) }
@@ -1471,14 +1473,12 @@ async function flip(n: Node, on: boolean, gtk?: () => boolean | null) {
   return now
 }
 
-async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec) {
-  const gtk = () => gtkToggle(w.pid, hit.n.name)
-  const action = gtk()
+async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec, action = gtkToggle(w.pid, hit.n.name)) {
   if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && OS !== 'darwin')) {
     const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
     if (was === on) { for (let k = 0; k < (rec.opened ?? 0); k++) await desk.key('Escape', at(w)); rec.noop = true; unheard = undefined; return }
     if (was !== null) {
-      const got = await flip(hit.n, on, action === null ? undefined : gtk); if (action === null) await settle(w.title)
+      const got = await flip(hit.n, on, action === null ? undefined : () => gtkToggle(w.pid, hit.n.name)); if (action === null) await settle(w.title)
       if (got === null) { rec.caveat = TOGGLE_UNREAD; return }
       if (got !== on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${got === 'mixed' ? 'mixed' : got ? 'on' : 'off'}`, await seen())
       rec.confirmed = true; return
@@ -1524,7 +1524,7 @@ async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec
   if (BG) await front(w)
   for (const q of chain.slice(opened)) { await act(q); await sleep(120) }
   const was = await cropState(hit.n); rec.was = was; rec.state = 'vision'
-  if (was === on) { for (let k = 0; k < chain.length; k++) await desk.key('Escape', at(w)); rec.noop = true; return }
+  if (was === on) { for (let k = 0; k < Math.max(opened, chain.length); k++) await desk.key('Escape', at(w)); rec.noop = true; return }
   await act(hit.n); await settle(w.title); rec.caveat = TOGGLE_UNREAD
 }
 
@@ -1680,7 +1680,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     if (w && blocked(o)) throw new Surprise(unanswered(w.title), await seen())
     if (w && isChooser(o)) { rec.submit = true; await submit(w, true); return }
     const t0 = Date.now(); heard(await desk.key(s.key, at(w)), rec, s); tick('act', t0)
-    pressed = w && /\b(ctrl|control|alt|cmd|command|meta|super)\+|^f\d+$/i.test(s.key) ? { title: w.title, at: Date.now() } : null
+    pressed = w && /\b(ctrl|control|alt|cmd|command|meta|super)\+|^f\d+$/i.test(s.key) ? { title: w.title, at: Date.now(), step: rec.i } : null
     if (w && isDialog(o) && await closed(w.title, w.pid)) { rec.submit = true; rec.confirmed = true }
     return
   }
@@ -1807,7 +1807,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   }
   rec.how = hit.how; rec.ref = `${hit.n.role} "${hit.n.name}"`; rec.fp = fingerprint(nodes, hit)
   if (hit.p !== undefined) rec.pick = [+hit.p.toFixed(2), +(hit.margin ?? 0).toFixed(2)]
-  const bar = BG && OS === 'darwin' && !!(s.click || s.check) && hit.n.role === 'menuitem' && [...up(nodes, hit.n.parent)].some(([, a]) => a.role === 'menubar')
+  const bar = BG && OS === 'darwin' && !!(s.click || s.check) && hit.n.role.startsWith('menuitem') && [...up(nodes, hit.n.parent)].some(([, a]) => a.role === 'menubar')
   if (bar && !AUTO) throw new Surprise(`the macOS menu bar belongs to the front app, and an app behind it runs no menu entry: background gui_plan cannot ${s.click ? 'click' : 'set'} "${hit.n.name}" in "${w.title}"`, await seen())
   if (bar) await front(w)
   if (hit.n.disabled) {
@@ -1839,7 +1839,15 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     if (read) await replaced(nodes, read, before); else if (inert(nodes, hit.n, tree.snap.nodes[hit.i])) rec.inert = true; else await settle(w.title)
     return
   }
-  if (s.check) { if (hit.n.role !== 'menuitem') { await setState(s, hit, rec, w); return } rec.opened = menus(nodes, hit.n.parent).filter((q) => nodes.some((c) => c.shown && nodes[c.parent] === q)).length; await menuToggle(w, nodes, hit, s.on ?? true, rec); return }
+  if (s.check) {
+    const chain = hit.n.role.startsWith('menuitem') ? menus(nodes, hit.n.parent) : []
+    if (!chain.length) { await setState(s, hit, rec, w); return }
+    const action = gtkToggle(w.pid, hit.n.name)
+    if (hit.n.role === 'menuitem' && action === null && !tree.snap.nodes[hit.i]?.states.includes('checkable'))
+      throw new Surprise(`${rec.ref} shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), hit.n.name].join(' > ')}", on: ${s.on ?? true}}`, await seen())
+    rec.opened = nodes.filter((q) => q.role === 'menu' && nodes.some((c) => c.shown && nodes[c.parent] === q)).length
+    await menuToggle(w, nodes, hit, s.on ?? true, rec, action); return
+  }
   const raw = s.value
   if (raw === undefined) throw new Surprise(`set "${target}" needs a value`, await seen())
   const guarded = !!tree.snap.nodes[hit.i]?.states.includes('protected')
@@ -1907,10 +1915,12 @@ async function menuEntry(w: Win, nodes: Node[], menu: string, fp: Fp | undefined
   throw new Surprise(`menu "${menu}" names no entry`, await seen())
 }
 
-async function menuHolds(menu: string, step: number): Promise<string> {
+async function menuHolds(menu: string, step: number, want: string): Promise<string> {
   const w = await focused().catch(() => undefined)
   const nodes = w ? await menuTree(w, { menus: true }).catch(() => []) : []
   const items = nodes.flatMap((n, i) => n.role === 'menu' && n.name === menu ? candidates(nodes, MENU_ROLES, i) : []).filter(({ n }) => n.shown && n.name)
+  const wanted = norm(want)
+  if (items.some(({ n }) => norm(n.name) === wanted)) return ''
   const names = [...new Set(items.map(({ n }) => `${n.role} "${n.name}"`))].slice(0, MENU_SHOWN)
   return names.length ? `; the menu "${menu}" that step ${step} opened holds ${names.join(', ')}; a {menu: "${menu} > entry"} step runs one of them, and with on sets a toggle` : ''
 }
@@ -1922,7 +1932,7 @@ function fill(s: Step, p: Record<string, string>): Step {
   return out
 }
 
-function oddWait(v: string | undefined) { return !!v && (TITLED.test(v) || PAUSE.test(v)) }
+function oddWait(v: string | undefined): v is string { return !!v && (TITLED.test(v) || PAUSE.test(v)) }
 function waitMisuse(v: string) {
   return TITLED.test(v) ? `wait takes the window title alone, as {wait: "${v.replace(TITLED, '')}"}` : `wait takes a window title, and "${v}" is a pause: a plan has no pause step, since each step waits for the window and element it acts on, and {verify, timeout_ms} waits for an element`
 }

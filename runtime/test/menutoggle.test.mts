@@ -31,6 +31,64 @@ async function editor(t: TestContext, role: string, flips: boolean, pressed?: ()
   return state
 }
 
+function opened(item: { role: string; name: string; states: string[] }) {
+  const state = { open: false, on: item.states.includes('checked') }
+  const presses: string[] = []; const keys: string[] = []
+  const nodes = () => [
+    { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
+    { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing'] },
+    { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 0, 40, 20] },
+    { ref: 3, id: '1/4', parent: 2, depth: 3, ...item, states: [...(state.open ? ['showing'] : []), ...item.states.filter((x) => x !== 'checked'), ...(state.on ? ['checked'] : [])], bounds: [100, 20, 140, 22] },
+  ]
+  const answer = ({ tool, args }: { tool: string; args: Record<string, unknown> }) => {
+    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
+    if (tool === 'desk_read') { const n = nodes().find((x) => x.id === args.id); return n ? JSON.stringify(n) : { text: `no element ${String(args.id)}`, error: true } }
+    if (tool === 'desk_key') { keys.push(String(args.keys)); if (args.keys === 'Escape') state.open = false; return '{"ok":true}' }
+    if (tool === 'desk_press') {
+      presses.push(String(args.id))
+      if (args.id === '1/3') state.open = !state.open
+      if (args.id === '1/4') { state.on = !state.on; state.open = false }
+      return '{"ok":true,"how":"click"}'
+    }
+    if (tool === 'desk_shot') return { text: '', image: gray(120, 28).toString('base64') }
+    if (tool === 'model_ask') return JSON.stringify({ text: JSON.stringify({ on: state.on }), usage })
+    return '{"ok":true}'
+  }
+  return { state, presses, keys, answer }
+}
+
+function popups(item: { role: string; states: readonly string[] }) {
+  const state = { open: 0 }
+  const keys: string[] = []
+  const nodes = () => [
+    { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
+    { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menubar', name: 'Application', states: ['showing'] },
+    { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 0, 40, 20] },
+    ...(state.open > 0 ? [
+      { ref: 3, id: 'p/1', parent: 0, depth: 1, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 20, 140, 44] },
+      { ref: 4, id: 'p/2', parent: 3, depth: 2, role: 'menu', name: 'Toolbars', states: ['showing'], bounds: [100, 20, 140, 22] },
+    ] : []),
+    ...(state.open > 1 ? [
+      { ref: 5, id: 'q/1', parent: 0, depth: 1, role: 'menu', name: 'Toolbars', states: ['showing'], bounds: [240, 20, 140, 44] },
+      { ref: 6, id: 'q/2', parent: 5, depth: 2, role: item.role, name: 'Status Bar', states: [...item.states], bounds: [240, 20, 140, 22] },
+    ] : []),
+  ]
+  const answer = ({ tool, args }: { tool: string; args: Record<string, unknown> }) => {
+    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
+    if (tool === 'desk_read') { const n = nodes().find((x) => x.id === args.id); return n ? JSON.stringify(n) : { text: `no element ${String(args.id)}`, error: true } }
+    if (tool === 'desk_key') { keys.push(String(args.keys)); if (args.keys === 'Escape') state.open = Math.max(0, state.open - 1); return '{"ok":true}' }
+    if (tool === 'desk_press') { if (args.id === '1/3') state.open = 1; if (args.id === 'p/2') state.open = 2; return '{"ok":true,"how":"click"}' }
+    if (tool === 'desk_shot') return { text: '', image: gray(120, 28).toString('base64') }
+    if (tool === 'model_ask') return JSON.stringify({ text: JSON.stringify({ on: true }), usage })
+    return '{"ok":true}'
+  }
+  return { state, keys, answer }
+}
+
 const step = { menu: 'View > Status Bar', on: true }
 
 test('a gtk menu toggle reads its action back after the press and says when that state cannot be read', { skip: process.platform !== 'linux' }, async (t) => {
@@ -78,35 +136,45 @@ test('a menu toggle whose state only pixels show reports no state after its pres
   assert.deepEqual(r.caveats?.map((c) => c.step), [0], JSON.stringify(r))
 })
 
-test('a check on a pixel-read menu entry that the step before opened keeps that menu and presses only the entry', { skip: process.platform === 'darwin' }, async (t) => {
-  const state = { open: false, on: false }
-  const presses: string[] = []
-  const nodes = () => [
-    { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
-    { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing'] },
-    { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 0, 40, 20] },
-    { ref: 3, id: '1/4', parent: 2, depth: 3, role: 'menuitem', name: 'Status Bar', states: state.open ? ['showing'] : [], bounds: [100, 20, 140, 22] },
-  ]
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
-    if (tool === 'desk_windows') return JSON.stringify([win])
-    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
-    if (tool === 'desk_read') { const n = nodes().find((x) => x.id === args.id); return n ? JSON.stringify(n) : { text: `no element ${String(args.id)}`, error: true } }
-    if (tool === 'desk_press') {
-      presses.push(String(args.id))
-      if (args.id === '1/3') state.open = !state.open
-      if (args.id === '1/4') { state.on = !state.on; state.open = false }
-      return '{"ok":true,"how":"click"}'
-    }
-    if (tool === 'desk_shot') return { text: '', image: gray(120, 28).toString('base64') }
-    if (tool === 'model_ask') return JSON.stringify({ text: JSON.stringify({ on: state.on }), usage })
-    return '{"ok":true}'
-  })
+test('a check on a checkable pixel-read menu entry that the step before opened keeps that menu and presses only the entry', { skip: process.platform === 'darwin' }, async (t) => {
+  const m = opened({ role: 'menuitem', name: 'Status Bar', states: ['checkable'] })
+  await daemon(t, m.answer)
   const r = await main({ steps: [{ menu: 'View' }, { check: 'Status Bar', on: true }] })
   assert.equal(r.ok, true, JSON.stringify(r))
-  assert.deepEqual(presses, ['1/3', '1/4'])
-  assert.equal(state.on, true)
+  assert.deepEqual(m.presses, ['1/3', '1/4'])
+  assert.equal(m.state.on, true)
 })
+
+test('a check on a plain menu entry that shows no on or off state is refused with nothing sent', { skip: process.platform === 'darwin' }, async (t) => {
+  const m = opened({ role: 'menuitem', name: 'Save', states: [] })
+  await daemon(t, m.answer)
+  const r = await main({ steps: [{ menu: 'View' }, { check: 'Save', on: true }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.escalate?.reason, 'menuitem "Save" shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "View > Save", on: true}')
+  assert.deepEqual(m.presses, ['1/3'])
+  assert.equal(m.state.on, false)
+})
+
+test('a check on a check menu entry that is already on in the menu the step before opened sends nothing to it and closes that menu', { skip: process.platform === 'darwin' }, async (t) => {
+  const m = opened({ role: 'menuitemcheckbox', name: 'Status Bar', states: ['checked'] })
+  await daemon(t, m.answer)
+  const r = await main({ steps: [{ menu: 'View' }, { check: 'Status Bar', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual([m.presses, m.keys, m.state], [['1/3'], ['Escape'], { open: false, on: true }])
+})
+
+for (const [steps, item, form] of [
+  [[{ menu: 'View > Toolbars > Status Bar', on: true }], { role: 'menuitem', states: ['showing'] }, 'pixel-read menu toggle already on'],
+  [[{ menu: 'View > Toolbars' }, { check: 'Status Bar', on: true }], { role: 'menuitemcheckbox', states: ['showing', 'checked'] }, 'check on a check menu entry already on'],
+] as const) {
+  test(`a ${form} in a nested Windows popup closes every menu level the plan opened`, { skip: process.platform !== 'win32' }, async (t) => {
+    const p = popups(item)
+    await daemon(t, p.answer)
+    const r = await main({ steps: [...steps] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual([p.keys, p.state.open], [['Escape', 'Escape'], 0], JSON.stringify(r))
+  })
+}
 
 test('a Windows menu toggle read by pixels keeps the menu the plan opened and never presses its popup', { skip: process.platform !== 'win32' }, async (t) => {
   const state = { open: false, on: true }

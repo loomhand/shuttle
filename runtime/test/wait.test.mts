@@ -32,6 +32,15 @@ test('a wait for a number that a listed window title holds waits for that window
   assert.equal(r.ok, true, JSON.stringify(r))
 })
 
+test('a pause-shaped wait after one that a listed window title holds is refused before anything is sent', async (t) => {
+  const d = desktop([{ id: '1', title: '2026 - Editor', role: 'window', pid: process.pid, active: true }])
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ wait: '2026' }, { type: 'hello' }, { wait: '500ms' }] })
+  assert.equal(r.escalate?.reason, 'step 2: wait takes a window title, and "500ms" is a pause: a plan has no pause step, since each step waits for the window and element it acts on, and {verify, timeout_ms} waits for an element; nothing ran')
+  assert.deepEqual(d.calls.filter((c) => c.tool !== 'desk_windows'), [])
+  assert.equal(d.calls.filter((c) => c.tool === 'desk_windows').length, 1)
+})
+
 test('a wait for a number that an earlier step types waits for the window that step opens', async (t) => {
   const ws = [{ id: '1', title: 'Untitled 1 - Editor', role: 'window', pid: process.pid, active: true }]
   await daemon(t, desktop(ws, (c) => { if (c.tool === 'desk_type') setTimeout(() => { ws[0]!.title = '2026 - Editor' }, 100); return undefined }).reply)
