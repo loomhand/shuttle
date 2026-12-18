@@ -56,7 +56,7 @@ test('an if_shown click pinned to the window a shortcut went to reads it after t
     .map((n, i) => ({ ...n, ref: i, id: `42-1/${i}`, depth: n.parent < 0 ? 0 : n.parent === 0 ? 1 : n.parent < 5 ? 2 : 3 }))
   let keyed = 0
   const pressed: unknown[] = []
-  const shown = () => keyed > 0 && Date.now() - keyed > 60
+  const shown = () => keyed > 0 && Date.now() - keyed > 120
   await daemon(t, ({ tool, args }) => {
     if (tool === 'desk_windows') return JSON.stringify(pressed.length ? [] : [np])
     if (tool === 'desk_snapshot') return JSON.stringify({ window: np, truncated: false, nodes: nodes(shown()) })
@@ -69,6 +69,25 @@ test('an if_shown click pinned to the window a shortcut went to reads it after t
   const r = await main({ steps: [{ key: 'ctrl+w' }, { click: 'Don\'t Save', window: np.title, if_shown: true, timeout_ms: 3000 }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(pressed, ['42-1/7'])
+})
+
+test('an if_shown click pinned to the window a shortcut closed is skipped', async (t) => {
+  const np: W = { id: '42-1', title: 'notes - Notepad', role: 'window', pid: process.pid, active: true }
+  let keyed = 0
+  const pressed: unknown[] = []
+  const gone = () => keyed > 0 && Date.now() - keyed > 60
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_windows') return JSON.stringify(gone() ? [] : [np])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: np, truncated: false, nodes: [{ ref: 0, id: '42-1/0', parent: -1, depth: 0, role: 'window', name: np.title, states: ['showing'] }] })
+    if (tool === 'desk_key') { keyed = Date.now(); return JSON.stringify({ ok: true, effect: 'unverifiable' }) }
+    if (tool === 'desk_press') { pressed.push(args.id); return JSON.stringify({ ok: true, how: 'action' }) }
+    if (tool.startsWith('model_')) return { text: 'tcp connect error: no model in this test', error: true }
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ key: 'ctrl+w' }, { click: 'Don\'t Save', window: np.title, if_shown: true, timeout_ms: 500 }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(r.trace?.[1]?.skipped, true, JSON.stringify(r.trace))
+  assert.deepEqual(pressed, [])
 })
 
 test('a plan with a malformed if_shown step runs nothing', async (t) => {

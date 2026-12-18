@@ -1564,6 +1564,7 @@ async function cropState(n: Node, unsent = true, w?: Win) {
 
 async function run(s: Step, rec: Rec, kept?: Kept) {
   if (s.if_shown && s.window !== undefined) {
+    if (pressed) await current()
     if (!await listedSoon(s.window, Math.min(s.timeout_ms ?? OPENING, deadline - Date.now()), s.seen)) { rec.skipped = true; return }
     if (BG && doubt) throw new Surprise(doubt, await seen())
   }
