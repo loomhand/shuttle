@@ -32,6 +32,13 @@ test('a wait for a number that a listed window title holds waits for that window
   assert.equal(r.ok, true, JSON.stringify(r))
 })
 
+test('a wait for a number that an earlier step types waits for the window that step opens', async (t) => {
+  const ws = [{ id: '1', title: 'Untitled 1 - Editor', role: 'window', pid: process.pid, active: true }]
+  await daemon(t, desktop(ws, (c) => { if (c.tool === 'desk_type') setTimeout(() => { ws[0]!.title = '2026 - Editor' }, 100); return undefined }).reply)
+  const r = await main({ steps: [{ key: 'ctrl+o' }, { type: '/tmp/2026\n' }, { wait: '2026', timeout_ms: 2000 }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+})
+
 for (const [wait, title] of [['10 s timer', '10 s timer - Clock'], ['Short story.txt', 'Short story.txt - Mousepad'], ['Moment 2', 'Moment 2 - Viewer']] as const) {
   test(`a wait for "${wait}", a title that holds a number, a unit or a pause word, waits for that window`, async (t) => {
     await daemon(t, desktop([{ id: '1', title, role: 'window', pid: process.pid, active: true }]).reply)

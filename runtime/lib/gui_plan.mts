@@ -120,6 +120,7 @@ const INERT_KEY = /^shift\+[^+]$/i
 const ARROW_KEY = /^(shift\+)?(arrow)?(up|down|left|right)$/i
 const PAUSE = /^\s*(\d+(\.\d+)?\s*(ms|milliseconds?|s|secs?|seconds?)?|short)\s*$/i
 const TITLED = /^\s*(window title|window|title)\s*:\s*/i
+const BARE = /^\s*\d+(\.\d+)?\s*$/
 const SAID: Record<string, string[]> = { link: ['link'], button: ['button', 'togglebutton'] }
 const FILLER = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'and', 'or', 'by', 'from', 'into', 'this', 'that', 'its', 'it', 'is', 'button', 'link', 'tab', 'field', 'box', 'icon', 'toggle', 'dropdown', 'input', 'control', 'item', 'entry'])
 const OPS = ['app', 'menu', 'click', 'check', 'set', 'type', 'key', 'wait', 'expect', 'verify', 'close'] as const
@@ -222,7 +223,8 @@ async function perform(p: Params): Promise<Result> {
   const blank = plan.findIndex((s, i) => i >= (p.start ?? 0) && s.if_shown && !norm(fill(s, params).window ?? ''))
   const blankStep = plan[blank]
   if (blankStep) return { ok: false, done: 0, ms: 0, trace, escalate: { step: blank, plan_step: unrecorded(blankStep), reason: `step ${blank}: if_shown needs a window name that is not empty once params fill it and title matching drops underscores, ellipses, a trailing colon and spaces; nothing ran` } }
-  const misWait = plan.findIndex((s, i) => i >= (p.start ?? 0) && oddWait(fill(s, params).wait))
+  const spelled = (v: string, i: number) => BARE.test(v) && plan.slice(p.start ?? 0, i).some((x) => Object.values(fill(x, params)).some((y) => typeof y === 'string' && y.includes(v.trim())))
+  const misWait = plan.findIndex((s, i) => { const v = fill(s, params).wait; return i >= (p.start ?? 0) && oddWait(v) && !spelled(v ?? '', i) })
   const oddWaitStep = plan[misWait]
   if (oddWaitStep) {
     const v = fill(oddWaitStep, params).wait ?? ''
