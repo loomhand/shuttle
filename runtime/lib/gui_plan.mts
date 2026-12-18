@@ -70,6 +70,7 @@ const PRIVATE = { mode: 0o600 }
 const ACTIVE = new Set(['button', 'checkbox', 'menuitem', 'menu', 'tab', 'textbox', 'spinbutton', 'slider', 'combobox', 'radio', 'link', 'switch', 'option', 'treeitem', 'togglebutton', 'searchbox', 'menuitemcheckbox', 'menuitemradio'])
 const TOGGLES = 'checkbox|switch|togglebutton|menuitemcheckbox'
 const TOGGLE_ROLES = new Set(TOGGLES.split('|'))
+const MENU_PATH = /-?>/
 const INERT_ROLES = new Set(['textbox', 'checkbox', 'radio', 'slider', 'spinbutton', 'switch'])
 const ITEMS = new Set(['cell', 'listitem'])
 const LISTS = new Set(['treegrid', 'list', 'tree', 'table'])
@@ -1849,7 +1850,7 @@ async function menuTree(w: Win, r: Reads) {
 async function menuEntry(w: Win, nodes: Node[], menu: string, fp: Fp | undefined, rec: Rec, tries = OS === 'darwin' ? 2 : 0): Promise<{ hit: Hit; nodes: Node[] }> {
   const pinned = byFp(nodes, fp)
   if (pinned) { rec.how = 'fp'; return { hit: pinned, nodes } }
-  const parts = menu.split('>').map((x) => x.trim())
+  const parts = menu.split(MENU_PATH).map((x) => x.trim())
   const soft = async (target: string, role: string | undefined, inside?: number) => { try { return await resolve(nodes, target, role, inside, 0.7) } catch (e: unknown) { if (e instanceof Surprise) return null; throw e } }
   const plain = (target: string, role: string | undefined, inside?: number) => resolve(nodes, target, role, inside, 0.7, undefined, false)
   let within: number | undefined
@@ -1999,7 +2000,7 @@ function bare(s: Step, p: Record<string, string>, hide = secure(s)) { return JSO
 
 function store(chain: Chain) {
   const tpl = templated(chain.steps, chain.params)
-  const targets = chain.steps.filter((s) => s.menu || s.check || s.set || s.click || SHORTCUT_VERBS[s.key?.toLowerCase() ?? '']).slice(-2).map((s) => s.key ? SHORTCUT_VERBS[s.key.toLowerCase()] : (s.menu ?? s.check ?? s.set ?? s.click ?? '').split('>').at(-1))
+  const targets = chain.steps.filter((s) => s.menu || s.check || s.set || s.click || SHORTCUT_VERBS[s.key?.toLowerCase() ?? '']).slice(-2).map((s) => s.key ? SHORTCUT_VERBS[s.key.toLowerCase()] : (s.menu ?? s.check ?? s.set ?? s.click ?? '').split(MENU_PATH).at(-1))
   const base = slug([chain.steps[0]?.app, ...targets].filter((x): x is string => !!x).map((x) => x.split(' ').slice(0, 3).join(' ')).join(' ')) || undefined
   let auto = base
   for (let n = 2; !chain.named && base && auto && (byName(auto) || othersHold(auto)); n++) auto = slug(`${base.slice(0, 39 - String(n).length)}-${n}`)
