@@ -1253,6 +1253,18 @@ test('a background if_shown step runs in a dialog the plan window owns', async (
   assert.deepEqual(sent(d.calls, 'desk_press'), [{ id: '2/2' }])
 })
 
+test('a macOS background if_shown step after the plan moved to another app is skipped when only a dialog the plan took for the first app has the title', { skip: process.platform !== 'darwin' }, async (t) => {
+  const ws: W[] = [user(), notepad(), { id: 't', title: 'Untitled - TextEdit', role: 'window', pid: 7, active: false }]
+  const d = desktop(ws, ({ tool, args }) => {
+    if (tool === 'desk_key' && args.keys === 'cmd+e') ws.push({ id: 'x', title: 'Export', role: 'dialog', pid: 4, active: false })
+    return undefined
+  })
+  await daemon(t, d.reply)
+  const r = await main({ steps: [{ app: 'Notepad' }, { key: 'cmd+e' }, { app: 'TextEdit' }, { key: 'Escape', window: 'Export', if_shown: true, timeout_ms: 300 }] })
+  assert.equal(r.trace?.[3]?.skipped, true, JSON.stringify(r))
+  assert.deepEqual(sent(d.calls, 'desk_key').filter((a) => a.keys === 'Escape'), [])
+})
+
 test('a background if_shown step in a plan with no window yet runs in the listed dialog', async (t) => {
   rmSync(`${process.env.SHUTTLE_FLOWS}/.pending.json`, { force: true })
   const ws: W[] = [user(), notepad(), { id: '2', title: 'Save changes?', role: 'dialog', pid: 4, active: false, owner: '1' }]
