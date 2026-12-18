@@ -116,6 +116,8 @@ const ALERT_DESK = 'press its button with the desk tool (snapshot with the dialo
 const ALERT_WAYS = `${ALERT_DESK}, or close it with {close: true} when it has a Cancel button`
 const INERT_KEY = /^shift\+[^+]$/i
 const ARROW_KEY = /^(shift\+)?(arrow)?(up|down|left|right)$/i
+const PAUSE = /^\s*(\d+(\.\d+)?\s*(ms|msecs?|milliseconds?|s|secs?|seconds?)?|short|brief(ly)?|(a )?moment|a (second|bit|while))\s*$/i
+const TITLED = /^\s*(window title|window|title)\s*:\s*/i
 const SAID: Record<string, string[]> = { link: ['link'], button: ['button', 'togglebutton'] }
 const FILLER = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'with', 'and', 'or', 'by', 'from', 'into', 'this', 'that', 'its', 'it', 'is', 'button', 'link', 'tab', 'field', 'box', 'icon', 'toggle', 'dropdown', 'input', 'control', 'item', 'entry'])
 const OPS = ['app', 'menu', 'click', 'check', 'set', 'type', 'key', 'wait', 'expect', 'verify', 'close'] as const
@@ -1892,6 +1894,8 @@ function fill(s: Step, p: Record<string, string>): Step {
 function malformed(s: Step, limit: number) {
   const key = TEXTS.find((k) => s[k] !== undefined && typeof s[k] !== 'string' && (s[k] !== null || k === 'type'))
   if (key) return `${key} takes a string`
+  if (s.wait && TITLED.test(s.wait)) return `wait takes the window title alone, as {wait: "${s.wait.replace(TITLED, '')}"}`
+  if (s.wait && PAUSE.test(s.wait)) return `wait takes a window title, and "${s.wait}" is a pause: a plan has no pause step, since each step waits for the window and element it acts on, and {verify, timeout_ms} waits for an element`
   if (s.secret !== undefined && typeof s.secret !== 'boolean') return 'secret takes true or false'
   if (s.if_shown !== undefined && typeof s.if_shown !== 'boolean') return 'if_shown takes true or false'
   if (s.if_shown && (!s.window || s.app || s.wait || s.expect || s.verify)) return 'if_shown needs window, and goes on a menu, click, check, set, type, key or close step'
