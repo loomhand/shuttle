@@ -235,7 +235,7 @@ pub struct Desk<B, D> {
     os: Os,
     acting: Arc<tokio::sync::Mutex<u64>>,
     turn_wait: Duration,
-    read: std::sync::Mutex<Option<Read>>,
+    reads: std::sync::Mutex<HashMap<(i64, i64), Read>>,
     shot_size: std::sync::Mutex<HashMap<(i64, i64), [f64; 2]>>,
     session: tokio::sync::Mutex<()>,
     allow: Allow,
@@ -264,7 +264,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             os,
             acting: Arc::new(tokio::sync::Mutex::new(0)),
             turn_wait: TURN_WAIT,
-            read: std::sync::Mutex::new(None),
+            reads: std::sync::Mutex::new(HashMap::new()),
             shot_size: std::sync::Mutex::new(HashMap::new()),
             session: tokio::sync::Mutex::new(()),
             allow: Allow::default(),
@@ -614,8 +614,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         if self.os == Os::Mac && args["session"] == WINDOW_SESSION && REPORT_TOOLS.contains(&tool) {
             args["post_action_wait"] = "none".into();
         }
-        if self.os == Os::Linux && args["session"] == WINDOW_SESSION && tool != "get_window_state" {
-            *lock(&self.read) = None;
+        let window = args["session"] == WINDOW_SESSION;
+        if self.os == Os::Linux && window && tool != "get_window_state" {
+            lock(&self.reads).clear();
         }
         if INPUT_TOOLS.contains(&tool) {
             *lock(&self.plain_click) = None;
@@ -633,6 +634,9 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let out = match human {
             Some(out) => out,
             None => self.driver.call(tool, args).await.map_err(|e| {
+                if window && e.contains(WINDOW_NEVER_READ) {
+                    lock(&self.reads).clear();
+                }
                 let kept = match tool {
                     "get_window_state" | "list_windows" => {
                         e.find(tool).map_or(0, |at| at + tool.len())
@@ -1729,10 +1733,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         let listed = self.driver_windows(json!({})).await?;
         let (_, w) = self.input_listed(&listed, window, pid, None).await?;
         let key = window_key(&w)?;
-        let reads = window.is_some()
-            && lock(&self.read)
-                .filter(|r| r.full && r.key == key)
-                .is_none();
+        let reads = window.is_some() && self.kept(key, true).is_none();
         let point = match window {
             Some(_) => self.desk_point(&w, at).await?,
             None => self.inside(&w, at).await?,
@@ -2163,9 +2164,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             self.raise(Some((w.pid, w.id))).await?;
             cover = self.cover(&req, w.pid).await?;
         }
-        let cached = lock(&self.read)
-            .filter(|r| r.key == (w.pid, w.id, w.bounds))
-            .map(|r| r.k);
+        let cached = self.kept((w.pid, w.id, w.bounds), false);
         let k = match cached {
             Some(k) => Some(k),
             None => self.pixels(w).await?,
@@ -2583,9 +2582,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
     async fn local(&self, w: &Value, (x, y): (f64, f64)) -> Result<(f64, f64), String> {
         let scale = self.scale().await?;
         let under = Under::of(w, (x / scale, y / scale)).ok_or(BACKGROUND_TARGET)?;
-        let cached = lock(&self.read)
-            .filter(|r| r.key == (under.pid, under.id, under.bounds))
-            .map(|r| r.k);
+        let cached = self.kept((under.pid, under.id, under.bounds), false);
         let (kx, ky) = match cached {
             Some(k) => k,
             None => self.pixels(&under).await?.ok_or(BACKGROUND_DESKTOP)?,
@@ -2700,21 +2697,39 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         v: &Value,
         full: bool,
     ) -> Result<Option<(f64, f64)>, String> {
-        *lock(&self.read) = None;
+        let mut reads = lock(&self.reads);
+        if self.os == Os::Mac {
+            reads.remove(&(key.0, key.1));
+        } else {
+            reads.clear();
+        }
         if refuses_pointer(v) {
             return Ok(None);
         }
         let k = image_scale(v, key.1)?;
-        *lock(&self.read) = Some(Read { key, k, full });
+        reads.insert(
+            (key.0, key.1),
+            Read {
+                bounds: key.2,
+                k,
+                full,
+            },
+        );
         Ok(Some(k))
+    }
+
+    /// Image scale kept for window `(pid, id)` while its bounds stay `bounds`; `full` wants a native read.
+    fn kept(&self, (pid, id, bounds): (i64, i64, [f64; 4]), full: bool) -> Option<(f64, f64)> {
+        lock(&self.reads)
+            .get(&(pid, id))
+            .filter(|r| r.bounds == bounds && (r.full || !full))
+            .map(|r| r.k)
     }
 
     /// The desk point of pixel `(x, y)` in the `shot` image of driver window `w`.
     async fn desk_point(&self, w: &Value, (x, y): (f64, f64)) -> Result<(f64, f64), String> {
         let key = window_key(w)?;
-        let cached = lock(&self.read)
-            .filter(|r| r.full && r.key == key)
-            .map(|r| r.k);
+        let cached = self.kept(key, true);
         let (kx, ky) = match cached {
             Some(k) => k,
             None => {
@@ -3238,7 +3253,7 @@ struct Held {
 
 #[derive(Clone, Copy)]
 struct Read {
-    key: (i64, i64, [f64; 4]),
+    bounds: [f64; 4],
     k: (f64, f64),
     full: bool,
 }
@@ -6579,6 +6594,113 @@ pub(crate) mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(err, RESIZED_SINCE_SHOT, "background {background}");
+        }
+    }
+
+    #[tokio::test]
+    async fn on_macos_clicks_alternating_between_two_windows_read_each_window_once() {
+        for background in [false, true] {
+            let driver = Duo::new();
+            let desk = Desk::new(|| Ok(notepad()), driver.clone(), Os::Mac).background(background);
+            alternate(&desk, &driver, &format!("background {background}")).await;
+            assert_eq!(driver.reads(), 2, "background {background}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_window_moved_to_another_display_costs_one_read_and_a_resized_one_refuses_its_shot_pixels()
+     {
+        for background in [false, true] {
+            let driver = Duo::new();
+            let desk = Desk::new(|| Ok(notepad()), driver.clone(), Os::Mac).background(background);
+            alternate(&desk, &driver, &format!("background {background}")).await;
+            let reads = driver.reads();
+            driver.place(50, [1700.0, 0.0, 800.0, 600.0], 1.0);
+            desk.run("desk_click", json!({"x": 2100.0, "y": 200.0}))
+                .await
+                .unwrap();
+            assert_eq!(
+                (driver.reads() - reads, driver.landed().last()),
+                (1, Some(&(2100.0, 200.0))),
+                "background {background}"
+            );
+            desk.run("desk_click", json!({"x": 300.0, "y": 200.0}))
+                .await
+                .unwrap();
+            assert_eq!(
+                (driver.reads() - reads, driver.landed().last()),
+                (1, Some(&(300.0, 200.0))),
+                "background {background}"
+            );
+            desk.run("desk_shot", json!({"window": "abD"}))
+                .await
+                .unwrap();
+            driver.place(50, [1700.0, 0.0, 1000.0, 600.0], 1.0);
+            let clicks = driver.sent("click").len();
+            let err = desk
+                .run(
+                    "desk_click",
+                    json!({"x": 400.0, "y": 300.0, "window": "abD"}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err, RESIZED_SINCE_SHOT, "background {background}");
+            assert_eq!(
+                driver.sent("click").len(),
+                clicks,
+                "background {background}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_lost_its_frames_costs_one_read_not_a_stuck_window() {
+        for background in [false, true] {
+            let driver = Duo::new();
+            let desk = Desk::new(|| Ok(notepad()), driver.clone(), Os::Mac).background(background);
+            alternate(&desk, &driver, &format!("background {background}")).await;
+            let reads = driver.reads();
+            driver.forget();
+            desk.run(
+                "desk_click",
+                json!({"x": 400.0, "y": 300.0, "window": "abC"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (driver.reads() - reads, driver.landed().last()),
+                (1, Some(&(200.0, 150.0))),
+                "background {background}"
+            );
+        }
+        let driver = Duo::new();
+        let desk = Desk::new(|| Ok(notepad()), driver.clone(), Os::Mac).background(true);
+        alternate(&desk, &driver, "scroll").await;
+        let (reads, landed) = (driver.reads(), driver.landed().len());
+        driver.forget();
+        let scroll = json!({"direction": "down", "x": 400.0, "y": 300.0, "window": "abD"});
+        let err = desk.run("desk_scroll", scroll.clone()).await.unwrap_err();
+        assert!(err.contains(WINDOW_NEVER_READ), "{err}");
+        assert_eq!(
+            (driver.reads() - reads, driver.landed().len() - landed),
+            (0, 0),
+            "refused scroll"
+        );
+        desk.run("desk_scroll", scroll).await.unwrap();
+        assert_eq!(
+            (driver.reads() - reads, driver.landed().last()),
+            (1, Some(&(1100.0, 150.0))),
+            "second scroll"
+        );
+    }
+
+    #[tokio::test]
+    async fn off_macos_the_read_cache_stays_one_slot() {
+        for os in [Os::Linux, Os::Windows] {
+            let driver = Duo::new();
+            let desk = Desk::new(|| Ok(notepad()), driver.clone(), os).background(true);
+            alternate(&desk, &driver, &format!("{os:?}")).await;
+            assert_eq!(driver.reads(), 10, "{os:?}");
         }
     }
 
@@ -13782,6 +13904,175 @@ pub(crate) mod tests {
                 _ => json!({}),
             })
         }
+    }
+
+    struct Duo {
+        calls: Mutex<Vec<(String, Value)>>,
+        windows: Mutex<Vec<Placed>>,
+        frames: Mutex<HashMap<i64, f64>>,
+        landed: Mutex<Vec<(f64, f64)>>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Placed {
+        pid: i64,
+        id: i64,
+        title: &'static str,
+        bounds: [f64; 4],
+        backing: f64,
+    }
+
+    impl Duo {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+                windows: Mutex::new(vec![
+                    Placed {
+                        pid: 7,
+                        id: 40,
+                        title: "abC",
+                        bounds: [0.0, 0.0, 800.0, 600.0],
+                        backing: 2.0,
+                    },
+                    Placed {
+                        pid: 8,
+                        id: 50,
+                        title: "abD",
+                        bounds: [900.0, 0.0, 800.0, 600.0],
+                        backing: 2.0,
+                    },
+                ]),
+                frames: Mutex::new(HashMap::new()),
+                landed: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn place(&self, id: i64, bounds: [f64; 4], backing: f64) {
+            for w in self
+                .windows
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .filter(|w| w.id == id)
+            {
+                (w.bounds, w.backing) = (bounds, backing);
+            }
+        }
+
+        fn forget(&self) {
+            self.frames.lock().unwrap().clear();
+        }
+
+        fn sent(&self, tool: &str) -> Vec<Value> {
+            sent(&self.calls, tool)
+        }
+
+        fn reads(&self) -> usize {
+            self.sent("get_window_state").len()
+        }
+
+        fn landed(&self) -> Vec<(f64, f64)> {
+            self.landed.lock().unwrap().clone()
+        }
+    }
+
+    impl Input for Arc<Duo> {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((tool.to_owned(), args.clone()));
+            let id = args["window_id"]
+                .as_i64()
+                .or(args["target"]["window_id"].as_i64());
+            let window = self
+                .windows
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|w| Some(w.id) == id)
+                .copied();
+            Ok(match (tool, window) {
+                ("get_screen_size", _) => json!({"structuredContent": {"scale_factor": 1.0}}),
+                ("list_windows", _) => {
+                    let windows: Vec<Value> = self
+                        .windows
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|&Placed { pid, id, title, bounds: [x, y, w, h], .. }| json!({"pid": pid, "window_id": id, "layer": 0, "z_index": id, "title": title, "is_on_screen": true, "bounds": {"x": x, "y": y, "width": w, "height": h}}))
+                        .collect();
+                    json!({"structuredContent": {"windows": windows}})
+                }
+                ("get_window_state", Some(p)) => {
+                    let [x, y, w, h] = p.bounds;
+                    let native = w * p.backing;
+                    let shown = if args["max_image_dimension"] == 0 {
+                        native
+                    } else {
+                        native.min(Wide::CAP)
+                    };
+                    self.frames.lock().unwrap().insert(p.id, native / shown);
+                    let k = shown / w;
+                    json!({"structuredContent": {
+                        "screenshot_width": shown, "screenshot_height": h * k,
+                        "window_bounds": {"x": x, "y": y, "width": w, "height": h}
+                    }, "content": [{"type": "image", "data": B64.encode(rgb_png(vec![0; 3], [0, 0, 1, 1], None).unwrap())}]})
+                }
+                ("click" | "scroll" | "drag", Some(p)) => {
+                    let Some(ratio) = self.frames.lock().unwrap().get(&p.id).copied() else {
+                        return Err(format!(
+                            "{tool}: window_never_read: No screenshot of window {} in this session: it has not been read yet. Call get_window_state(pid:{}, window_id:{}) and take x,y from that window's own screenshot; pixels read off another window's screenshot do not apply to it.",
+                            p.id, p.pid, p.id
+                        ));
+                    };
+                    let ([x, y, ..], backing) = (p.bounds, p.backing);
+                    if let Some((lx, ly)) = args["x"].as_f64().zip(args["y"].as_f64()) {
+                        self.landed
+                            .lock()
+                            .unwrap()
+                            .push((x + lx * ratio / backing, y + ly * ratio / backing));
+                    }
+                    json!({})
+                }
+                _ => json!({}),
+            })
+        }
+    }
+
+    async fn alternate<B: Access + 'static>(desk: &Desk<B, Arc<Duo>>, driver: &Duo, case: &str) {
+        for window in ["abC", "abD"] {
+            desk.run("desk_shot", json!({"window": window}))
+                .await
+                .unwrap();
+        }
+        for window in ["abC", "abD", "abC", "abD"] {
+            desk.run(
+                "desk_click",
+                json!({"x": 400.0, "y": 300.0, "window": window}),
+            )
+            .await
+            .unwrap();
+        }
+        for x in [300.0, 1300.0, 300.0, 1300.0] {
+            desk.run("desk_click", json!({"x": x, "y": 200.0}))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            driver.landed(),
+            [
+                (200.0, 150.0),
+                (1100.0, 150.0),
+                (200.0, 150.0),
+                (1100.0, 150.0),
+                (300.0, 200.0),
+                (1300.0, 200.0),
+                (300.0, 200.0),
+                (1300.0, 200.0)
+            ],
+            "{case}"
+        );
     }
 
     struct Stack(Arc<Mutex<Vec<(String, Value)>>>, Mutex<Value>);
