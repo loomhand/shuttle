@@ -198,6 +198,38 @@ pub(crate) fn check_grab(target: Option<(i64, i64)>) -> Result<(), String> {
     grab_verdict(target, mask, active, began_in)
 }
 
+pub(crate) fn keyboard_held(conn: &RustConnection, root: Window) -> bool {
+    let Ok(probe) = conn.generate_id() else {
+        return false;
+    };
+    let aux = CreateWindowAux::new();
+    let _ = conn.create_window(
+        0,
+        probe,
+        root,
+        -1,
+        -1,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &aux,
+    );
+    let (mode, now) = (GrabMode::ASYNC, x11rb::CURRENT_TIME);
+    let status = conn
+        .grab_keyboard(false, probe, now, mode, mode)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.status);
+    let _ = conn.destroy_window(probe);
+    let _ = conn.flush();
+    matches!(
+        status,
+        Some(GrabStatus::ALREADY_GRABBED | GrabStatus::FROZEN)
+    )
+}
+
 /// Presses `keysyms` in order, each held, and releases them in reverse; false, pressing nothing, when one has no unshifted keycode or X is unreachable.
 fn press_keys(keysyms: &[u32], stop: &AtomicBool) -> Result<bool, String> {
     let Ok((conn, n)) = x11rb::connect(None) else {
@@ -463,38 +495,6 @@ fn keysym(c: char) -> Option<u32> {
         '\t' => Some(TAB),
         _ => None,
     }
-}
-
-pub(crate) fn keyboard_held(conn: &RustConnection, root: Window) -> bool {
-    let Ok(probe) = conn.generate_id() else {
-        return false;
-    };
-    let aux = CreateWindowAux::new();
-    let _ = conn.create_window(
-        0,
-        probe,
-        root,
-        -1,
-        -1,
-        1,
-        1,
-        0,
-        WindowClass::INPUT_ONLY,
-        0,
-        &aux,
-    );
-    let (mode, now) = (GrabMode::ASYNC, x11rb::CURRENT_TIME);
-    let status = conn
-        .grab_keyboard(false, probe, now, mode, mode)
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .map(|r| r.status);
-    let _ = conn.destroy_window(probe);
-    let _ = conn.flush();
-    matches!(
-        status,
-        Some(GrabStatus::ALREADY_GRABBED | GrabStatus::FROZEN)
-    )
 }
 
 fn popups(conn: &RustConnection, root: Window, size: (i32, i32)) -> Vec<Popup> {

@@ -1158,16 +1158,6 @@ pub fn bound_waits() {
     set_timeout(&system_wide());
 }
 
-fn main_bundle(exe: &Path) -> Option<String> {
-    let macos = exe.parent()?;
-    let contents = macos.parent()?;
-    let bundle = contents.parent()?;
-    let main = macos.file_name()? == "MacOS"
-        && contents.file_name()? == "Contents"
-        && bundle.extension()? == "app";
-    main.then(|| bundle.file_stem().map(|s| s.to_string_lossy().into_owned()))?
-}
-
 #[cfg(not(test))]
 pub(crate) fn focused_window() -> Option<(i64, i64)> {
     let pid = i32::try_from(front_app()?).ok()?;
@@ -1176,6 +1166,16 @@ pub(crate) fn focused_window() -> Option<(i64, i64)> {
         window = attr(&window, "AXParent")?;
     }
     Some((i64::from(pid), i64::from(number_of(&window)?)))
+}
+
+fn main_bundle(exe: &Path) -> Option<String> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let main = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app";
+    main.then(|| bundle.file_stem().map(|s| s.to_string_lossy().into_owned()))?
 }
 
 fn names_entry(

@@ -3360,10 +3360,6 @@ pub(crate) async fn ask_grab(grab: GrabCheck, target: Option<(i64, i64)>) -> Res
         .map_err(|e| format!("XTest: {e}"))?
 }
 
-fn human() -> bool {
-    HUMAN.try_with(|h| *h).unwrap_or(false)
-}
-
 pub(crate) fn hold_for_hand(turn: &Turn) {
     let _ = HAND_TURN.try_with(|t| *t.borrow_mut() = Arc::downgrade(turn));
 }
@@ -3408,6 +3404,10 @@ pub(crate) async fn human_press(
     Ok(pressed.then(|| {
         json!({"content": [{"type": "text", "text": text}], "structuredContent": {"effect": "unverifiable"}})
     }))
+}
+
+fn human() -> bool {
+    HUMAN.try_with(|h| *h).unwrap_or(false)
 }
 
 /// The keysyms of a desktop key or hotkey request and its key names; none for a key without one.
