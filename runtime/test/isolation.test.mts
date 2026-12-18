@@ -13,12 +13,13 @@ test('a plan, a save and a reindex write flows, the index, the pending chain and
     if (tool === 'desk_snapshot') return JSON.stringify({ window: win, nodes: [], truncated: false })
     return '{"ok":true}'
   })
+  const flows = process.env.SHUTTLE_FLOWS ?? ''
   const ran = await main({ steps: [{ app: 'Mousepad' }, { key: 'ctrl+s' }] })
   assert.equal(ran.ok, true, JSON.stringify(ran))
+  assert.ok(existsSync(`${flows}/mousepad-save.json`))
   const saved = await main({ save: 'saved' })
   assert.equal(saved.ok, true, JSON.stringify(saved))
   assert.equal((await main({ reindex: true })).ok, true)
-  const flows = process.env.SHUTTLE_FLOWS ?? ''
   for (const n of ['.runs.jsonl', '.pending.json', 'INDEX', 'saved.json']) assert.ok(existsSync(`${flows}/${n}`), n)
   assert.ok(!existsSync(`${flows}/mousepad-save.json`))
   const tools = process.platform !== 'darwin' || spawnSync('xcode-select', ['-p']).status === 0

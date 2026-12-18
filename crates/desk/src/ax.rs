@@ -141,7 +141,7 @@ static HANG: Mutex<Hang> = Mutex::new(Hang {
 static CGS: OnceLock<Option<Cgs>> = OnceLock::new();
 static DRIVER: LazyLock<Option<PathBuf>> = LazyLock::new(driver_exe);
 
-/// The AX backend: a window's id is its window number, any other element's `pid/n`, `n` unique in this process.
+/// The AX backend: a window's id is its window number when it has one, any other element's `pid/n`, `n` unique in this process.
 pub struct Ax {
     names: CFArray<CFString>,
     app_names: CFArray<CFString>,
