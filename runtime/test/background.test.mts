@@ -1076,6 +1076,41 @@ test('a plan stopped for a step sent but not confirmed or for a theft counts as 
   }
 })
 
+test('a background theft after a skipped if_shown step is charged to the last step that ran, mid-plan and at the end', async (t) => {
+  const skip = { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 50 }
+  for (const steps of [[{ app: 'Notepad' }, { key: 'alt' }, skip, { type: 'x' }], [{ app: 'Notepad' }, { key: 'alt' }, skip]]) {
+    const ws = [user(), notepad()]; let lists = -1
+    const d = desktop(ws, ({ tool, args }) => {
+      if (tool === 'desk_key' && args.keys === 'alt') lists = 0
+      if (tool === 'desk_windows' && lists >= 0 && ++lists === 2) { ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: true } }
+      return undefined
+    })
+    await daemon(t, d.reply)
+    const r = await main({ steps })
+    assert.equal(r.ok, false, JSON.stringify(r))
+    assert.equal(r.escalate?.step, 1, JSON.stringify(r))
+    const chain = (JSON.parse(readFileSync(`${process.env.SHUTTLE_FLOWS}/.pending.json`, 'utf8')) as Record<string, { steps: unknown[] }>)['']
+    assert.deepEqual(chain?.steps, [{ app: 'Notepad' }], JSON.stringify(chain))
+  }
+})
+
+test('a background theft with no step run in the call is charged to the step it stopped, from the first step and from a later start', async (t) => {
+  const skip = { click: 'Don\'t Save', window: 'Save changes?', if_shown: true, timeout_ms: 50 }
+  for (const [p, step] of [[{ steps: [skip, { type: 'x' }] }, 1], [{ steps: [{ app: 'Notepad' }, skip, { type: 'x' }], start: 1 }, 2]] as const) {
+    const ws = [user(), notepad()]; let lists = -1
+    const d = desktop(ws, ({ tool }) => {
+      if (tool === 'desk_windows' && lists >= 0 && ++lists === 2) { ws[0] = { ...user(), active: false }; ws[1] = { ...notepad(), active: true } }
+      return undefined
+    })
+    await daemon(t, d.reply)
+    assert.equal((await main({ steps: [{ app: 'Notepad' }] })).ok, true)
+    lists = 0
+    const r = await main({ ...p, steps: [...p.steps] })
+    assert.equal(r.ok, false, JSON.stringify(r))
+    assert.equal(r.escalate?.step, step, JSON.stringify(r))
+  }
+})
+
 test('a background locate that presses its element carries the note of a press the driver could not confirm', async (t) => {
   const nodes = [
     { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Calculator', states: [] },

@@ -189,3 +189,17 @@ test('a saved flow templates a typed value in the page address of a web step, an
   assert.equal(replay.ok, true, JSON.stringify(replay).slice(0, 300))
   assert.deepEqual(pressed(calls.slice(from)), ['7/4'])
 })
+
+test('a saved flow keeps the page address of a web step literal for a value typed at that step, and replays with another value', async (t) => {
+  const calls = await browser(t, { url: () => 'https://router.test/admin/login', focused: '7/3', els: [{ id: '7/3', role: 'textbox', name: 'User' }] })
+  for (const p of [{ steps: [{ app: 'Browser' }, { type: 'admin', web: { url: 'https://router.test/admin/login' } }] }, { steps: [{ app: 'Browser' }, { type: '{{text}}', web: { url: 'https://router.test/admin/login' } }], params: { text: 'admin' } }]) {
+    const r = await main(p)
+    assert.equal(typeof r.saved, 'string', JSON.stringify(r).slice(0, 300))
+    const saved = JSON.parse(readFileSync(`${process.env.SHUTTLE_FLOWS}/${r.saved}.json`, 'utf8')) as { steps: { web?: { url: string } }[] }
+    assert.deepEqual(saved.steps.map((s) => s.web?.url), [undefined, 'https://router.test/admin/login'])
+    const from = calls.length
+    const replay = await main({ flow: String(r.saved), params: { text: 'operator' } })
+    assert.equal(replay.ok, true, JSON.stringify(replay).slice(0, 300))
+    assert.deepEqual(calls.slice(from).filter((c) => c.tool === 'desk_type').map((c) => c.args.text), ['operator'])
+  }
+})
