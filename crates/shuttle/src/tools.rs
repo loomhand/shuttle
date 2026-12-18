@@ -124,7 +124,7 @@ fn builtins() -> Value {
                         "wait": {"type": "string", "description": "A window title to wait for"},
                         "menu": {"type": "string", "description": "A menu path joined by >"},
                         "check": {"type": "string", "description": "A toggle or menu toggle to set"},
-                        "on": {"type": "boolean", "description": "The state check sets or verify reads"},
+                        "on": {"type": "boolean", "description": "The state check or menu sets, or verify reads"},
                         "set": {"type": "string", "description": "A field to set to value"},
                         "value": {"type": "string", "description": "The text set types or verify reads"},
                         "verify": {"type": "string", "description": "An element to read back"},
