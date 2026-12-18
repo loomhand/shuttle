@@ -78,6 +78,36 @@ test('a menu toggle whose state only pixels show reports no state after its pres
   assert.deepEqual(r.caveats?.map((c) => c.step), [0], JSON.stringify(r))
 })
 
+test('a check on a pixel-read menu entry that the step before opened keeps that menu and presses only the entry', { skip: process.platform === 'darwin' }, async (t) => {
+  const state = { open: false, on: false }
+  const presses: string[] = []
+  const nodes = () => [
+    { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
+    { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing'] },
+    { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 0, 40, 20] },
+    { ref: 3, id: '1/4', parent: 2, depth: 3, role: 'menuitem', name: 'Status Bar', states: state.open ? ['showing'] : [], bounds: [100, 20, 140, 22] },
+  ]
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
+    if (tool === 'desk_read') { const n = nodes().find((x) => x.id === args.id); return n ? JSON.stringify(n) : { text: `no element ${String(args.id)}`, error: true } }
+    if (tool === 'desk_press') {
+      presses.push(String(args.id))
+      if (args.id === '1/3') state.open = !state.open
+      if (args.id === '1/4') { state.on = !state.on; state.open = false }
+      return '{"ok":true,"how":"click"}'
+    }
+    if (tool === 'desk_shot') return { text: '', image: gray(120, 28).toString('base64') }
+    if (tool === 'model_ask') return JSON.stringify({ text: JSON.stringify({ on: state.on }), usage })
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ menu: 'View' }, { check: 'Status Bar', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(presses, ['1/3', '1/4'])
+  assert.equal(state.on, true)
+})
+
 test('a Windows menu toggle read by pixels keeps the menu the plan opened and never presses its popup', { skip: process.platform !== 'win32' }, async (t) => {
   const state = { open: false, on: true }
   const presses: string[] = []
@@ -111,7 +141,7 @@ test('a Windows menu toggle read by pixels keeps the menu the plan opened and ne
   assert.equal(state.on, false)
 })
 
-test('a check on a gtk menu entry that reports a plain menuitem sets it through its action, and an entry already on takes no input', { skip: process.platform !== 'linux' }, async (t) => {
+test('a check on a gtk menu entry that reports a plain menuitem sets it through its action, and an entry already on is not pressed and its menu is closed', { skip: process.platform !== 'linux' }, async (t) => {
   const bin = mkdtempSync(`${tmpdir()}/gtk-`)
   const comm = readFileSync('/proc/self/comm', 'utf8').trim()
   writeFileSync(`${bin}/gdbus`, `#!/bin/sh
@@ -154,7 +184,7 @@ esac
     return '{"ok":true}'
   })
   const steps = [{ app: 'mousepad' }, { menu: 'View' }, { check: 'Word Wrap', on: true }, { verify: 'Word Wrap', on: true }]
-  for (const [before, sent, was] of [['false', ['1.4/83', '1.4/125'], 'off'], ['true', ['1.4/83'], 'on']] as const) {
+  for (const [before, sent, was, closed] of [['false', ['1.4/83', '1.4/125'], 'off', []], ['true', ['1.4/83'], 'on', ['Escape']]] as const) {
     writeFileSync(`${bin}/state`, `${before}\n`); view.open = false; presses.length = 0; keys.length = 0
     const r = await main({ steps })
     const row = `${before}: ${JSON.stringify(r)}`
@@ -162,7 +192,7 @@ esac
     assert.equal(r.done, 4, row)
     assert.equal(r.trace?.[2]?.was, was, row)
     assert.deepEqual(presses, sent, row)
-    assert.deepEqual(keys, [], row)
+    assert.deepEqual(keys, closed, row)
     assert.equal(readFileSync(`${bin}/state`, 'utf8').trim(), 'true', row)
   }
 })

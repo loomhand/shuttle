@@ -1837,7 +1837,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     if (read) await replaced(nodes, read, before); else if (inert(nodes, hit.n, tree.snap.nodes[hit.i])) rec.inert = true; else await settle(w.title)
     return
   }
-  if (s.check) { if (hit.n.role === 'menuitem') await menuToggle(w, nodes, hit, s.on ?? true, rec); else await setState(s, hit, rec, w); return }
+  if (s.check) { if (hit.n.role !== 'menuitem') { await setState(s, hit, rec, w); return } if (hit.n.shown) rec.opened = menus(nodes, hit.n.parent).length; await menuToggle(w, nodes, hit, s.on ?? true, rec); return }
   const raw = s.value
   if (raw === undefined) throw new Surprise(`set "${target}" needs a value`, await seen())
   const guarded = !!tree.snap.nodes[hit.i]?.states.includes('protected')
