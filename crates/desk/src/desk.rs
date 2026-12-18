@@ -3360,10 +3360,6 @@ pub(crate) async fn ask_grab(grab: GrabCheck, target: Option<(i64, i64)>) -> Res
         .map_err(|e| format!("XTest: {e}"))?
 }
 
-fn human() -> bool {
-    HUMAN.try_with(|h| *h).unwrap_or(false)
-}
-
 pub(crate) fn hold_for_hand(turn: &Turn) {
     let _ = HAND_TURN.try_with(|t| *t.borrow_mut() = Arc::downgrade(turn));
 }
@@ -3408,6 +3404,10 @@ pub(crate) async fn human_press(
     Ok(pressed.then(|| {
         json!({"content": [{"type": "text", "text": text}], "structuredContent": {"effect": "unverifiable"}})
     }))
+}
+
+fn human() -> bool {
+    HUMAN.try_with(|h| *h).unwrap_or(false)
 }
 
 /// The keysyms of a desktop key or hotkey request and its key names; none for a key without one.
@@ -7672,6 +7672,30 @@ pub(crate) mod tests {
         assert!(out.get("unverified").is_none(), "{out}");
     }
 
+    #[test]
+    fn several_inputs_report_the_weakest_effect_with_its_escalation() {
+        let out = |effect: &str, escalation: Value| json!({"structuredContent": {"effect": effect, "escalation": escalation}});
+        let mut seen = None;
+        weakest(&mut seen, &out("confirmed", Value::Null));
+        weakest(
+            &mut seen,
+            &out("partial", json!({"reason": "r", "target": "t", "x": 1})),
+        );
+        weakest(&mut seen, &out("unverifiable", Value::Null));
+        assert_eq!(
+            seen,
+            Some(json!({"effect": "partial", "escalation": {"reason": "r", "target": "t"}}))
+        );
+        weakest(&mut seen, &out("suspected_noop", Value::Null));
+        weakest(&mut seen, &out("confirmed", Value::Null));
+        assert_eq!(seen, Some(json!({"effect": "suspected_noop"})));
+        let mut seen = None;
+        weakest(&mut seen, &out("confirmed", Value::Null));
+        weakest(&mut seen, &out("new", Value::Null));
+        weakest(&mut seen, &out("unverifiable", Value::Null));
+        assert_eq!(seen, Some(json!({"effect": "new"})));
+    }
+
     #[tokio::test]
     async fn every_input_result_carries_the_driver_effect_and_only_background_input_an_unverified_note()
      {
@@ -11403,6 +11427,21 @@ pub(crate) mod tests {
             mail.run("desk_key", json!({"keys": "ctrl+s"})).await
         ));
         assert!(refused(mail.run("desk_type", json!({"text": "x"})).await));
+    }
+
+    #[tokio::test]
+    async fn an_app_allowlist_refuses_another_app_s_window_or_element_named_by_id() {
+        let desk =
+            Desk::new(|| Ok(Apps), Screen(Arc::default()), Os::Mac).allow(&["notepad".into()]);
+        for (tool, args) in [
+            ("desk_read", json!({"id": "8/5"})),
+            ("desk_snapshot", json!({"id": "8/1"})),
+            ("desk_close", json!({"id": "8/1", "window": "Inbox"})),
+            ("desk_focus", json!({"id": "8/1", "window": "Inbox"})),
+        ] {
+            assert!(refused(desk.run(tool, args).await), "{tool}");
+        }
+        assert!(!refused(desk.run("desk_read", json!({"id": "4/5"})).await));
     }
 
     #[tokio::test]

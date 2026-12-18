@@ -453,7 +453,7 @@ test('a pressed password field stays the field a background type goes to across 
   }
 })
 
-test('a macOS background plan with no app step after another app\'s plan left its chain at that app\'s untitled alert works in that alert by the chain, never in the alert of the other app, and with no chain has no window at all', { skip: process.platform !== 'darwin' }, async (t) => {
+test('a macOS background plan with no app step after another app\'s plan left its chain at that app\'s untitled alert stops at that alert by the chain, never in the alert of the other app, and with no chain has no window at all', { skip: process.platform !== 'darwin' }, async (t) => {
   const other: W = { id: '301', title: '', role: 'dialog', pid: 3000, active: false, app: 'Other' }
   const alert: W = { id: '201', title: '', role: 'dialog', pid: 4, active: false, app: 'R89Kit' }
   const d = desktop([user(), other, alert], ({ tool, args }) => {

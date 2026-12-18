@@ -141,7 +141,7 @@ static HANG: Mutex<Hang> = Mutex::new(Hang {
 static CGS: OnceLock<Option<Cgs>> = OnceLock::new();
 static DRIVER: LazyLock<Option<PathBuf>> = LazyLock::new(driver_exe);
 
-/// The AX backend: element ids are `pid/n`, `n` unique in this process, kept while this backend lives.
+/// The AX backend: a window's id is its window number when it has one, any other element's `pid/n`, `n` unique in this process.
 pub struct Ax {
     names: CFArray<CFString>,
     app_names: CFArray<CFString>,
@@ -1070,13 +1070,13 @@ pub fn typing() -> (Option<u32>, bool) {
         .and_then(pid)
         .and_then(|p| u32::try_from(p).ok())
         .or_else(front_app);
-    let secure = secure_input();
-    let field = focused.is_some_and(|f| {
-        [attr(&f, "AXSubrole"), attr(&f, "AXRole")]
-            .into_iter()
-            .any(|a| string(a) == "AXSecureTextField")
-    });
-    (pid, secure || field)
+    let secure = secure_input()
+        || focused.is_some_and(|f| {
+            values::<2>(&names(FIELD_ATTRS), &f)
+                .into_iter()
+                .any(|a| string(a) == "AXSecureTextField")
+        });
+    (pid, secure)
 }
 
 pub fn focused() -> Option<Focused> {
@@ -1158,16 +1158,6 @@ pub fn bound_waits() {
     set_timeout(&system_wide());
 }
 
-fn main_bundle(exe: &Path) -> Option<String> {
-    let macos = exe.parent()?;
-    let contents = macos.parent()?;
-    let bundle = contents.parent()?;
-    let main = macos.file_name()? == "MacOS"
-        && contents.file_name()? == "Contents"
-        && bundle.extension()? == "app";
-    main.then(|| bundle.file_stem().map(|s| s.to_string_lossy().into_owned()))?
-}
-
 #[cfg(not(test))]
 pub(crate) fn focused_window() -> Option<(i64, i64)> {
     let pid = i32::try_from(front_app()?).ok()?;
@@ -1176,6 +1166,16 @@ pub(crate) fn focused_window() -> Option<(i64, i64)> {
         window = attr(&window, "AXParent")?;
     }
     Some((i64::from(pid), i64::from(number_of(&window)?)))
+}
+
+fn main_bundle(exe: &Path) -> Option<String> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let main = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app";
+    main.then(|| bundle.file_stem().map(|s| s.to_string_lossy().into_owned()))?
 }
 
 fn names_entry(

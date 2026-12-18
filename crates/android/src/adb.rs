@@ -180,7 +180,7 @@ impl Android {
         }
         let mut out = shot?;
         let saved = Saved {
-            window: front.id.clone(),
+            window: front.id,
             screen: front.screen,
             points: elements.iter().map(Node::center).collect(),
         };

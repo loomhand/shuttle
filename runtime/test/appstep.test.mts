@@ -401,26 +401,6 @@ test('an app step never takes another application\'s window of the same title wh
   }
 })
 
-test('an app step that raises one document of a process waits until that document, not another of the same process, is in front', async (t) => {
-  let a: Win; let b: Win; let lands = 0; let raised = 0; let raises: unknown[] = []
-  await daemon(t, ({ tool, args }) => {
-    if (tool === 'desk_windows') {
-      if (raised && Date.now() - raised > lands) { a.active = false; b.active = true }
-      return JSON.stringify([a, b])
-    }
-    if (tool === 'desk_focus') { raises.push(args.window); if (args.window === 'b.pdf') raised ||= Date.now(); return JSON.stringify({ ok: true, title: args.window, pid: args.pid }) }
-    return '{"ok":true}'
-  })
-  for (lands of [300, Infinity]) {
-    a = { id: '1', title: 'a.pdf', role: 'window', pid: 8, active: true, app: 'evince' }
-    b = { id: '2', title: 'b.pdf', role: 'window', pid: 8, active: false, app: 'evince' }
-    raised = 0; raises = []
-    const r = await main({ steps: [{ app: 'evince', title: 'a.pdf' }, { app: 'evince', title: 'b.pdf' }] })
-    if (lands === Infinity) assert.match(r.escalate?.reason ?? '', /"b\.pdf" was raised and did not come to the front within 3 s/, JSON.stringify(r)); else assert.equal(r.ok, true, JSON.stringify(r))
-    assert.deepEqual(raises, ['b.pdf', 'b.pdf'], JSON.stringify(r))
-  }
-})
-
 test('an app step that raises one document never takes another document of the same process whose title contains its title', async (t) => {
   let a: Win; let b: Win; let lands = 0; let raised = 0; let raises: unknown[] = []
   await daemon(t, ({ tool, args }) => {

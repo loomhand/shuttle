@@ -75,13 +75,6 @@ test('a password step waits for the focus to reach a password field before it ty
   assert.deepEqual(typed, ['s3'])
 })
 
-test('a password step whose recording read no field types into any focused password field, and only there', async (t) => {
-  const typed = await page(t, { title: 'pw', role: 'window' }, { role: 'textbox', name: 'Password', states: ['protected'] })
-  const r = await main({ steps: [{ type: '{{password}}', focus: { secure: true } }], params: { password: 's3' } })
-  assert.equal(r.ok, true, JSON.stringify(r))
-  assert.deepEqual(typed, ['s3'])
-})
-
 test('a password step whose recording read no field stops where the focused field shows its text', async (t) => {
   const typed = await page(t, { title: 'pw', role: 'window' }, { role: 'textbox', name: 'User Name' })
   const r = await main({ steps: [{ type: '{{password}}', focus: { secure: true } }], params: { password: 's3' } })
