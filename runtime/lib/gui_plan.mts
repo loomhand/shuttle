@@ -1990,7 +1990,7 @@ function templated(steps: Step[], params: Record<string, string>) {
     let v = text; const matched = new Set<string>()
     for (const { n, x, to, whole } of pieces) {
       if ((!whole && matched.has(n)) || (from[n] ?? -1) >= before) continue
-      const next = outside(v, x, to)
+      const next = outside(v, edged(x), to)
       if (whole && next !== v) matched.add(n)
       v = next
     }
@@ -2001,6 +2001,10 @@ function templated(steps: Step[], params: Record<string, string>) {
     if (t.web?.url) t.web = { ...t.web, url: named(t.web.url, i) }
   }
   return { steps: out, params: unsecret(out, p) }
+}
+
+export function edged(x: string) {
+  return new RegExp(`(?<![A-Za-z0-9](?=[\\p{L}\\p{N}]))${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!(?<=[\\p{L}\\p{N}])[A-Za-z0-9])`, 'gu')
 }
 
 function unsecret(steps: Step[], params: Record<string, string>) {

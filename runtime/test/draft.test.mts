@@ -3,6 +3,7 @@ import { test } from 'node:test'
 
 import { daemon, gray } from './daemon.mts'
 import { main, outside, type Event } from '../lib/draft.mts'
+import { edged } from '../lib/gui_plan.mts'
 
 const crop = gray(200, 100).toString('base64')
 const keys = (text: string, app = 'TextEdit') => [...text].map((c, i) => ({ t: i, kind: 'key' as const, code: 0, text: c, mods: [], app }))
@@ -134,14 +135,26 @@ test('a shorter param value inside a longer one never replaces text inside the p
   assert.deepEqual(d.steps.filter((s) => 'type' in s).map((s) => s.type), ['{{user}}'])
 })
 
-test('a param value is templated only where no letter or digit touches it on either side', () => {
-  assert.equal(outside('https://shop.test/orders?id=102345', '234', '{{qty}}'), 'https://shop.test/orders?id=102345')
-  assert.equal(outside('https://shop.test/orders/234', '234', '{{qty}}'), 'https://shop.test/orders/{{qty}}')
-  assert.equal(outside('Order 234 - Editor', '234', '{{qty}}'), 'Order {{qty}} - Editor')
-  assert.equal(outside('docs/a.txt - Editor', 'a.txt', '{{file:base}}'), 'docs/{{file:base}} - Editor')
-  assert.equal(outside('C:\\x\\a.txt', 'a.txt', '{{file:base}}'), 'C:\\x\\{{file:base}}')
-  assert.equal(outside('Johnson and John', 'John', '{{name}}'), 'Johnson and {{name}}')
-  assert.equal(outside('notes (1+1).txt', '(1+1).txt', '{{f}}'), 'notes {{f}}')
+test('a saved value is templated where no ASCII letter or digit runs on from a letter or digit at its end, and next to its punctuation', () => {
+  assert.equal(outside('https://shop.test/orders?id=102345', edged('234'), '{{qty}}'), 'https://shop.test/orders?id=102345')
+  assert.equal(outside('https://shop.test/orders/234', edged('234'), '{{qty}}'), 'https://shop.test/orders/{{qty}}')
+  assert.equal(outside('Order 234 - Editor', edged('234'), '{{qty}}'), 'Order {{qty}} - Editor')
+  assert.equal(outside('docs/a.txt - Editor', edged('a.txt'), '{{file:base}}'), 'docs/{{file:base}} - Editor')
+  assert.equal(outside('C:\\x\\a.txt', edged('a.txt'), '{{file:base}}'), 'C:\\x\\{{file:base}}')
+  assert.equal(outside('Johnson and John', edged('John'), '{{name}}'), 'Johnson and {{name}}')
+  assert.equal(outside('notes (1+1).txt', edged('(1+1).txt'), '{{f}}'), 'notes {{f}}')
+  assert.equal(outside('https://shop.test/orders', edged('/orders'), '{{path}}'), 'https://shop.test{{path}}')
+  assert.equal(outside('https://shop.test/orders2', edged('/orders'), '{{path}}'), 'https://shop.test/orders2')
+  assert.equal(outside('v(1)2', edged('(1)'), '{{n}}'), 'v{{n}}2')
+  assert.equal(outside('cafés and café', edged('café'), '{{text}}'), 'cafés and {{text}}')
+})
+
+test('a draft templates a named param inside a longer typed run and inside the window title it makes', async (t) => {
+  await daemon(t, () => '{"ok":true}')
+  const events: Event[] = [...keys('INV1024'), { t: 8, kind: 'key', code: 36, text: '\r', mods: [], app: 'TextEdit' }, { t: 9, kind: 'after', window: 'INV1024 - Editor', role: 'window', app: 'TextEdit' }]
+  const d = await main({ recording: { id: 'rec-17', events }, params: { number: '1024' } })
+  assert.ok(d.steps.some((s) => String(s.type).startsWith('INV{{number}}')), JSON.stringify(d.steps))
+  assert.equal(d.steps.at(-1)?.after, 'INV{{number}} - Editor')
 })
 
 test('a param value never replaces text inside a typed :base placeholder', async (t) => {
