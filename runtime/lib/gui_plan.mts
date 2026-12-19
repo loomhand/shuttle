@@ -163,6 +163,7 @@ let doubt: string | null = null
 let unheard: string | undefined
 let actioned = false
 let noop = false
+let waits = false
 let userFront: Win | null = null
 let BG = BEHIND
 let fronted = false
@@ -224,7 +225,7 @@ async function perform(p: Params): Promise<Result> {
   const blank = plan.findIndex((s, i) => i >= (p.start ?? 0) && s.if_shown && !norm(fill(s, params).window ?? ''))
   const blankStep = plan[blank]
   if (blankStep) return { ok: false, done: 0, ms: 0, trace, escalate: { step: blank, plan_step: unrecorded(blankStep), reason: `step ${blank}: if_shown needs a window name that is not empty once params fill it and title matching drops underscores, ellipses, a trailing colon and spaces; nothing ran` } }
-  const spelled = (v: string, i: number) => BARE.test(v) && plan.slice(p.start ?? 0, i).some((x) => Object.values(fill(x, params)).some((y) => typeof y === 'string' && y.includes(v.trim())))
+  const spelled = (v: string, i: number) => BARE.test(v) && plan.slice(0, i).some((x) => Object.values(fill(x, params)).some((y) => typeof y === 'string' && y.includes(v.trim())))
   let wins: Win[] | undefined
   for (const [i, s] of plan.entries()) {
     const v = i < (p.start ?? 0) ? undefined : fill(s, params).wait
@@ -278,14 +279,16 @@ async function perform(p: Params): Promise<Result> {
       unheard = undefined; actioned = false; noop = false; picked = []; aimed = chained || plan.slice(0, i).some((x) => !!x.app || !!x.wait); if (!(prev?.wait || prev?.expect || prev?.verify)) lastPress = pressedId; pressedId = undefined
       const runs = desk.foreground.runs + foreground.steps
       sealStep = () => { rec.secret = true; if (secure(planned)) return; planned.secret = s.secret = true; left() }
+      const ran = plan[lastRan]; const fp = recs[lastRan]?.fp
+      waits = !!(ran?.click || ran?.key || (ran?.menu && fp?.role !== 'menu'))
       await run(s, rec, kept).catch(async (e: unknown) => {
         const isLate = (x: unknown): x is Surprise => x instanceof Surprise && x.late
-        const ran = plan[lastRan]; const fp = recs[lastRan]?.fp
         if (!isLate(e) || !(ran?.menu || ran?.click || ran?.key)) throw e
         const hint = ran?.menu && fp?.role === 'menu' ? await menuHolds(fp.name, lastRan, s.click ?? s.check ?? s.set ?? '') : ''
         if (hint) { e.reason += hint; throw e }
         for (const end = Date.now() + 3000; ; await sleep(200)) {
-          try { return await run(s, rec) } catch (again: unknown) { if (!isLate(again) || Date.now() > end) throw again }
+          waits = Date.now() < end
+          try { return await run(s, rec) } catch (again: unknown) { if (!isLate(again) || (Date.now() > end && !(s.check && waits))) throw again }
         }
       })
       if (rec.skipped) pressedId = lastPress
@@ -1794,8 +1797,14 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   }
   const target = s.click ?? s.check ?? s.set ?? ''
   const least = s.set ? 0.5 : 0.7
-  let hit = await resolve(nodes, target, targetRole(s), undefined, least, s.fp, !s.web?.id, w)
-  if (s.web?.id) hit = await byDom(nodes, s.web.id, hit, target, targetRole(s)) ?? await resolve(nodes, target, targetRole(s), undefined, least, s.fp, true, w)
+  const ask = !s.check || !!s.role
+  let hit = await resolve(nodes, target, targetRole(s), undefined, least, s.fp, ask && !s.web?.id, w)
+  if (s.web?.id) hit = await byDom(nodes, s.web.id, hit, target, targetRole(s)) ?? await resolve(nodes, target, targetRole(s), undefined, least, s.fp, ask, w)
+  if (!ask && (!hit || (hit.how !== 'fp' && hit.n.role === 'menuitem' && !hit.n.shown))) {
+    const entry = hit && norm(hit.n.name) === norm(target) ? hit : null
+    const box = await resolve(nodes, target, TOGGLES, undefined, least, undefined, !entry, w)
+    hit = box && (box.n.shown || !entry) ? box : waits ? null : entry
+  }
   if (!hit) {
     if (!s.click) throw new Surprise(`no element matches "${target}"`, {}, true)
     if (BG && !AUTO) throw new Surprise(`no element of "${w.title}" matches "${target}", and finding it on the screen is out: ${NO_PIXELS}`, {}, true)
@@ -1809,8 +1818,9 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   if (hit.p !== undefined) rec.pick = [+hit.p.toFixed(2), +(hit.margin ?? 0).toFixed(2)]
   const bar = BG && OS === 'darwin' && !!(s.click || s.check) && hit.n.role.startsWith('menuitem') && [...up(nodes, hit.n.parent)].some(([, a]) => a.role === 'menubar')
   if (bar && !AUTO) throw new Surprise(`the macOS menu bar belongs to the front app, and an app behind it runs no menu entry: background gui_plan cannot ${s.click ? 'click' : 'set'} "${hit.n.name}" in "${w.title}"`, await seen())
-  if (bar) await front(w)
-  if (hit.n.disabled) {
+  const plain = !!s.check && hit.n.role === 'menuitem' && !tree.snap.nodes[hit.i]?.states.includes('checkable')
+  if (bar && !plain) await front(w)
+  if (hit.n.disabled && !(bar && plain)) {
     t0 = Date.now(); let on = false
     for (let i = 0; i < 15 && !on; i++) { await sleep(40); on = !(await desk.read(hit.n.id)).states.includes('disabled') }
     tick('enable', t0)
@@ -1841,7 +1851,6 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   }
   if (s.check) {
     const chain = hit.n.role.startsWith('menuitem') ? menus(nodes, hit.n.parent) : []
-    const plain = hit.n.role === 'menuitem' && !tree.snap.nodes[hit.i]?.states.includes('checkable')
     const action = chain.length || plain ? gtkToggle(w.pid, hit.n.name) : null
     if (plain && action === null) {
       const form = chain.length ? `: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), hit.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
@@ -1981,7 +1990,7 @@ function templated(steps: Step[], params: Record<string, string>) {
     let v = text; const matched = new Set<string>()
     for (const { n, x, to, whole } of pieces) {
       if ((!whole && matched.has(n)) || (from[n] ?? -1) >= before) continue
-      const next = outside(v, x, to)
+      const next = outside(v, edged(x), to)
       if (whole && next !== v) matched.add(n)
       v = next
     }
@@ -1992,6 +2001,10 @@ function templated(steps: Step[], params: Record<string, string>) {
     if (t.web?.url) t.web = { ...t.web, url: named(t.web.url, i) }
   }
   return { steps: out, params: unsecret(out, p) }
+}
+
+export function edged(x: string) {
+  return new RegExp(`(?<![A-Za-z0-9](?=[\\p{L}\\p{N}]))${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!(?<=[\\p{L}\\p{N}])[A-Za-z0-9])`, 'gu')
 }
 
 function unsecret(steps: Step[], params: Record<string, string>) {

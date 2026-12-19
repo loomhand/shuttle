@@ -130,6 +130,22 @@ test('after auto ran a step in the foreground, a dialog of the app in front fail
   assert.deepEqual(calls.filter((c) => c.tool === 'desk_type').map((c) => c.args), [{ text: 'name', delivery_mode: 'foreground' }])
 })
 
+test('an auto macOS check on an unmarked menu bar entry, also one disabled while its app is behind, is refused with its menu path and fronts nothing', { skip: process.platform !== 'darwin' }, async (t) => {
+  for (const states of [[], ['disabled']]) {
+    const nodes = [
+      { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] },
+      { ref: 1, id: 'mb', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing'] },
+      { ref: 2, id: 'm', parent: 1, depth: 2, role: 'menu', name: 'Format', states: ['showing'], bounds: [10, 0, 40, 20] },
+      { ref: 3, id: 'f', parent: 2, depth: 3, role: 'menuitem', name: 'Word Wrap', states },
+    ]
+    const { calls, reply } = desktop([user(), notepad()], ({ tool }) => tool === 'desk_snapshot' ? JSON.stringify({ window: notepad(), nodes, truncated: false }) : tool === 'desk_read' ? JSON.stringify(nodes[3]) : undefined)
+    await daemon(t, reply)
+    const r = await auto({ steps: [{ app: 'Notepad' }, { check: 'Word Wrap', on: true }] })
+    assert.match(r.escalate?.reason ?? '', /shows no on or off state.*\{menu: "Format > Word Wrap", on: true\}$/, JSON.stringify(r))
+    assert.deepEqual(calls.filter((c) => c.tool === 'desk_focus' || c.tool === 'desk_press'), [])
+  }
+})
+
 test('an auto macOS menu step fronts the plan window and runs the entry in the foreground, where background refuses, and after it a click drops its note and an action keeps it', { skip: process.platform !== 'darwin' }, async (t) => {
   const nodes = [
     { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] },
