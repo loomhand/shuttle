@@ -225,7 +225,7 @@ async function perform(p: Params): Promise<Result> {
   const blank = plan.findIndex((s, i) => i >= (p.start ?? 0) && s.if_shown && !norm(fill(s, params).window ?? ''))
   const blankStep = plan[blank]
   if (blankStep) return { ok: false, done: 0, ms: 0, trace, escalate: { step: blank, plan_step: unrecorded(blankStep), reason: `step ${blank}: if_shown needs a window name that is not empty once params fill it and title matching drops underscores, ellipses, a trailing colon and spaces; nothing ran` } }
-  const spelled = (v: string, i: number) => BARE.test(v) && plan.slice(p.start ?? 0, i).some((x) => Object.values(fill(x, params)).some((y) => typeof y === 'string' && y.includes(v.trim())))
+  const spelled = (v: string, i: number) => BARE.test(v) && plan.slice(0, i).some((x) => Object.values(fill(x, params)).some((y) => typeof y === 'string' && y.includes(v.trim())))
   let wins: Win[] | undefined
   for (const [i, s] of plan.entries()) {
     const v = i < (p.start ?? 0) ? undefined : fill(s, params).wait
