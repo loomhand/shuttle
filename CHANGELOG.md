@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`gui_plan`: on Linux a `{menu, on}` step also closes an open menu around an entry in a submenu that is still closed.** After `{menu: "Document"}`, a step `{menu: "Document > Tab Size > Insert Spaces", on: false}` on an entry already off sent no Escape, since the step counted open menus only for an entry that shows: Document stayed open, the plan ended ok, and the next text went into that menu. For an entry that does not show, the step now counts the open menus on the entry's own path and sends that many Escapes at most, so a menu elsewhere in the window, such as a web page's own menu, adds none. Where the state is read by pixels, the step also no longer presses the open menu again before it opens the submenu. Cost: one walk up the entry's menus per such step.
+
 ## 0.1.70 - 2026-12-19
 
 - **`gui_plan`: text typed after a shortcut waits for its late dialog again when a skipped or pinned step stands between them.** Text that ends with a newline waits up to 1 s from the last shortcut key for the window that key opens. In 0.1.69 an `if_shown` step, or a step that names its `window`, ended that wait after 150 ms, so `{key: "ctrl+s"}`, an `if_shown` step with a short `timeout_ms`, then `{type: "/tmp/a.txt\n"}` could type the path into the document when the dialog opened later. Such a step now keeps the wait while the window in front is the same, as in 0.1.68. A dialog that opens more than 1 s after the key is still missed: put a `{wait: "Save As"}` step before the text. Cost: such text waits out the rest of that 1 s again when the shortcut opens nothing, and one more read of the window list for each try of such a step within it.
