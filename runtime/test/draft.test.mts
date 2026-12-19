@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { daemon, gray } from './daemon.mts'
-import { main, type Event } from '../lib/draft.mts'
+import { main, outside, type Event } from '../lib/draft.mts'
 
 const crop = gray(200, 100).toString('base64')
 const keys = (text: string, app = 'TextEdit') => [...text].map((c, i) => ({ t: i, kind: 'key' as const, code: 0, text: c, mods: [], app }))
@@ -132,6 +132,16 @@ test('a shorter param value inside a longer one never replaces text inside the p
   await daemon(t, () => '{"ok":true}')
   const d = await main({ recording: { id: 'rec-15', events: keys('admin') }, params: { user: 'admin', role: 'user' } })
   assert.deepEqual(d.steps.filter((s) => 'type' in s).map((s) => s.type), ['{{user}}'])
+})
+
+test('a param value is templated only where no letter or digit touches it on either side', () => {
+  assert.equal(outside('https://shop.test/orders?id=102345', '234', '{{qty}}'), 'https://shop.test/orders?id=102345')
+  assert.equal(outside('https://shop.test/orders/234', '234', '{{qty}}'), 'https://shop.test/orders/{{qty}}')
+  assert.equal(outside('Order 234 - Editor', '234', '{{qty}}'), 'Order {{qty}} - Editor')
+  assert.equal(outside('docs/a.txt - Editor', 'a.txt', '{{file:base}}'), 'docs/{{file:base}} - Editor')
+  assert.equal(outside('C:\\x\\a.txt', 'a.txt', '{{file:base}}'), 'C:\\x\\{{file:base}}')
+  assert.equal(outside('Johnson and John', 'John', '{{name}}'), 'Johnson and {{name}}')
+  assert.equal(outside('notes (1+1).txt', '(1+1).txt', '{{f}}'), 'notes {{f}}')
 })
 
 test('a param value never replaces text inside a typed :base placeholder', async (t) => {

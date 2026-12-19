@@ -155,6 +155,26 @@ test('a check on a plain menu entry that shows no on or off state is refused wit
   assert.equal(m.state.on, false)
 })
 
+test('a check on a plain menu entry outside a menu that shows no on or off state is refused with nothing sent', async (t) => {
+  const sent: string[] = []
+  const item = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menuitem', name: 'Save', states: ['showing'], bounds: [100, 20, 140, 22] }
+  const nodes = [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] }, item]
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes })
+    if (tool === 'desk_read') return JSON.stringify(item)
+    if (tool === 'desk_press' || tool === 'desk_act' || tool === 'desk_click' || tool === 'desk_key') { sent.push(`${tool} ${String(args.id ?? args.keys ?? '')}`); return '{"ok":true,"how":"click"}' }
+    if (tool === 'desk_shot') return { text: '', image: gray(120, 28).toString('base64') }
+    if (tool === 'model_ask') return JSON.stringify({ text: JSON.stringify({ on: false }), usage })
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ check: 'Save', on: true }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.escalate?.reason, 'menuitem "Save" shows no on or off state, so a check could run it as a command; nothing was sent')
+  assert.deepEqual(sent, [])
+})
+
 test('a check on a check menu entry that is already on in the menu the step before opened sends nothing to it and closes that menu', { skip: process.platform === 'darwin' }, async (t) => {
   const m = opened({ role: 'menuitemcheckbox', name: 'Status Bar', states: ['checked'] })
   await daemon(t, m.answer)

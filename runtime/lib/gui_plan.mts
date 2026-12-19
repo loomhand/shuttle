@@ -1841,10 +1841,13 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   }
   if (s.check) {
     const chain = hit.n.role.startsWith('menuitem') ? menus(nodes, hit.n.parent) : []
+    const plain = hit.n.role === 'menuitem' && !tree.snap.nodes[hit.i]?.states.includes('checkable')
+    const action = chain.length || plain ? gtkToggle(w.pid, hit.n.name) : null
+    if (plain && action === null) {
+      const form = chain.length ? `: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), hit.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
+      throw new Surprise(`${rec.ref} shows no on or off state, so a check could run it as a command; nothing was sent${form}`, await seen())
+    }
     if (!chain.length) { await setState(s, hit, rec, w); return }
-    const action = gtkToggle(w.pid, hit.n.name)
-    if (hit.n.role === 'menuitem' && action === null && !tree.snap.nodes[hit.i]?.states.includes('checkable'))
-      throw new Surprise(`${rec.ref} shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), hit.n.name].join(' > ')}", on: ${s.on ?? true}}`, await seen())
     rec.opened = nodes.filter((q) => q.role === 'menu' && nodes.some((c) => c.shown && nodes[c.parent] === q)).length
     await menuToggle(w, nodes, hit, s.on ?? true, rec, action); return
   }
