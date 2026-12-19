@@ -144,7 +144,8 @@ export function pool(size: number): <T>(job: () => Promise<T>) => Promise<T> {
 }
 
 export function outside(v: string, x: string, to: string) {
-  return v.split(PLACEHOLDER).map((s, j) => j % 2 === 0 ? s.replaceAll(x, to) : s).join('')
+  const at = new RegExp(`(?<![A-Za-z0-9])${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9])`, 'g')
+  return v.split(PLACEHOLDER).map((s, j) => j % 2 === 0 ? s.replace(at, to) : s).join('')
 }
 
 function pageOf(e: Event) {
