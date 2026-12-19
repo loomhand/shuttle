@@ -36,7 +36,7 @@ test('a foreground type or key step that names a window brings it to the front f
     assert.equal(again.ok, true, JSON.stringify(again))
     assert.deepEqual(calls.slice(2), [call])
     const none = await main({ steps: [{ ...step, window: 'Paint' }] })
-    assert.equal(none.escalate?.reason, 'no window "Paint" is open, and no earlier step of this plan opens one; nothing was sent')
+    assert.equal(none.escalate?.reason, 'no window "Paint" is open, and no earlier step of this call opens one; nothing was sent')
     assert.equal(calls.length, 3)
   }
 })

@@ -198,7 +198,7 @@ test('a menu state that needs pixels is refused in the background before any men
     { ref: 0, id: 'r', parent: -1, depth: 0, role: 'window', name: 'Untitled - Notepad', states: [] },
     { ref: 1, id: 'mb', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing'] },
     { ref: 2, id: 'm', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing'], bounds: [10, 0, 40, 20] },
-    { ref: 3, id: 's', parent: 2, depth: 3, role: 'menuitem', name: 'Status bar', states: ['showing'], bounds: [10, 30, 80, 20] },
+    { ref: 3, id: 's', parent: 2, depth: 3, role: 'menuitem', name: 'Status bar', states: [], bounds: [10, 30, 80, 20] },
   ]
   const plan = async (main: Plan) => {
     const ws = [user(), notepad()]
@@ -252,6 +252,29 @@ test('a Windows menu toggle that needs pixels is still refused under auto once a
   assert.deepEqual(calls.filter((c) => c.tool === 'desk_press').map((c) => c.args.id), ['1/3'])
   assert.deepEqual(pressed(calls), ['Escape'])
   assert.ok(!calls.some((c) => c.tool === 'desk_focus' || c.tool === 'desk_shot' || c.tool === 'model_ask'))
+  assert.equal(state.open, false)
+})
+
+test('under auto a menu toggle that needs pixels closes the menu an earlier step opened and stops', { skip: process.platform !== 'linux' }, async (t) => {
+  const state = { open: true }
+  const { calls, reply } = desktop([user(), notepad()], ({ tool, args }) => {
+    if (tool === 'desk_snapshot') {
+      return JSON.stringify({ window: notepad(), nodes: [
+        { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: notepad().title, states: ['showing'] },
+        { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menubar', name: 'Application', states: ['showing'] },
+        { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 0, 40, 20] },
+        ...(state.open ? [{ ref: 3, id: '1/4', parent: 2, depth: 3, role: 'menuitem', name: 'Status Bar', states: ['showing'], bounds: [100, 20, 140, 22] }] : []),
+      ], truncated: false })
+    }
+    if (tool === 'desk_key' && args.keys === 'Escape') state.open = false
+    return undefined
+  })
+  await daemon(t, reply)
+  const r = await auto({ steps: [{ app: 'Notepad' }, { menu: 'Status Bar', on: false }] })
+  assert.equal(r.ok, false)
+  assert.match(String(r.escalate?.reason), /needs a look at the screen/)
+  assert.deepEqual(pressed(calls), ['Escape'])
+  assert.ok(!calls.some((c) => ['desk_press', 'desk_focus', 'desk_shot', 'model_ask'].includes(c.tool)))
   assert.equal(state.open, false)
 })
 

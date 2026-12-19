@@ -446,6 +446,7 @@ function menus(nodes: Node[], from: number): Node[] {
   for (const [, q] of up(nodes, from)) { if (q.role !== 'menu') break; out.push(q) }
   return out
 }
+function openMenus(nodes: Node[]) { return nodes.filter((q) => q.role === 'menu' && nodes.some((c) => c.shown && nodes[c.parent] === q)).length }
 
 function parse(snap: desk.Snap): Node[] {
   const kids = new Map<number, number>(); for (const n of snap.nodes) kids.set(n.parent, (kids.get(n.parent) ?? 0) + 1)
@@ -574,6 +575,11 @@ async function current(bound = SETTLE) {
   tick('settle', t0)
   if (BG && k) { const r = taken(ws); if (r) throw new Stolen(r, k.step) }
   return ws
+}
+async function shortcutSettled() {
+  const k = pressed; if (!k) return
+  const f = frontOf(await current())
+  if (Date.now() - k.at < OPENING && (!f || f.title === k.title)) pressed = k
 }
 function isShell(w: Win) { return !!w.shell || (OS === 'win32' && w.title === 'Program Manager') }
 function titledIn(ws: Win[], title: string, pid: number | null, id?: string) { return pid !== null && ws.some((x) => x.title === title && x.pid === pid && (id === undefined || x.id === id)) }
@@ -820,7 +826,7 @@ async function windowFor(want: string | undefined, ms = 3000, saw?: string, kept
     const ws = picked = await desk.windows(); const w = frontOf(ws); const open = to?.pid != null && ws.some((x) => x.pid === to.pid)
     const alive = !!to && ws.some((x) => x.id === to.id && x.pid === to.pid)
     if (w && (w.id === to?.id || (!alive && awaited(w.title, want, saw) && (!open || w.pid === to.pid)))) return found(w, t0)
-    if (Date.now() > missBy && !ws.some((x) => awaited(x.title, want, saw))) { tick('wait', t0); throw new Surprise(`no window "${want}" is open, and no earlier step of this plan opens one; nothing was sent`, await seen()) }
+    if (Date.now() > missBy && !ws.some((x) => awaited(x.title, want, saw))) { tick('wait', t0); throw new Surprise(`no window "${want}" is open, and no earlier step of this call opens one; nothing was sent`, await seen()) }
     if (BG) {
       const t = target
       const hits = ws.filter((x) => awaited(x.title, want, saw) && (!ifShown || !t || ours(x, ws))); const own = hits.filter((x) => x.pid === t?.pid)
@@ -1253,11 +1259,11 @@ async function act(n: Node) {
 }
 
 // a menu entry with a shortcut takes the shortcut, since an AT-SPI action can open a modal dialog that deadlocks the app on the first key
-async function choose(nodes: Node[], n: Node, rec: { via?: string }, open = false, w: Win | null = null) {
+async function choose(nodes: Node[], n: Node, rec: { via?: string }, open: boolean, w: Win) {
   const mods = n.shortcut.split('+').slice(0, -1)
   if (OS !== 'darwin' && n.shortcut && (mods.some((x) => x !== 'shift') || /^f\d+$/.test(n.shortcut)) && await timed('act', async () => {
     const ms = open ? menus(nodes, n.parent) : []
-    for (const m of ms.length ? [n, ...ms.slice(0, -1)] : []) if (m.shown) await desk.key('Escape', at(w))
+    if (ms.length) await shutMenus(w, [n, ...ms.slice(0, -1)].filter((m) => m.shown).length)
     try { const k = await desk.key(n.shortcut, at(w)); if (BG && k.unverified) unheard ??= k.unverified; noop ||= nooped(k); rec.via = 'shortcut'; return true } catch (e: unknown) { if (e instanceof Error && (MAY_HAVE_RUN.some((x) => e.message.includes(x)) || e.message.startsWith('declined by the user'))) throw e; return false }
   })) return
   rec.via = await act(n)
@@ -1476,13 +1482,26 @@ async function flip(n: Node, on: boolean, gtk?: () => boolean | null) {
   return now
 }
 
+async function shutMenus(w: Win, open: number) {
+  for (let left = open; left > 0;) {
+    await desk.key('Escape', at(w)); left--
+    if (!left || OS !== 'linux') continue
+    const end = Date.now() + SETTLE
+    let now = openMenus(await menuTree(w, { menus: true }))
+    while (now > left && Date.now() < end) { await sleep(20); now = openMenus(await menuTree(w, { menus: true })) }
+    left = Math.min(left, now)
+  }
+}
+
 async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec, action = gtkToggle(w.pid, hit.n.name)) {
-  if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && OS !== 'darwin')) {
+  const bar = OS === 'darwin' && [...up(nodes, hit.n.parent)].some(([, a]) => a.role === 'menubar')
+  const left = OS === 'darwin' ? 1 : Math.max(rec.opened ?? 0, OS === 'linux' && hit.n.shown ? openMenus(nodes) : 0)
+  if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && !bar)) {
     const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
-    if (was === on) { for (let k = 0; k < (rec.opened ?? 0); k++) await desk.key('Escape', at(w)); rec.noop = true; unheard = undefined; return }
+    if (was === on) { await shutMenus(w, left); rec.noop = true; unheard = undefined; return }
     if (was !== null) {
       const got = await flip(hit.n, on, action === null ? undefined : () => gtkToggle(w.pid, hit.n.name)); if (action === null) await settle(w.title)
-      if (got === null) { rec.caveat = TOGGLE_UNREAD; return }
+      if (got === null || (got !== on && OS === 'darwin' && nodes[hit.n.parent]?.role !== 'combobox')) { rec.caveat = TOGGLE_UNREAD; return }
       if (got !== on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${got === 'mixed' ? 'mixed' : got ? 'on' : 'off'}`, await seen())
       rec.confirmed = true; return
     }
@@ -1522,12 +1541,11 @@ async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec
     if (now.on !== on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${now.on ? 'on' : 'off'}`, await seen())
     rec.confirmed = true; return
   }
-  const opened = rec.opened ?? 0
-  if (BG && (!AUTO || opened)) { for (let k = 0; k < opened; k++) await desk.key('Escape', at(w)); throw new Surprise(`the state of "${hit.n.name}" needs a look at the screen: ${NO_PIXELS}`, await seen()) }
+  if (BG && (!AUTO || left)) { await shutMenus(w, left); throw new Surprise(`the state of "${hit.n.name}" needs a look at the screen: ${NO_PIXELS}`, await seen()) }
   if (BG) await front(w)
-  for (const q of chain.slice(opened)) { await act(q); await sleep(120) }
+  for (const q of chain.slice(left)) { await act(q); await sleep(120) }
   const was = await cropState(hit.n); rec.was = was; rec.state = 'vision'
-  if (was === on) { for (let k = 0; k < Math.max(opened, chain.length); k++) await desk.key('Escape', at(w)); rec.noop = true; return }
+  if (was === on) { await shutMenus(w, Math.max(left, chain.length)); rec.noop = true; return }
   await act(hit.n); await settle(w.title); rec.caveat = TOGGLE_UNREAD
 }
 
@@ -1567,7 +1585,7 @@ async function cropState(n: Node, unsent = true, w?: Win) {
 
 async function run(s: Step, rec: Rec, kept?: Kept) {
   if (s.if_shown && s.window !== undefined) {
-    if (pressed) await current()
+    await shortcutSettled()
     if (!await listedSoon(s.window, Math.min(s.timeout_ms ?? OPENING, deadline - Date.now()), s.seen)) { rec.skipped = true; return }
     if (BG && doubt) throw new Surprise(doubt, await seen())
   }
@@ -1713,7 +1731,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     tick('act', t0); if (!await closed(title, pid, id)) throw new Surprise(`"${title}" is still open after ${ANDROID ? '' : 'Escape and '}a close`, await seen())
     return
   }
-  if (s.window && pressed) await current()
+  if (s.window && !s.if_shown) await shortcutSettled()
   let w = await windowFor(s.window, 3000, s.seen, kept)
   if (s.click || s.check || s.set || s.menu) { behindAlert(w, picked); ({ w, ws: picked } = await pastModal(w, picked, !!s.window)) }
   rec.seen = w.title; if (w.title.trim()) lastSeen = w.title
@@ -1856,8 +1874,8 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
       const form = chain.length ? `: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), hit.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
       throw new Surprise(`${rec.ref} shows no on or off state, so a check could run it as a command; nothing was sent${form}`, await seen())
     }
-    if (!chain.length) { await setState(s, hit, rec, w); return }
-    rec.opened = nodes.filter((q) => q.role === 'menu' && nodes.some((c) => c.shown && nodes[c.parent] === q)).length
+    if (!chain.length && !(MAC && hit.n.role === 'menuitemcheckbox')) { await setState(s, hit, rec, w); return }
+    rec.opened = openMenus(nodes)
     await menuToggle(w, nodes, hit, s.on ?? true, rec, action); return
   }
   const raw = s.value

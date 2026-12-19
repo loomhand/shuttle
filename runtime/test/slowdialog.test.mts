@@ -35,3 +35,28 @@ test('a step waits until the late window holds its target, as a dialog fills its
 test('a step in a dialog that is already in front but still empty waits for its target', (t) => saveAs(t, { filledAfter: 700 }))
 
 test('a step that finds no window in front while a dialog opens waits for it', (t) => saveAs(t, { openAfter: 600, frontless: true }))
+
+for (const [how, between, frontless] of [
+  ['an if_shown step that is skipped', { click: 'OK', window: 'Replace file?', if_shown: true, timeout_ms: 200 }, false],
+  ['an if_shown step that is skipped while no window is in front', { click: 'OK', window: 'Replace file?', if_shown: true, timeout_ms: 200 }, true],
+  ['a step pinned to the window of the key that sends nothing', { check: 'Wrap', on: true, window: 'a.txt - Notepad' }, false],
+] as const) {
+  test(`a path typed after a save shortcut and ${how} still waits for the late save dialog`, async (t) => {
+    const doc = { id: '1', title: 'a.txt - Notepad', role: 'window', pid: process.pid, active: true }
+    const dialog = { id: '2', title: 'Save as', role: 'dialog', pid: process.pid, active: true }
+    const wrap = { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'checkbox', name: 'Wrap', states: ['showing', 'checked'], bounds: [10, 10, 60, 20] }
+    let keyed = 0; let saved = false
+    const typed: string[] = []
+    const front = () => keyed > 0 && Date.now() - keyed > 600 && !saved ? dialog : doc
+    await daemon(t, ({ tool, args }) => {
+      if (tool === 'desk_windows') return JSON.stringify(front() === dialog ? [{ ...doc, active: false }, dialog] : [{ ...doc, active: !frontless || keyed === 0 || saved }])
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: args.window === dialog.title ? dialog : doc, truncated: false, nodes: [{ ref: 0, id: '1/1', parent: -1, depth: 0, role: args.window === dialog.title ? 'dialog' : 'window', name: String(args.window), states: ['showing'] }, ...(args.window === doc.title ? [wrap] : [])] })
+      if (tool === 'desk_read') return JSON.stringify(wrap)
+      if (tool === 'desk_key') keyed ||= Date.now()
+      if (tool === 'desk_type') { typed.push(front().title); saved = front() === dialog }
+      return '{"ok":true}'
+    })
+    const r = await main({ steps: [{ key: 'ctrl+s' }, between, { type: '/tmp/b.txt\n' }] })
+    assert.deepEqual([r.ok, typed], [true, [dialog.title]], JSON.stringify(r))
+  })
+}
