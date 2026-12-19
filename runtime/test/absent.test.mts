@@ -28,7 +28,7 @@ test('a step pinned to a window that is not open, with no earlier step that open
   const r = await main({ steps: [{ window: 'Save As', key: 'ctrl+l' }, { window: 'Save As', type: '/tmp/out/t2.txt' }] })
   assert.equal(r.ok, false, JSON.stringify(r))
   assert.equal(r.escalate?.step, 0)
-  assert.equal(r.escalate?.reason, 'no window "Save As" is open, and no earlier step of this plan opens one; nothing was sent')
+  assert.equal(r.escalate?.reason, 'no window "Save As" is open, and no earlier step of this call opens one; nothing was sent')
   assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`)
   assert.deepEqual(keys, [])
 })

@@ -59,18 +59,20 @@ function opened(item: { role: string; name: string; states: string[] }) {
   return { state, presses, keys, answer }
 }
 
-function popups(item: { role: string; states: readonly string[] }) {
-  const state = { open: 0 }
-  const keys: string[] = []
+function popups(item: { role: string; states: readonly string[] }, levels = 1, lag = 0) {
+  const state = { open: 0, stray: 0 }
+  let listed = { open: 0, until: 0 }
+  const shown = () => Date.now() < listed.until ? listed.open : state.open
+  const keys: string[] = []; const pressed: string[] = []
   const nodes = () => [
     { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
     { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menubar', name: 'Application', states: ['showing'] },
     { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 0, 40, 20] },
-    ...(state.open > 0 ? [
+    ...(shown() > 0 ? [
       { ref: 3, id: 'p/1', parent: 0, depth: 1, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 20, 140, 44] },
       { ref: 4, id: 'p/2', parent: 3, depth: 2, role: 'menu', name: 'Toolbars', states: ['showing'], bounds: [100, 20, 140, 22] },
     ] : []),
-    ...(state.open > 1 ? [
+    ...(shown() > 1 ? [
       { ref: 5, id: 'q/1', parent: 0, depth: 1, role: 'menu', name: 'Toolbars', states: ['showing'], bounds: [240, 20, 140, 44] },
       { ref: 6, id: 'q/2', parent: 5, depth: 2, role: item.role, name: 'Status Bar', states: [...item.states], bounds: [240, 20, 140, 22] },
     ] : []),
@@ -80,13 +82,13 @@ function popups(item: { role: string; states: readonly string[] }) {
     if (tool === 'desk_windows') return JSON.stringify([win])
     if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
     if (tool === 'desk_read') { const n = nodes().find((x) => x.id === args.id); return n ? JSON.stringify(n) : { text: `no element ${String(args.id)}`, error: true } }
-    if (tool === 'desk_key') { keys.push(String(args.keys)); if (args.keys === 'Escape') state.open = Math.max(0, state.open - 1); return '{"ok":true}' }
-    if (tool === 'desk_press') { if (args.id === '1/3') state.open = 1; if (args.id === 'p/2') state.open = 2; return '{"ok":true,"how":"click"}' }
+    if (tool === 'desk_key') { keys.push(String(args.keys)); if (args.keys === 'Escape') { if (!state.open) state.stray++; listed = { open: state.open, until: Date.now() + lag }; state.open = Math.max(0, state.open - levels) } return '{"ok":true}' }
+    if (tool === 'desk_press') { pressed.push(String(args.id)); if (args.id === '1/3') state.open = 1; if (args.id === 'p/2') state.open = 2; return '{"ok":true,"how":"click"}' }
     if (tool === 'desk_shot') return { text: '', image: gray(120, 28).toString('base64') }
     if (tool === 'model_ask') return JSON.stringify({ text: JSON.stringify({ on: true }), usage })
     return '{"ok":true}'
   }
-  return { state, keys, answer }
+  return { state, keys, pressed, answer }
 }
 
 const step = { menu: 'View > Status Bar', on: true }
@@ -195,6 +197,48 @@ for (const [steps, item, form] of [
     assert.deepEqual([p.keys, p.state.open], [['Escape', 'Escape'], 0], JSON.stringify(r))
   })
 }
+
+for (const [levels, lag, keys] of [[1, 0, ['Escape', 'Escape']], [2, 0, ['Escape']], [1, 25, ['Escape', 'Escape']], [2, 25, ['Escape']]] as const) {
+  test(`a check on an entry already on in two open menus sends no Escape past the last menu when one Escape closes ${levels} and the tree shows it ${lag} ms later`, { skip: process.platform !== 'linux' }, async (t) => {
+    const p = popups({ role: 'menuitemcheckbox', states: ['showing', 'checked'] }, levels, lag)
+    p.state.open = 2
+    await daemon(t, p.answer)
+    const r = await main({ steps: [{ check: 'Status Bar', on: true }] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual([p.keys, p.state], [[...keys], { open: 0, stray: 0 }], JSON.stringify(r))
+  })
+}
+
+for (const [how, role, states] of [['its state', 'menuitemcheckbox', ['showing', 'checked']], ['its pixels', 'menuitem', ['showing']]] as const) {
+  test(`a menu toggle already on by ${how}, in two menus that earlier steps opened, presses none and closes both`, { skip: process.platform !== 'linux' }, async (t) => {
+    const p = popups({ role, states })
+    p.state.open = 2
+    await daemon(t, p.answer)
+    const r = await main({ steps: [{ menu: 'Status Bar', on: true }] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual([p.pressed, p.keys, p.state], [[], ['Escape', 'Escape'], { open: 0, stray: 0 }], JSON.stringify(r))
+  })
+}
+
+test('a check on an entry already on in one open menu adds no read to the one at the end of the plan', { skip: process.platform === 'darwin' }, async (t) => {
+  const nodes = [
+    { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
+    { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menu', name: 'View', states: ['showing'] },
+    { ref: 2, id: '1/3', parent: 1, depth: 2, role: 'menuitemcheckbox', name: 'Status Bar', states: ['showing', 'checked'] },
+  ]
+  const calls: string[] = []
+  await daemon(t, ({ tool, args }) => {
+    calls.push(tool)
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes })
+    if (tool === 'desk_read') return JSON.stringify(nodes.find((n) => n.id === args.id))
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ check: 'Status Bar', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(calls.filter((c) => c === 'desk_key').length, 1)
+  assert.equal(calls.slice(calls.indexOf('desk_key')).filter((c) => c === 'desk_snapshot').length, 1, calls.join(' '))
+})
 
 test('a Windows menu toggle read by pixels keeps the menu the plan opened and never presses its popup', { skip: process.platform !== 'win32' }, async (t) => {
   const state = { open: false, on: true }

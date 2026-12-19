@@ -120,3 +120,58 @@ test('on macOS a check on a marked entry presses it once, and a check back on, n
   assert.equal(back.escalate?.reason, 'menuitem "Check Spelling While Typing" shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "Edit > Spelling and Grammar > Check Spelling While Typing", on: true}')
   assert.deepEqual([pressed.filter((id) => id === '1/5').length, on], [1, false], pressed.join(' '))
 })
+
+for (const [where, on, presses, keys] of [['in the submenu', true, [], ['Escape']], ['in the submenu', false, ['1/5'], []], ['at the top level', true, [], ['Escape']], ['at the top level', false, ['1/5'], []]] as const) {
+  test(`on macOS a check ${on ? 'on' : 'off'} of a marked entry ${where} of a context menu ${on ? 'closes the menus' : 'presses it once'}`, { skip: process.platform !== 'darwin' }, async (t) => {
+    let open = true
+    const pressed: string[] = []; const sent: string[] = []
+    const nodes = () => [
+      { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: 'Untitled', states: ['showing'] },
+      ...(open ? [
+        ...(where === 'in the submenu' ? [{ ref: 1, id: '1/3', parent: 0, depth: 1, role: 'menu', name: 'Spelling and Grammar', states: [] }] : []),
+        { ref: 2, id: '1/5', parent: where === 'in the submenu' ? 1 : 0, depth: 2, role: 'menuitemcheckbox', name: 'Check Spelling While Typing', states: ['checked'] },
+      ] : []),
+    ]
+    await daemon(t, ({ tool, args }) => {
+      if (tool === 'desk_windows') return JSON.stringify([win])
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
+      if (tool === 'desk_read') { const n = nodes().find((x) => x.id === args.id); return n ? JSON.stringify(n) : { text: `element ${String(args.id)} is gone`, error: true } }
+      if (tool === 'desk_key') { sent.push(String(args.keys)); open = false }
+      if (tool === 'desk_press') { pressed.push(String(args.id)); open = false; return '{"ok":true,"how":"action"}' }
+      return '{"ok":true}'
+    })
+    const r = await main({ steps: [{ check: 'Check Spelling While Typing', on }] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual([pressed, sent], [[...presses], [...keys]], JSON.stringify(r))
+  })
+}
+
+for (const list of ['a context menu', 'an open pop-up list']) {
+  test(`on macOS a check off of an entry of ${list} that still reads as on after the press ${list === 'a context menu' ? 'says that the state was not read' : 'stops'}`, { skip: process.platform !== 'darwin' }, async (t) => {
+    let open = true
+    const pressed: string[] = []
+    const entry = { ref: 2, id: '1/5', parent: 1, depth: 2, role: 'menuitemcheckbox', name: 'Regular', states: ['checked'] }
+    const nodes = () => [
+      { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: 'Untitled', states: ['showing'] },
+      { ref: 1, id: '1/3', parent: 0, depth: 1, role: list === 'a context menu' ? 'menu' : 'combobox', name: 'style', states: ['showing'] },
+      ...(open ? [entry] : []),
+    ]
+    await daemon(t, ({ tool, args }) => {
+      if (tool === 'desk_windows') return JSON.stringify([win])
+      if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
+      if (tool === 'desk_read') return JSON.stringify(entry)
+      if (tool === 'desk_press') { pressed.push(String(args.id)); open = false; return '{"ok":true,"how":"action"}' }
+      return '{"ok":true}'
+    })
+    const r = await main({ steps: [{ check: 'Regular', on: false }] })
+    assert.deepEqual(pressed, ['1/5'])
+    if (list === 'a context menu') {
+      assert.equal(r.ok, true, JSON.stringify(r))
+      assert.match(JSON.stringify(r), /its state after the press could not be read/)
+      assert.doesNotMatch(JSON.stringify(r), /"confirmed":true/)
+    } else {
+      assert.equal(r.ok, false, JSON.stringify(r))
+      assert.match(r.escalate?.reason ?? '', /"Regular" is still on/)
+    }
+  })
+}

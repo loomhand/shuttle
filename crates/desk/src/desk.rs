@@ -6722,6 +6722,10 @@ pub(crate) mod tests {
             (2, 2),
             "drag"
         );
+        assert!(
+            driver.landed().ends_with(&[(300.0, 200.0), (500.0, 200.0)]),
+            "drag"
+        );
     }
 
     #[tokio::test]
@@ -14057,11 +14061,13 @@ pub(crate) mod tests {
                         ));
                     };
                     let ([x, y, ..], backing) = (p.bounds, p.backing);
-                    if let Some((lx, ly)) = args["x"].as_f64().zip(args["y"].as_f64()) {
-                        self.landed
-                            .lock()
-                            .unwrap()
-                            .push((x + lx * ratio / backing, y + ly * ratio / backing));
+                    for (kx, ky) in [("x", "y"), ("from_x", "from_y"), ("to_x", "to_y")] {
+                        if let Some((lx, ly)) = args[kx].as_f64().zip(args[ky].as_f64()) {
+                            self.landed
+                                .lock()
+                                .unwrap()
+                                .push((x + lx * ratio / backing, y + ly * ratio / backing));
+                        }
                     }
                     json!({})
                 }
