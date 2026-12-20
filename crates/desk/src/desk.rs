@@ -449,13 +449,14 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         turn: Option<Turn>,
     ) -> Result<Output, String> {
         let mut refused = None;
+        let chooser = tool == "desk_type" && args["chooser"] == true;
         if !(tool == "desk_drag" && self.os == Os::Windows) {
             let tried = SENT.scope(Cell::new(0), async {
                 let out = self.dispatch(tool, args.clone(), turn.clone()).await;
                 (out, SENT.with(Cell::get))
             });
             match tried.await {
-                (Err(e), 0) if auto::pre_send(tool, self.os, &e) => refused = Some(e),
+                (Err(e), 0) if !chooser && auto::pre_send(tool, self.os, &e) => refused = Some(e),
                 (out, _) => return out,
             }
         }
@@ -5683,6 +5684,45 @@ pub(crate) mod tests {
             "cua-driver set the File name field and read the name back, then pressing the Save button failed, so the dialog may still be open: element click timed out"
         );
         assert_eq!(sent(&calls, "set_value").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_auto_chooser_refused_for_a_window_with_no_desktop_keeps_its_error_and_runs_no_foreground()
+     {
+        for (refused, want, set) in [
+            (
+                "set_value",
+                "set_value: Background input refused: Windows has not assigned the background window to a desktop. No input was sent.",
+                0,
+            ),
+            (
+                "click",
+                "cua-driver set the File name field and read the name back, then pressing the Save button failed, so the dialog may still be open: click: Background input refused: Windows has not assigned the background window to a desktop. No input was sent.",
+                1,
+            ),
+        ] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(
+                || Ok(notepad()),
+                Undesked(
+                    Chooser(Behind(Arc::clone(&calls)), "r98s.txt", true, "Save"),
+                    refused,
+                ),
+                Os::Windows,
+            )
+            .background(true)
+            .auto(true);
+            let err = desk
+                .run(
+                    "desk_type",
+                    json!({"text": "r98s.txt\n", "pid": 4, "chooser": true}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err, want, "{refused}");
+            assert_eq!(sent(&calls, "set_value").len(), set, "{refused}");
+            assert!(sent(&calls, "bring_to_front").is_empty(), "{refused}");
+        }
     }
 
     #[tokio::test]
@@ -13656,6 +13696,19 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             if tool == "click" {
                 return Err("element click timed out".to_owned());
+            }
+            self.0.call(tool, args).await
+        }
+    }
+
+    struct Undesked(Chooser, &'static str);
+
+    impl Input for Undesked {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            if tool == self.1 {
+                return Err(format!(
+                    "{tool}: Background input refused: Windows has not assigned the background window to a desktop. No input was sent."
+                ));
             }
             self.0.call(tool, args).await
         }
