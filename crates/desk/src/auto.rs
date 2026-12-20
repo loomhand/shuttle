@@ -32,6 +32,8 @@ const CLASS: &str = "Background delivery is not available for target window clas
 const CLASS_KIND: &str = "on this event kind (";
 const CLASS_OCCLUDED: &str = "background coordinate injection cannot reach this target at";
 const XAML_HOTKEY: &str = "no UIA AcceleratorKey or";
+const WIN_NO_DESKTOP: &str =
+    "Background input refused: Windows has not assigned the background window to a desktop";
 const MAC_HIDDEN: &str = "is minimized or its application is hidden";
 const MAC_OFF_SPACE: &str = "is not among the process's current AXWindows";
 const MAC_OCCLUDED: &str = "Background pointer press refused at screen";
@@ -57,6 +59,7 @@ pub(crate) fn pre_send(tool: &str, os: Os, e: &str) -> bool {
         return class_only(e) || e.contains(CLASS_OCCLUDED);
     }
     e.contains(XAML_HOTKEY)
+        || (os == Os::Windows && e.contains(WIN_NO_DESKTOP))
         || (os == Os::Mac
             && (e.contains(MAC_HIDDEN)
                 || e.contains(MAC_OFF_SPACE)
@@ -170,6 +173,16 @@ mod tests {
             ("desk_click", Os::Windows, REFUSED),
             ("desk_click", Os::Windows, OCCLUDED),
             (
+                "desk_click",
+                Os::Windows,
+                "click: Background input refused: Windows has not assigned the background window to a desktop. No input was sent.",
+            ),
+            (
+                "desk_type",
+                Os::Windows,
+                "type_text: Background input refused: Windows has not assigned the background window to a desktop. No input was sent.",
+            ),
+            (
                 "desk_key",
                 Os::Windows,
                 "hotkey: Background delivery of ctrl+s is not available on this modern XAML / UWP target (hwnd 5): no UIA AcceleratorKey or `(Ctrl+X)`-style name hint matches `ctrl+s` (scanned 40 element(s)); the action may sit behind a closed menu. Posted WM_KEYDOWN/UP is ignored by this target. Retry with delivery_mode:\"foreground\" to send the chord through SendInput, or `click` the matching element from get_window_state.",
@@ -198,6 +211,11 @@ mod tests {
     fn a_refusal_that_may_follow_delivered_input_stays_an_error() {
         for (tool, os, e) in [
             ("desk_click", Os::Windows, TRIED),
+            (
+                "desk_click",
+                Os::Windows,
+                "click: Background input refused: background window changed desktops. No input was sent.",
+            ),
             ("desk_press", Os::Mac, BACKGROUND_ELEMENT),
             ("desk_press", Os::Windows, crate::desk::BACKGROUND_TWINS),
             ("desk_act", Os::Mac, crate::desk::BACKGROUND_TWINS),
