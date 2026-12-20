@@ -446,7 +446,7 @@ function menus(nodes: Node[], from: number): Node[] {
   for (const [, q] of up(nodes, from)) { if (q.role !== 'menu') break; out.push(q) }
   return out
 }
-function openMenus(nodes: Node[]) { return nodes.filter((q) => q.role === 'menu' && nodes.some((c) => c.shown && nodes[c.parent] === q)).length }
+function openMenus(nodes: Node[], among = nodes) { return among.filter((q) => q.role === 'menu' && nodes.some((c) => c.shown && nodes[c.parent] === q)).length }
 
 function parse(snap: desk.Snap): Node[] {
   const kids = new Map<number, number>(); for (const n of snap.nodes) kids.set(n.parent, (kids.get(n.parent) ?? 0) + 1)
@@ -1495,7 +1495,7 @@ async function shutMenus(w: Win, open: number) {
 
 async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec, action = gtkToggle(w.pid, hit.n.name)) {
   const bar = OS === 'darwin' && [...up(nodes, hit.n.parent)].some(([, a]) => a.role === 'menubar')
-  const left = OS === 'darwin' ? 1 : Math.max(rec.opened ?? 0, OS === 'linux' && hit.n.shown ? openMenus(nodes) : 0)
+  const left = OS === 'darwin' ? 1 : Math.max(rec.opened ?? 0, OS === 'linux' ? openMenus(nodes, hit.n.shown ? nodes : menus(nodes, hit.n.parent)) : 0)
   if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && !bar)) {
     const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
     if (was === on) { await shutMenus(w, left); rec.noop = true; unheard = undefined; return }
