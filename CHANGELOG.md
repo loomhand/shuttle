@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **`desk type` with `chooser: true` on Windows keeps its own error under auto input.** When the Save or Open button press, or the File name field, was refused because Windows had not yet put the dialog on a desktop, auto input brought the dialog to the front and ran the step again in the foreground, where a chooser always stops with "nothing was sent", so the error said the name was not set even when the field held it. A chooser step now skips that foreground run and returns the driver's refusal, which says whether the field holds the name. Cost: none.
+- **`gui_plan`: on Linux a `{menu, on}` step on an entry in a closed submenu also closes a sibling submenu that an earlier step left open.** After `{menu: "View > Zoom"}`, a step `{menu: "View > Panels > Word Wrap", on: true}` on an entry already on counted only the menus on its own path, View, and sent one Escape: in an app where one Escape closes one level that closed Zoom and left View open, the plan ended ok, and the next text went into the menu. The step now counts the open menus under the entry's top menu, so it sends one Escape for each of them at most; a menu elsewhere in the window, such as a web page's own menu, still adds none. Cost: one pass over the window's menu nodes per such step.
 
 ## 0.1.71 - 2026-12-20
 
