@@ -1495,7 +1495,9 @@ async function shutMenus(w: Win, open: number) {
 
 async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec, action = gtkToggle(w.pid, hit.n.name)) {
   const bar = OS === 'darwin' && [...up(nodes, hit.n.parent)].some(([, a]) => a.role === 'menubar')
-  const left = OS === 'darwin' ? 1 : Math.max(rec.opened ?? 0, OS === 'linux' ? openMenus(nodes, hit.n.shown ? nodes : menus(nodes, hit.n.parent)) : 0)
+  const own = menus(nodes, hit.n.parent); const top = own.at(-1)
+  const count = (among: Node[]) => OS === 'darwin' ? 1 : Math.max(rec.opened ?? 0, OS === 'linux' ? openMenus(nodes, hit.n.shown ? nodes : among) : 0)
+  const left = count(nodes.filter((q) => q === top || [...up(nodes, q.parent)].some(([, a]) => a === top)))
   if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && !bar)) {
     const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
     if (was === on) { await shutMenus(w, left); rec.noop = true; unheard = undefined; return }
@@ -1543,7 +1545,7 @@ async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec
   }
   if (BG && (!AUTO || left)) { await shutMenus(w, left); throw new Surprise(`the state of "${hit.n.name}" needs a look at the screen: ${NO_PIXELS}`, await seen()) }
   if (BG) await front(w)
-  for (const q of chain.slice(left)) { await act(q); await sleep(120) }
+  for (const q of chain.slice(count(own))) { await act(q); await sleep(120) }
   const was = await cropState(hit.n); rec.was = was; rec.state = 'vision'
   if (was === on) { await shutMenus(w, Math.max(left, chain.length)); rec.noop = true; return }
   await act(hit.n); await settle(w.title); rec.caveat = TOGGLE_UNREAD

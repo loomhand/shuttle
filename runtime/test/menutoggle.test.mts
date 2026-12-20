@@ -451,3 +451,61 @@ test('a menu toggle read by pixels in the closed submenu of the menu the step be
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual([p.pressed, p.keys, p.state.open], [['m/0', 'm/1'], ['Escape'], 0], JSON.stringify(r))
 })
+
+function siblings(levels: number, page: boolean, item: { role: string; states: string[] }) {
+  const state = { open: [] as string[] }
+  const keys: string[] = []; const pressed: string[] = []
+  const shown = (name: string) => state.open.includes(name) ? ['showing'] : []
+  const nodes = () => [
+    { ref: 0, id: '1/1', parent: -1, depth: 0, role: 'window', name: win.title, states: ['showing'] },
+    { ref: 1, id: '1/2', parent: 0, depth: 1, role: 'menubar', name: '', states: ['showing'] },
+    { ref: 2, id: 'm/v', parent: 1, depth: 2, role: 'menu', name: 'View', states: ['showing'], bounds: [100, 0, 40, 20] },
+    { ref: 3, id: 'm/z', parent: 2, depth: 3, role: 'menu', name: 'Zoom', states: shown('View'), bounds: [100, 20, 140, 22] },
+    { ref: 4, id: 'e/f', parent: 3, depth: 4, role: 'menuitem', name: 'Fit', states: shown('Zoom'), bounds: [240, 20, 140, 22] },
+    { ref: 5, id: 'm/p', parent: 2, depth: 3, role: 'menu', name: 'Panels', states: shown('View'), bounds: [100, 42, 140, 22] },
+    { ref: 6, id: 'e/w', parent: 5, depth: 4, role: item.role, name: 'Word Wrap', states: [...shown('Panels'), ...item.states], bounds: [240, 42, 140, 22] },
+    ...(page ? [
+      { ref: 7, id: 'd/1', parent: 0, depth: 1, role: 'document', name: 'Page', states: ['showing'] },
+      { ref: 8, id: 'd/2', parent: 7, depth: 2, role: 'menu', name: 'Site', states: ['showing'] },
+      { ref: 9, id: 'd/3', parent: 8, depth: 3, role: 'menuitem', name: 'Home', states: ['showing'] },
+    ] : []),
+  ]
+  const answer = ({ tool, args }: { tool: string; args: Record<string, unknown> }) => {
+    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
+    if (tool === 'desk_read') { const n = nodes().find((x) => x.id === args.id); return n ? JSON.stringify(n) : { text: `no element ${String(args.id)}`, error: true } }
+    if (tool === 'desk_key') { keys.push(String(args.keys)); if (args.keys === 'Escape') state.open = state.open.slice(0, Math.max(0, state.open.length - levels)); return '{"ok":true}' }
+    if (tool === 'desk_press') {
+      pressed.push(String(args.id))
+      if (args.id === 'm/v' && !state.open.length) state.open = ['View']
+      if (args.id === 'm/z') state.open = ['View', 'Zoom']
+      if (args.id === 'm/p') state.open = ['View', 'Panels']
+      return '{"ok":true,"how":"click"}'
+    }
+    if (tool === 'desk_shot') return { text: '', image: gray(120, 28).toString('base64') }
+    if (tool === 'model_ask') return JSON.stringify({ text: JSON.stringify({ on: true }), usage })
+    return '{"ok":true}'
+  }
+  return { state, keys, pressed, answer }
+}
+
+for (const [levels, page, keys] of [[1, false, 2], [1, true, 2], [9, false, 1]] as const) {
+  test(`a menu toggle already on in a closed submenu beside an open sibling submenu closes both when one Escape closes ${levels === 1 ? 'one level' : 'every level'}${page ? ', beside an open page menu' : ''}`, { skip: process.platform !== 'linux' }, async (t) => {
+    const p = siblings(levels, page, { role: 'menuitemcheckbox', states: ['checked'] })
+    await daemon(t, p.answer)
+    const r = await main({ steps: [{ menu: 'View' }, { menu: 'View > Zoom' }, { menu: 'View > Panels > Word Wrap', on: true }] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.equal(r.trace?.at(-1)?.was, 'on', JSON.stringify(r))
+    assert.deepEqual([p.keys, p.state.open], [Array(keys).fill('Escape'), []], JSON.stringify(r))
+  })
+}
+
+test('a menu toggle read by pixels in a closed submenu beside an open sibling submenu opens its own submenu before the read', { skip: process.platform !== 'linux' }, async (t) => {
+  const p = siblings(1, false, { role: 'menuitem', states: [] })
+  await daemon(t, p.answer)
+  const r = await main({ steps: [{ menu: 'View' }, { menu: 'View > Zoom' }, { menu: 'View > Panels > Word Wrap', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.equal(r.trace?.at(-1)?.was, 'on', JSON.stringify(r))
+  assert.deepEqual([p.pressed.at(-1), p.keys, p.state.open], ['m/p', ['Escape', 'Escape'], []], JSON.stringify(r))
+})
