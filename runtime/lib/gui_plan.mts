@@ -1881,7 +1881,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     const chain = h.n.role.startsWith('menuitem') ? menus(nodes, h.n.parent) : []
     const action = chain.length || plain ? gtkToggle(w.pid, h.n.name) : null
     if (plain && action === null) {
-      const form = chain.length ? `: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), h.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
+      const form = chain.length ? `: if it is a toggle, name its menus to set it, {menu: "${[...chain.map((q) => q.name).reverse(), h.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
       throw new Surprise(`${rec.ref} shows no on or off state, so a check could run it as a command; nothing was sent${form}`, await seen())
     }
     if (!chain.length && !(MAC && h.n.role === 'menuitemcheckbox')) { await setState(s, h, rec, w); return }

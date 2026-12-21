@@ -105,7 +105,7 @@ test('a check on an entry of a closed menu never takes a marked entry of that me
     const e = await editor(t, { entry: 'English', marked: 'English (UK)' })
     const r = await main({ steps: [{ check: 'English', on }] })
     assert.equal(r.ok, false, JSON.stringify(r))
-    assert.equal(r.escalate?.reason, `menuitem "English" shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "View > English", on: ${on}}`)
+    assert.equal(r.escalate?.reason, `menuitem "English" shows no on or off state, so a check could run it as a command; nothing was sent: if it is a toggle, name its menus to set it, {menu: "View > English", on: ${on}}`)
     assert.deepEqual(e.presses, [])
   }
 })

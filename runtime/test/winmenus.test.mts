@@ -119,7 +119,7 @@ test('a Windows check on a plain WPF popup entry names its menus without the unn
   await serve(t, ['WPF8-2', 'WPF8-closed'])
   const r = await main({ steps: [{ check: 'Reset', on: true }] })
   assert.equal(r.ok, false, JSON.stringify(r))
-  assert.equal(r.escalate?.reason, 'menuitem "Reset" shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "View > Zoom > Reset", on: true}', JSON.stringify(r))
+  assert.equal(r.escalate?.reason, 'menuitem "Reset" shows no on or off state, so a check could run it as a command; nothing was sent: if it is a toggle, name its menus to set it, {menu: "View > Zoom > Reset", on: true}', JSON.stringify(r))
 })
 
 test('a Windows {menu, on} step on a plain WPF entry read by pixels sends one Escape per open popup, not one for the unnamed menu bar', { skip: process.platform !== 'win32' }, async (t) => {

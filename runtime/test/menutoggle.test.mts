@@ -181,7 +181,7 @@ test('a check on a plain menu entry that shows no on or off state is refused wit
   await daemon(t, m.answer)
   const r = await main({ steps: [{ menu: 'View' }, { check: 'Save', on: true }] })
   assert.equal(r.ok, false, JSON.stringify(r))
-  assert.equal(r.escalate?.reason, 'menuitem "Save" shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "View > Save", on: true}')
+  assert.equal(r.escalate?.reason, 'menuitem "Save" shows no on or off state, so a check could run it as a command; nothing was sent: if it is a toggle, name its menus to set it, {menu: "View > Save", on: true}')
   assert.deepEqual(m.presses, ['1/3'])
   assert.equal(m.state.on, false)
 })

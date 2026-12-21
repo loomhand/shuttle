@@ -93,7 +93,7 @@ test('on macOS a check on an unmarked menu entry, which shows no state, is refus
   })
   const refused = await main({ steps: [{ check: 'Check Spelling While Typing', on: true }] })
   assert.equal(refused.ok, false, JSON.stringify(refused))
-  assert.equal(refused.escalate?.reason, 'menuitem "Check Spelling While Typing" shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "Edit > Spelling and Grammar > Check Spelling While Typing", on: true}')
+  assert.equal(refused.escalate?.reason, 'menuitem "Check Spelling While Typing" shows no on or off state, so a check could run it as a command; nothing was sent: if it is a toggle, name its menus to set it, {menu: "Edit > Spelling and Grammar > Check Spelling While Typing", on: true}')
   assert.deepEqual([pressed, on], [[], false])
   const r = await main({ steps: [{ menu: 'Edit > Spelling and Grammar > Check Spelling While Typing', on: true }] })
   assert.equal(r.ok, true, JSON.stringify(r))
@@ -117,7 +117,7 @@ test('on macOS a check on a marked entry presses it once, and a check back on, n
   assert.deepEqual([pressed.filter((id) => id === '1/5').length, on], [1, false], pressed.join(' '))
   const back = await main({ steps: [{ check: 'Check Spelling While Typing', on: true }] })
   assert.equal(back.ok, false, JSON.stringify(back))
-  assert.equal(back.escalate?.reason, 'menuitem "Check Spelling While Typing" shows no on or off state, so a check could run it as a command; nothing was sent: name its menus to set a toggle, {menu: "Edit > Spelling and Grammar > Check Spelling While Typing", on: true}')
+  assert.equal(back.escalate?.reason, 'menuitem "Check Spelling While Typing" shows no on or off state, so a check could run it as a command; nothing was sent: if it is a toggle, name its menus to set it, {menu: "Edit > Spelling and Grammar > Check Spelling While Typing", on: true}')
   assert.deepEqual([pressed.filter((id) => id === '1/5').length, on], [1, false], pressed.join(' '))
 })
 
