@@ -3641,7 +3641,9 @@ fn pick<B: Access>(
         let named = |f: &Frame| {
             pid.is_none_or(|p| f.pid == Some(p)) && title_matches(TITLE_TIERS - 1, &f.title, want)
         };
-        window.and_then(|_| away(b, background, named)).unwrap_or(e)
+        window
+            .and_then(|_| away(b, allow, background, named))
+            .unwrap_or(e)
     })?;
     Ok((frame, rivals))
 }
@@ -3660,18 +3662,26 @@ fn pick_id_or_title<B: Access>(
     };
     let Some(f) = frames.into_iter().find(|f| f.id == id) else {
         return Err(
-            away(b, background, |f| f.id == id).unwrap_or_else(|| format!("no window {id}"))
+            away(b, allow, background, |f| f.id == id).unwrap_or_else(|| format!("no window {id}"))
         );
     };
     allow.check_frame(Some(&f))?;
     Ok((f, 1))
 }
 
-fn away<B: Access>(b: &mut B, background: bool, named: impl Fn(&Frame) -> bool) -> Option<String> {
+fn away<B: Access>(
+    b: &mut B,
+    allow: &Allow,
+    background: bool,
+    named: impl Fn(&Frame) -> bool,
+) -> Option<String> {
     if !background {
         return None;
     }
-    let f = b.off_space().into_iter().find(|f| named(f))?;
+    let f = b
+        .off_space()
+        .into_iter()
+        .find(|f| allow.admits_frame(f) && named(f))?;
     Some(format!(
         "window {:?} is on another Space: {ANOTHER_SPACE}",
         f.title
@@ -7045,6 +7055,27 @@ pub(crate) mod tests {
                 .await
                 .unwrap_err();
             assert!(!err.contains("Space"), "{err}");
+        }
+        for (app, away) in [("wechat", true), ("notepad", false)] {
+            let desk = Desk::new(|| Ok(Apps), Spaces(Arc::default()), Os::Mac)
+                .background(true)
+                .allow(&[app.into()]);
+            for (tool, args) in [
+                ("desk_snapshot", json!({"window": "\u{5fae}\u{4fe1}"})),
+                ("desk_snapshot", json!({"id": "84080"})),
+                (
+                    "desk_find",
+                    json!({"name": "x", "window": "\u{5fae}\u{4fe1}"}),
+                ),
+                ("desk_find", json!({"name": "x", "id": "84080"})),
+            ] {
+                let err = desk.run(tool, args.clone()).await.unwrap_err();
+                assert_eq!(
+                    err.contains("is on another Space"),
+                    away,
+                    "{app} {tool} {args} {err}"
+                );
+            }
         }
     }
 
