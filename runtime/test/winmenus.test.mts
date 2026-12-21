@@ -7,7 +7,7 @@ import { daemon, gray, usage } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 const WRONG: [string, number][] = [['K2-1', 1], ['K2-2', 2], ['K3-1', 1], ['K3-2', 2], ['WPF-0', 0], ['WPF-1', 0], ['WPF-closed', 0], ['NP-1', 1], ['NP-2', 1]]
-const RIGHT: [string, number][] = [['M1-0', 0], ['M1-1', 1], ['M1-closed', 0], ['M2-0', 0], ['M2-1', 1], ['M2-2', 0], ['M2-closed', 0], ['M3-1', 1], ['M3b-1', 1], ['K2-0', 0], ['K2-closed', 0], ['K3-3', 3], ['K3-closed', 0], ['NP-0', 0], ['NP-closed', 0], ['EDGE-0', 0], ['EDGE-1', 1], ['EDGE-2', 2], ['EDGE-closed', 0], ['HA-0', 0], ['HAD-0', 0], ['HAM-1', 1]]
+const RIGHT: [string, number][] = [['M1-0', 0], ['M1-1', 1], ['M1-closed', 0], ['M2-0', 0], ['M2-1', 1], ['M2-2', 0], ['M2-closed', 0], ['M3-1', 1], ['M3b-1', 1], ['K2-0', 0], ['K2-closed', 0], ['K3-3', 3], ['K3-closed', 0], ['NP-0', 0], ['NP-closed', 0], ['EDGE-0', 0], ['EDGE-1', 1], ['EDGE-2', 2], ['EDGE-closed', 0], ['HA-0', 0], ['HAD-0', 0], ['HAM-1', 1], ['WPF8-1', 1], ['WPF8-2', 2]]
 
 const file = (name: string) => new URL(`winmenus/${name}.json`, import.meta.url)
 const tree = (name: string) => JSON.parse(readFileSync(file(name), 'utf8')) as Snap
