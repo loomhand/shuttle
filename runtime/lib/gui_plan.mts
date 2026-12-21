@@ -1877,7 +1877,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     return
   }
   if (s.check) {
-    const k = OS === 'win32' && nodes[hit.n.parent]?.role === 'window' ? nodes.findLastIndex((x) => x.id === hit.n.id && menus(nodes, x.parent).length) : -1; const twin = nodes[k]; const h = twin ? { ...hit, n: twin, i: k } : hit
+    const k = OS === 'win32' && ['window', 'toolbar'].includes(nodes[hit.n.parent]?.role ?? '') ? nodes.findLastIndex((x) => x.id === hit.n.id && menus(nodes, x.parent).length) : -1; const twin = nodes[k]; const h = twin ? { ...hit, n: twin, i: k } : hit
     const chain = h.n.role.startsWith('menuitem') ? menus(nodes, h.n.parent) : []
     const action = chain.length || plain ? gtkToggle(w.pid, h.n.name) : null
     if (plain && action === null) {

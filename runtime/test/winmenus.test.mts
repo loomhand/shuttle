@@ -128,3 +128,10 @@ test('a Windows {menu, on} step on a plain WPF entry read by pixels sends one Es
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(keys, ['Escape', 'Escape'], JSON.stringify(r))
 })
+
+test('a Windows check on a WinForms drop-down strip entry already on acts on the same entry under its menu and closes both open levels', { skip: process.platform !== 'win32' }, async (t) => {
+  const keys = await serve(t, ['K3-2', 'K3-1', 'K3-closed'], (n) => n.name === 'Guides' && n.role === 'menuitem' ? { ...n, role: 'menuitemcheckbox', states: [...n.states, 'checked'] } : n)
+  const r = await main({ steps: [{ check: 'Guides', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, ['Escape', 'Escape'], JSON.stringify(r))
+})
