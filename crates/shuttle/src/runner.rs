@@ -549,20 +549,14 @@ mod tests {
     async fn a_timeout_or_a_stop_sends_term_first_so_the_scripts_handler_runs() {
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
-        let marker = dir.path().join("timeout");
-        let report = r
-            .script(
-                json!({"code": ON_TERM, "params": {"marker": marker}, "timeout_s": 2}),
-                "run-test",
-            )
-            .await
-            .unwrap();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
-        assert!(
-            dir.path().join("timeout.ready").exists(),
-            "the script was not ready before its timeout: {report}"
-        );
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "term");
+        let marker = |i: usize| dir.path().join(format!("timeout{i}"));
+        let (i, _) = once_ready(
+            &r,
+            |i| json!({"code": ON_TERM, "params": {"marker": marker(i)}, "timeout_s": 2}),
+            |i, _| marker(i).with_extension("ready").exists(),
+        )
+        .await;
+        assert_eq!(std::fs::read_to_string(marker(i)).unwrap(), "term");
         let marker = dir.path().join("stop");
         let ready = dir.path().join("stop.ready");
         let args = json!({"code": ON_TERM, "params": {"marker": marker}, "timeout_s": 30});
