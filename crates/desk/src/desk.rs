@@ -11691,6 +11691,7 @@ pub(crate) mod tests {
         for (tool, args) in [
             ("desk_read", json!({"id": "8/5"})),
             ("desk_snapshot", json!({"id": "8/1"})),
+            ("desk_find", json!({"name": "x", "id": "8/1"})),
             ("desk_close", json!({"id": "8/1", "window": "Inbox"})),
             ("desk_focus", json!({"id": "8/1", "window": "Inbox"})),
         ] {
