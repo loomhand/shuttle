@@ -78,12 +78,3 @@ test('a check on the Notepad entry already on keeps the count of menu nodes with
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(keys, Array<string>(process.platform === 'linux' ? 3 : 1).fill('Escape'), JSON.stringify(r))
 })
-
-for (const [after, keys] of [['M1-closed', ['Escape', 'Escape']], ['M1-0', ['Escape']]] as const) {
-  test(`a Windows menu toggle already on in a Win32 menu bar menu sends ${keys.length > 1 ? 'one more Escape when the bar item keeps the focus' : 'no more Escape when the bar item lets the focus go'} after its menu closes`, { skip: process.platform !== 'win32' }, async (t) => {
-    const sent = await serve(t, ['M1-0', 'M1-1', after, 'M1-0'])
-    const r = await main({ steps: [{ menu: 'View > Status', on: true }] })
-    assert.equal(r.ok, true, JSON.stringify(r))
-    assert.deepEqual(sent, keys, JSON.stringify(r))
-  })
-}

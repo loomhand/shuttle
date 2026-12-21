@@ -1270,7 +1270,7 @@ async function choose(nodes: Node[], n: Node, rec: { via?: string }, open: boole
   const mods = n.shortcut.split('+').slice(0, -1)
   if (OS !== 'darwin' && n.shortcut && (mods.some((x) => x !== 'shift') || /^f\d+$/.test(n.shortcut)) && await timed('act', async () => {
     const ms = open ? menus(nodes, n.parent) : []
-    if (OS === 'win32' ? open : ms.length) await shutMenus(w, OS === 'win32' ? winMenus(nodes) : [n, ...ms.slice(0, -1)].filter((m) => m.shown).length, nodes)
+    if (OS === 'win32' ? open : ms.length) await shutMenus(w, OS === 'win32' ? winMenus(nodes) : [n, ...ms.slice(0, -1)].filter((m) => m.shown).length)
     try { const k = await desk.key(n.shortcut, at(w)); if (BG && k.unverified) unheard ??= k.unverified; noop ||= nooped(k); rec.via = 'shortcut'; return true } catch (e: unknown) { if (e instanceof Error && (MAY_HAVE_RUN.some((x) => e.message.includes(x)) || e.message.startsWith('declined by the user'))) throw e; return false }
   })) return
   rec.via = await act(n)
@@ -1489,7 +1489,7 @@ async function flip(n: Node, on: boolean, gtk?: () => boolean | null) {
   return now
 }
 
-async function shutMenus(w: Win, open: number, from: Node[] = []) {
+async function shutMenus(w: Win, open: number) {
   for (let left = open; left > 0;) {
     await desk.key('Escape', at(w)); left--
     if (!left || OS !== 'linux') continue
@@ -1498,11 +1498,6 @@ async function shutMenus(w: Win, open: number, from: Node[] = []) {
     while (now > left && Date.now() < end) { await sleep(20); now = openMenus(await menuTree(w, { menus: true })) }
     left = Math.min(left, now)
   }
-  if (OS !== 'win32' || !open || !from.some((q) => q.expanded && from[q.parent]?.role === 'menubar')) return
-  const end = Date.now() + SETTLE
-  let now = await menuTree(w, { menus: true })
-  while (now.some((q) => q.expanded) && Date.now() < end) { await sleep(20); now = await menuTree(w, { menus: true }) }
-  if (now.some((q) => q.focused && now[q.parent]?.role === 'menubar')) await desk.key('Escape', at(w))
 }
 
 async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec, action = gtkToggle(w.pid, hit.n.name)) {
@@ -1512,7 +1507,7 @@ async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec
   const left = count(nodes.filter((q) => q === top || [...up(nodes, q.parent)].some(([, a]) => a === top)))
   if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && !bar)) {
     const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
-    if (was === on) { await shutMenus(w, left, nodes); rec.noop = true; unheard = undefined; return }
+    if (was === on) { await shutMenus(w, left); rec.noop = true; unheard = undefined; return }
     if (was !== null) {
       const got = await flip(hit.n, on, action === null ? undefined : () => gtkToggle(w.pid, hit.n.name)); if (action === null) await settle(w.title)
       if (got === null || (got !== on && OS === 'darwin' && nodes[hit.n.parent]?.role !== 'combobox')) { rec.caveat = TOGGLE_UNREAD; return }
@@ -1555,11 +1550,11 @@ async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec
     if (now.on !== on) throw new Surprise(`menu toggle "${hit.n.name}" is still ${now.on ? 'on' : 'off'}`, await seen())
     rec.confirmed = true; return
   }
-  if (BG && (!AUTO || left)) { await shutMenus(w, left, nodes); throw new Surprise(`the state of "${hit.n.name}" needs a look at the screen: ${NO_PIXELS}`, await seen()) }
+  if (BG && (!AUTO || left)) { await shutMenus(w, left); throw new Surprise(`the state of "${hit.n.name}" needs a look at the screen: ${NO_PIXELS}`, await seen()) }
   if (BG) await front(w)
   for (const q of chain.slice(count(own))) { await act(q); await sleep(120) }
   const was = await cropState(hit.n); rec.was = was; rec.state = 'vision'
-  if (was === on) { await shutMenus(w, Math.max(left, chain.length), nodes); rec.noop = true; return }
+  if (was === on) { await shutMenus(w, Math.max(left, chain.length)); rec.noop = true; return }
   await act(hit.n); await settle(w.title); rec.caveat = TOGGLE_UNREAD
 }
 
