@@ -114,3 +114,10 @@ test('a Windows check on an entry already on counts a popup window that holds on
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(keys, ['Escape'], JSON.stringify(r))
 })
+
+test('a Windows check on a plain WPF popup entry names no menu path', { skip: process.platform !== 'win32' }, async (t) => {
+  await serve(t, ['WPF8-2', 'WPF8-closed'])
+  const r = await main({ steps: [{ check: 'Reset', on: true }] })
+  assert.equal(r.ok, false, JSON.stringify(r))
+  assert.equal(r.escalate?.reason, 'menuitem "Reset" shows no on or off state, so a check could run it as a command; nothing was sent', JSON.stringify(r))
+})
