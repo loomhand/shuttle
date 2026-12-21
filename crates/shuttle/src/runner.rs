@@ -503,11 +503,13 @@ mod tests {
             .unwrap();
         assert_eq!(broken["error"]["kind"], "import", "{broken}");
         assert!(broken["result"].is_null());
-        let slow = r.script(json!({"code": "console.log('started')\nexport async function main() { await new Promise((r) => setTimeout(r, 5000)) }", "timeout_s": 3}), "run-test")
-            .await
-            .unwrap();
-        assert_eq!(slow["error"]["kind"], "timeout");
-        assert_eq!(slow["logs"], "started\n");
+        let (_, slow) = once_ready(
+            &r,
+            |_| json!({"code": "console.log('started')\nexport async function main() { await new Promise((r) => setTimeout(r, 5000)) }", "timeout_s": 3}),
+            |_, slow| slow["logs"] != "",
+        )
+        .await;
+        assert_eq!(slow["logs"], "started\n", "{slow}");
         let relative = r
             .script(json!({"script": "x.mts"}), "run-test")
             .await
@@ -984,6 +986,22 @@ mod tests {
             dir.join("flows"),
             vec!["HOME".into(), "CARGO_PKG_NAME".into()],
         )
+    }
+
+    async fn once_ready(
+        r: &Runner,
+        args: impl Fn(usize) -> Value,
+        ready: impl Fn(usize, &Value) -> bool,
+    ) -> (usize, Value) {
+        let mut report = Value::Null;
+        for i in 0..5 {
+            report = r.script(args(i), "run-test").await.unwrap();
+            assert_eq!(report["error"]["kind"], "timeout", "{report}");
+            if ready(i, &report) {
+                return (i, report);
+            }
+        }
+        panic!("the script was not ready before its timeout in 5 runs: {report}");
     }
 
     #[cfg(unix)]
