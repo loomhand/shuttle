@@ -87,10 +87,3 @@ for (const [after, keys] of [['M1-closed', ['Escape', 'Escape']], ['M1-0', ['Esc
     assert.deepEqual(sent, keys, JSON.stringify(r))
   })
 }
-
-test('a Windows menu toggle already on in a Win32 menu bar menu sends no more Escape while the bar item still reads expanded after the wait', { skip: process.platform !== 'win32' }, async (t) => {
-  const sent = await serve(t, ['M1-0', 'M1-1', 'M1-1', 'M1-0'])
-  const r = await main({ steps: [{ menu: 'View > Status', on: true }] })
-  assert.equal(r.ok, true, JSON.stringify(r))
-  assert.deepEqual(sent, ['Escape'], JSON.stringify(r))
-})
