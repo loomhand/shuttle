@@ -916,7 +916,7 @@ fn outline(nodes: &[Node], app: &str, max_chars: usize) -> String {
 }
 
 async fn find(android: &Android, a: FindArgs) -> Result<String, String> {
-    let frame = picked(android, None, a.window.as_deref(), a.pid).await?;
+    let frame = picked(android, a.id.as_deref(), a.window.as_deref(), a.pid).await?;
     let nodes = dumped(android, &frame).await?;
     let found: Vec<Value> = matches(&nodes, &a.name, a.role.as_deref())
         .into_iter()

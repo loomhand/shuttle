@@ -836,17 +836,15 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             .run(TREE_LIMIT, (), move |b| {
                 b.evict();
                 let listed = frames(b, pid, &allow)?;
-                let (frame, rivals) = match id {
-                    Some(id) => {
-                        let Some(f) = listed.into_iter().find(|f| f.id == id) else {
-                            return Err(away(b, background, |f| f.id == id)
-                                .unwrap_or_else(|| format!("no window {id}")));
-                        };
-                        allow.check_frame(Some(&f))?;
-                        (f, 1)
-                    }
-                    None => pick(b, &allow, background, listed, window.as_deref(), pid)?,
-                };
+                let (frame, rivals) = pick_id_or_title(
+                    b,
+                    &allow,
+                    background,
+                    listed,
+                    id.as_deref(),
+                    window.as_deref(),
+                    pid,
+                )?;
                 let frame = live(frame, os)?;
                 let found = started.elapsed().as_micros();
                 Ok((b.tree(&frame, extras)?, found, rivals))
@@ -890,14 +888,22 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             urls: a.urls,
             ..Extras::default()
         };
-        let (window, pid) = (a.window, a.pid);
+        let (window, pid, id) = (a.window, a.pid, a.id);
         let (allow, background, os) = (self.allow.clone(), self.bg() && !self.auto, self.os);
         let (mut tree, rivals) = self
             .access
             .run(TREE_LIMIT, (), move |b| {
                 b.evict();
                 let listed = frames(b, pid, &allow)?;
-                let (frame, rivals) = pick(b, &allow, background, listed, window.as_deref(), pid)?;
+                let (frame, rivals) = pick_id_or_title(
+                    b,
+                    &allow,
+                    background,
+                    listed,
+                    id.as_deref(),
+                    window.as_deref(),
+                    pid,
+                )?;
                 Ok((b.tree(&live(frame, os)?, extras)?, rivals))
             })
             .await?;
@@ -3638,6 +3644,27 @@ fn pick<B: Access>(
         window.and_then(|_| away(b, background, named)).unwrap_or(e)
     })?;
     Ok((frame, rivals))
+}
+
+fn pick_id_or_title<B: Access>(
+    b: &mut B,
+    allow: &Allow,
+    background: bool,
+    frames: Vec<Frame>,
+    id: Option<&str>,
+    window: Option<&str>,
+    pid: Option<u32>,
+) -> Result<(Frame, usize), String> {
+    let Some(id) = id else {
+        return pick(b, allow, background, frames, window, pid);
+    };
+    let Some(f) = frames.into_iter().find(|f| f.id == id) else {
+        return Err(
+            away(b, background, |f| f.id == id).unwrap_or_else(|| format!("no window {id}"))
+        );
+    };
+    allow.check_frame(Some(&f))?;
+    Ok((f, 1))
 }
 
 fn away<B: Access>(b: &mut B, background: bool, named: impl Fn(&Frame) -> bool) -> Option<String> {
@@ -9754,6 +9781,38 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(closed(&desk).await, ["back"]);
+    }
+
+    #[tokio::test]
+    async fn find_takes_a_window_id_over_the_title_and_refuses_one_no_longer_listed_as_snapshot_does()
+     {
+        let twins = || {
+            Ok(Stub::of(vec![
+                frame("front", "Untitled - Notepad", 4, true, None),
+                frame("back", "Untitled - Notepad", 4, false, None),
+            ]))
+        };
+        let desk = Desk::new(twins, Slow(Arc::default()), Os::Mac);
+        for tool in ["desk_snapshot", "desk_find"] {
+            for args in [
+                json!({"name": "x", "id": "back"}),
+                json!({"name": "x", "id": "back", "window": "Untitled - Notepad"}),
+                json!({"name": "x", "id": "back", "window": "Report"}),
+            ] {
+                let v = ran(&desk, tool, args.clone()).await;
+                assert_eq!(
+                    (&v["window"]["id"], v.get("matches")),
+                    (&json!("back"), None),
+                    "{tool} {args}"
+                );
+            }
+            let gone = json!({"name": "x", "id": "gone", "window": "Untitled - Notepad"});
+            assert_eq!(
+                desk.run(tool, gone).await.unwrap_err(),
+                "no window gone",
+                "{tool}"
+            );
+        }
     }
 
     #[tokio::test]
