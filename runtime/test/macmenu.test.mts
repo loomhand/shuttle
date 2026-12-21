@@ -147,7 +147,7 @@ for (const [where, on, presses, keys] of [['in the submenu', true, [], ['Escape'
 }
 
 for (const list of ['a context menu', 'an open pop-up list']) {
-  test(`on macOS a check off of an entry of ${list} that still reads as on after the press ${list === 'a context menu' ? 'says that the state was not read' : 'stops'}`, { skip: process.platform !== 'darwin' }, async (t) => {
+  test(`on macOS a check off of an entry of ${list} that still reads as on after the press ${list === 'a context menu' ? 'says that the state could not be confirmed' : 'stops'}`, { skip: process.platform !== 'darwin' }, async (t) => {
     let open = true
     const pressed: string[] = []
     const entry = { ref: 2, id: '1/5', parent: 1, depth: 2, role: 'menuitemcheckbox', name: 'Regular', states: ['checked'] }
