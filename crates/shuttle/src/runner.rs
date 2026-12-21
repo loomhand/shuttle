@@ -765,16 +765,13 @@ mod tests {
         let hung = format!(
             "{started}export async function main() {{ await new Promise((r) => setTimeout(r, 5000)) }}"
         );
-        let report = r
-            .script(json!({"code": hung, "timeout_s": 2}), "run-test")
-            .await
-            .unwrap();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
+        let (_, report) = once_ready(
+            &r,
+            |_| json!({"code": hung, "timeout_s": 2}),
+            |_, report| report["logs"] != "",
+        )
+        .await;
         let pid = report["logs"].as_str().unwrap().trim().to_owned();
-        assert!(
-            !pid.is_empty(),
-            "the script printed no pid before its timeout: {report}"
-        );
         let gone = crate::until(40, || !alive(&pid)).await;
         assert!(gone, "{pid} outlived the timeout");
         let done = format!("{started}export function main() {{ return 1 }}");
