@@ -623,19 +623,27 @@ mod tests {
     async fn a_run_dropped_during_its_grace_still_kills_a_script_that_ignores_term() {
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
-        let (pid_file, termed) = (dir.path().join("pid"), dir.path().join("termed"));
         let code = "import { writeFileSync } from 'node:fs'\nexport async function main({ pid, termed }) { process.on('SIGTERM', () => writeFileSync(termed, '')); writeFileSync(pid, String(process.pid)); await new Promise((r) => setTimeout(r, 30000)) }";
-        let args =
-            json!({"code": code, "params": {"pid": pid_file, "termed": termed}, "timeout_s": 2});
-        dropped_after(&r, args, &termed).await;
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        let gone = crate::until(20, || !alive(&pid)).await;
-        if !gone {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", pid.trim()])
-                .status();
+        for i in 0..5 {
+            let pid_file = dir.path().join(format!("pid{i}"));
+            let termed = dir.path().join(format!("termed{i}"));
+            let args = json!({"code": code, "params": {"pid": pid_file, "termed": termed}, "timeout_s": 2});
+            if let Some(report) = dropped_after(&r, args, &termed).await {
+                assert_eq!(report["error"]["kind"], "timeout", "{report}");
+                assert!(!pid_file.exists(), "the run ended: {report}");
+                continue;
+            }
+            let pid = std::fs::read_to_string(&pid_file).unwrap();
+            let gone = crate::until(20, || !alive(&pid)).await;
+            if !gone {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", pid.trim()])
+                    .status();
+            }
+            assert!(gone, "{pid} outlived the run dropped during its grace");
+            return;
         }
-        assert!(gone, "{pid} outlived the run dropped during its grace");
+        panic!("the script was not ready before its timeout in 5 runs");
     }
 
     #[cfg(unix)]
@@ -647,7 +655,7 @@ mod tests {
         let code = "import { spawn } from 'node:child_process'\nimport { writeFileSync } from 'node:fs'\nexport async function main({ ready, closed }) { spawn('sh', ['-c', `trap '' PIPE; while echo x; do sleep 0.05; done; : > ${closed}`], { stdio: 'inherit', detached: true }); writeFileSync(ready, ''); await new Promise((r) => setTimeout(r, 30000)) }";
         let args =
             json!({"code": code, "params": {"ready": ready, "closed": closed}, "timeout_s": 30});
-        dropped_after(&r, args, &ready).await;
+        assert_eq!(dropped_after(&r, args, &ready).await, None);
         let gone = crate::until(60, || closed.exists()).await;
         assert!(
             gone,
@@ -690,7 +698,7 @@ mod tests {
         let marker = dir.path().join("dropped");
         let ready = dir.path().join("dropped.ready");
         let args = json!({"code": ON_TERM, "params": {"marker": marker}, "timeout_s": 30});
-        dropped_after(&r, args, &ready).await;
+        assert_eq!(dropped_after(&r, args, &ready).await, None);
         let termed = crate::until(40, || {
             std::fs::read_to_string(&marker).is_ok_and(|m| m == "term")
         })
@@ -998,19 +1006,19 @@ mod tests {
     }
 
     #[cfg(unix)]
-    async fn dropped_after(r: &Runner, args: Value, made: &Path) {
+    async fn dropped_after(r: &Runner, args: Value, made: &Path) -> Option<Value> {
         tokio::time::timeout(Duration::from_secs(10), async {
             tokio::select! {
-                report = r.script(args, "run-test") => panic!("the run ended: {report:?}"),
+                report = r.script(args, "run-test") => Some(report.unwrap()),
                 () = async {
                     while !made.exists() {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                } => {}
+                } => None,
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("the script never made {}", made.display()));
+        .unwrap_or_else(|_| panic!("the script never made {}", made.display()))
     }
 
     #[cfg(unix)]
