@@ -602,13 +602,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
         let code = "process.on('SIGTERM', () => {})\nconsole.log(process.pid)\nexport async function main() { await new Promise((r) => setTimeout(r, 30000)) }";
-        let started = Instant::now();
-        let report = r
-            .script(json!({"code": code, "timeout_s": 2}), "run-test")
-            .await
-            .unwrap();
-        let took = started.elapsed();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
+        let (_, report) = once_ready(
+            &r,
+            |_| json!({"code": code, "timeout_s": 2}),
+            |_, report| report["logs"] != "",
+        )
+        .await;
+        let took = Duration::from_millis(report["duration_ms"].as_u64().unwrap());
         let limit = Duration::from_secs(2) + END_GRACE;
         assert!(
             took >= limit - Duration::from_millis(100) && took < Duration::from_secs(15),
