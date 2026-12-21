@@ -72,6 +72,14 @@ test('a Windows click on a shortcut entry of a WinForms context strip closes bot
   assert.deepEqual(keys, ['Escape', 'Escape', 'ctrl+t'], JSON.stringify(r))
 })
 
+test('a Windows check on an entry already on counts a WinForms context strip that also shows a separator as one open menu', { skip: process.platform !== 'win32' }, async (t) => {
+  const at = tree('K2-1').nodes.length
+  const keys = await serve(t, ['K2-1', 'K2-0'], undefined, [{ ref: at, id: 'sep/1', parent: 1, depth: 2, role: 'separator', name: '', states: ['showing'] }, ...probe(at + 1)])
+  const r = await main({ steps: [{ check: 'Probe entry', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, ['Escape'], JSON.stringify(r))
+})
+
 test('a Windows click on a shortcut entry of a docked WinForms tool strip sends only the shortcut', { skip: process.platform !== 'win32' }, async (t) => {
   const keys = await serve(t, ['HA-0'])
   const r = await main({ steps: [{ click: 'Snap' }] })
