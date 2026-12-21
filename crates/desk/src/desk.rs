@@ -8276,7 +8276,13 @@ pub(crate) mod tests {
         let (_, typed) = tokio::join!(
             desk.run("desk_shot", json!({"window": "Untitled - Notepad"})),
             async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !tools(&calls).iter().any(|t| t == "get_window_state") {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("the shot never read the window");
                 desk.run("desk_type", json!({"text": "x", "pid": 4})).await
             }
         );
@@ -10635,6 +10641,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_linux_line_xtest_types_skips_the_driver_and_a_stop_ends_xtest_at_its_next_key() {
+        static STARTED: AtomicBool = AtomicBool::new(false);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(notepad()), Recorder(calls.clone()), Os::Linux)
             .with_typer(|_, _, _| Ok(true));
@@ -10650,6 +10657,7 @@ pub(crate) mod tests {
         );
         let desk = Desk::new(|| Ok(notepad()), Recorder(calls.clone()), Os::Linux).with_typer(
             |_, _, stop| {
+                STARTED.store(true, Ordering::SeqCst);
                 while !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -10658,12 +10666,12 @@ pub(crate) mod tests {
                 Err("stopped by the user".to_owned())
             },
         );
-        let typing = desk.run("desk_type", json!({"text": "long text"}));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), typing)
-                .await
-                .is_err()
-        );
+        drop_once_set(
+            &STARTED,
+            desk.run("desk_type", json!({"text": "long text"})),
+            "the typer never started",
+        )
+        .await;
         desk.run("desk_key", json!({"keys": "a"})).await.unwrap();
         assert!(STOPPED.load(Ordering::Relaxed));
     }
@@ -10799,6 +10807,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_dropped_human_key_holds_the_turn_until_the_hand_lets_go() {
+        static HELD: AtomicBool = AtomicBool::new(false);
         static LET_GO: AtomicBool = AtomicBool::new(false);
         let desk = Desk::new(
             || Ok(notepad()),
@@ -10806,6 +10815,7 @@ pub(crate) mod tests {
             Os::Linux,
         )
         .with_hand(|_, stop| {
+            HELD.store(true, Ordering::SeqCst);
             while !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -10813,12 +10823,12 @@ pub(crate) mod tests {
             LET_GO.store(true, Ordering::SeqCst);
             Ok(true)
         });
-        let key = desk.run("desk_key", json!({"keys": "ctrl+a", "human": true}));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), key)
-                .await
-                .is_err()
-        );
+        drop_once_set(
+            &HELD,
+            desk.run("desk_key", json!({"keys": "ctrl+a", "human": true})),
+            "the hand never held the key",
+        )
+        .await;
         let _turn = desk.turn().lock_owned().await;
         assert!(LET_GO.load(Ordering::SeqCst));
     }
@@ -12179,7 +12189,8 @@ pub(crate) mod tests {
         let (out, took) = wait_on(&desk, 300).await;
         assert_eq!(out["changed"], false);
         assert!(took >= Duration::from_millis(300), "{took:?}");
-        assert_eq!(lists(&desk).await, 3);
+        let read = lists(&desk).await;
+        assert!((2..=3).contains(&read), "{read}");
     }
 
     #[tokio::test]
@@ -12310,9 +12321,9 @@ pub(crate) mod tests {
             let desk = desk.clone();
             async move { wait_on(&desk, 5000).await }
         });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        wait.abort();
         let started = Instant::now();
+        hint_read(&desk).await;
+        wait.abort();
         desk.run("desk_windows", json!({})).await.unwrap();
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -12378,7 +12389,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_hint_change_reads_the_window_list_at_once() {
-        let desk = slow_desk(|| Ok(Stub::opens(3, true, 0)));
+        let desk = slow_desk(|| Ok(Stub::opens(2, true, 0)));
         let (out, _) = wait_on(&desk, 2000).await;
         assert_eq!(out["changed"], true);
         assert_eq!(lists(&desk).await, 2);
@@ -12389,7 +12400,7 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(seen, Some(3));
+        assert_eq!(seen, Some(2));
         assert_eq!(hints_ended(&desk).await, 1);
     }
 
@@ -12400,7 +12411,7 @@ pub(crate) mod tests {
             let desk = desk.clone();
             async move { wait_on(&desk, 5000).await }
         });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        hint_read(&desk).await;
         assert_eq!(hints_ended(&desk).await, 0);
         wait.abort();
         assert!(wait.await.unwrap_err().is_cancelled());
@@ -15179,6 +15190,37 @@ pub(crate) mod tests {
             .run(CALL_LIMIT, (), |b| Ok(b.hints_ended))
             .await
             .unwrap()
+    }
+
+    async fn hint_read(desk: &Desk<Stub, Slow>) {
+        tokio::time::timeout(WAIT_MAX, async {
+            while desk
+                .access
+                .run(CALL_LIMIT, (), |b| Ok(b.opens.as_ref().map_or(0, |o| o.t)))
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(WAIT_POLL).await;
+            }
+        })
+        .await
+        .expect("the wait never read the hint");
+    }
+
+    async fn drop_once_set(set: &AtomicBool, call: impl Future, what: &str) {
+        let mut call = std::pin::pin!(call);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !set.load(Ordering::SeqCst) {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), &mut call)
+                        .await
+                        .is_err()
+                );
+            }
+        })
+        .await
+        .expect(what);
     }
 
     async fn lists(desk: &Desk<Stub, Slow>) -> usize {

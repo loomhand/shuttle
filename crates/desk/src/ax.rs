@@ -2490,8 +2490,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for (name, refused) in [("Cursor", false), ("universalAccessAuthWarn", true)] {
             let file = dir.path().join(name);
-            std::fs::copy("/bin/sleep", &file).unwrap();
-            let mut child = std::process::Command::new(&file).arg("30").spawn().unwrap();
+            std::fs::copy(std::env::current_exe().unwrap(), &file).unwrap();
+            let mut child = std::process::Command::new(&file)
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "ax::tests::a_process_the_gone_file_test_runs",
+                ])
+                .env("SHUTTLE_AX_TEST_CHILD", "1")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
             let pid = child.id().cast_signed();
             std::fs::remove_file(&file).unwrap();
             let (path, owner) = (exe_path(pid), owner_exe(pid));
@@ -2500,6 +2509,14 @@ mod tests {
             child.wait().unwrap();
             assert_eq!((path, owner), (None, Some(name.into())));
             assert_eq!(judged.is_err(), refused, "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "the process the gone-file test runs"]
+    fn a_process_the_gone_file_test_runs() {
+        if std::env::var_os("SHUTTLE_AX_TEST_CHILD").is_some() {
+            std::thread::sleep(Duration::from_secs(30));
         }
     }
 

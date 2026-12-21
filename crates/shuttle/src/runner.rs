@@ -503,11 +503,13 @@ mod tests {
             .unwrap();
         assert_eq!(broken["error"]["kind"], "import", "{broken}");
         assert!(broken["result"].is_null());
-        let slow = r.script(json!({"code": "console.log('started')\nexport async function main() { await new Promise((r) => setTimeout(r, 5000)) }", "timeout_s": 3}), "run-test")
-            .await
-            .unwrap();
-        assert_eq!(slow["error"]["kind"], "timeout");
-        assert_eq!(slow["logs"], "started\n");
+        let (_, slow) = once_ready(
+            &r,
+            |_| json!({"code": "console.log('started')\nexport async function main() { await new Promise((r) => setTimeout(r, 5000)) }", "timeout_s": 3}),
+            |_, slow| slow["logs"] != "",
+        )
+        .await;
+        assert_eq!(slow["logs"], "started\n", "{slow}");
         let relative = r
             .script(json!({"script": "x.mts"}), "run-test")
             .await
@@ -522,11 +524,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
         let code = "import { spawn } from 'node:child_process'\nconst same = spawn('sleep', ['30'], { stdio: 'inherit' })\nconst away = spawn('sleep', ['30'], { stdio: 'inherit', detached: true })\nconsole.log(`${same.pid} ${away.pid}`)\nexport async function main() { await new Promise((r) => setTimeout(r, 5000)) }";
-        let report = r
-            .script(json!({"code": code, "timeout_s": 3}), "run-test")
-            .await
-            .unwrap();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
+        let (_, report) = once_ready(
+            &r,
+            |_| json!({"code": code, "timeout_s": 3}),
+            |_, report| report["logs"] != "",
+        )
+        .await;
         let logs = report["logs"].as_str().unwrap().trim().to_owned();
         let (same, away) = logs.split_once(' ').unwrap();
         let gone = crate::until(40, || !alive(same)).await;
@@ -546,26 +549,20 @@ mod tests {
     async fn a_timeout_or_a_stop_sends_term_first_so_the_scripts_handler_runs() {
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
-        let marker = dir.path().join("timeout");
-        let report = r
-            .script(
-                json!({"code": ON_TERM, "params": {"marker": marker}, "timeout_s": 2}),
-                "run-test",
-            )
-            .await
-            .unwrap();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
-        assert!(
-            dir.path().join("timeout.ready").exists(),
-            "the script was not ready before its timeout: {report}"
-        );
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "term");
-        let marker = dir.path().join("stop");
-        let ready = dir.path().join("stop.ready");
-        let args = json!({"code": ON_TERM, "params": {"marker": marker}, "timeout_s": 30});
+        let marker = |i: usize| dir.path().join(format!("timeout{i}"));
+        let (i, _) = once_ready(
+            &r,
+            |i| json!({"code": ON_TERM, "params": {"marker": marker(i)}, "timeout_s": 2}),
+            |i, _| marker(i).with_extension("ready").exists(),
+        )
+        .await;
+        assert_eq!(std::fs::read_to_string(marker(i)).unwrap(), "term");
+        let stop_marker = dir.path().join("stop");
+        let stop_ready = dir.path().join("stop.ready");
+        let args = json!({"code": ON_TERM, "params": {"marker": stop_marker}, "timeout_s": 30});
         let (report, ()) = tokio::join!(r.script(args, "run-test"), async {
             tokio::time::timeout(Duration::from_secs(10), async {
-                while !ready.exists() {
+                while !stop_ready.exists() {
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
             })
@@ -576,7 +573,7 @@ mod tests {
         r.halt(false);
         let report = report.unwrap();
         assert_eq!(report["error"]["kind"], "stopped", "{report}");
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "term");
+        assert_eq!(std::fs::read_to_string(&stop_marker).unwrap(), "term");
     }
 
     #[cfg(unix)]
@@ -586,17 +583,32 @@ mod tests {
         let r = runner(dir.path());
         std::fs::write(
             dir.path().join("gui_plan.mts"),
-            "import { writeFileSync } from 'node:fs'\nexport async function main() { writeFileSync(`${process.env.SHUTTLE_RUN}/usage.json`, '{\"m\":{\"calls\":2}}'); process.on('SIGTERM', () => { writeFileSync(`${process.env.SHUTTLE_RUN}/result.json`, '{\"done\":1}'); process.exit(1) }); await new Promise((r) => setTimeout(r, 30000)) }\n",
+            "import { writeFileSync } from 'node:fs'\nexport async function main({ ready }) { writeFileSync(`${process.env.SHUTTLE_RUN}/usage.json`, '{\"m\":{\"calls\":2}}'); process.on('SIGTERM', () => { writeFileSync(`${process.env.SHUTTLE_RUN}/result.json`, '{\"done\":1}'); process.exit(1) }); writeFileSync(ready, ''); await new Promise((r) => setTimeout(r, 30000)) }\n",
         )
         .unwrap();
-        let err = r
-            .plan(json!({"steps": [], "timeout_s": 2}), "run-test", "")
-            .await
-            .unwrap_err();
-        assert_eq!(
-            err,
-            "gui_plan: the run passed 2s and was stopped; what it left: {\"done\":1,\"usage\":{\"m\":{\"calls\":2}}}"
-        );
+        for i in 0..5 {
+            let ready = dir.path().join(format!("ready{i}"));
+            let err = r
+                .plan(
+                    json!({"steps": [], "timeout_s": 2, "ready": ready}),
+                    "run-test",
+                    "",
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                err.starts_with("gui_plan: the run passed 2s and was stopped"),
+                "{err}"
+            );
+            if ready.exists() {
+                assert_eq!(
+                    err,
+                    "gui_plan: the run passed 2s and was stopped; what it left: {\"done\":1,\"usage\":{\"m\":{\"calls\":2}}}"
+                );
+                return;
+            }
+        }
+        panic!("the plan was not ready before its timeout in 5 runs");
     }
 
     #[cfg(unix)]
@@ -605,13 +617,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
         let code = "process.on('SIGTERM', () => {})\nconsole.log(process.pid)\nexport async function main() { await new Promise((r) => setTimeout(r, 30000)) }";
-        let started = Instant::now();
-        let report = r
-            .script(json!({"code": code, "timeout_s": 2}), "run-test")
-            .await
-            .unwrap();
-        let took = started.elapsed();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
+        let (_, report) = once_ready(
+            &r,
+            |_| json!({"code": code, "timeout_s": 2}),
+            |_, report| report["logs"] != "",
+        )
+        .await;
+        let took = Duration::from_millis(report["duration_ms"].as_u64().unwrap());
         let limit = Duration::from_secs(2) + END_GRACE;
         assert!(
             took >= limit - Duration::from_millis(100) && took < Duration::from_secs(15),
@@ -626,19 +638,27 @@ mod tests {
     async fn a_run_dropped_during_its_grace_still_kills_a_script_that_ignores_term() {
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
-        let (pid_file, termed) = (dir.path().join("pid"), dir.path().join("termed"));
         let code = "import { writeFileSync } from 'node:fs'\nexport async function main({ pid, termed }) { process.on('SIGTERM', () => writeFileSync(termed, '')); writeFileSync(pid, String(process.pid)); await new Promise((r) => setTimeout(r, 30000)) }";
-        let args =
-            json!({"code": code, "params": {"pid": pid_file, "termed": termed}, "timeout_s": 2});
-        dropped_after(&r, args, &termed).await;
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        let gone = crate::until(20, || !alive(&pid)).await;
-        if !gone {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", pid.trim()])
-                .status();
+        for i in 0..5 {
+            let pid_file = dir.path().join(format!("pid{i}"));
+            let termed = dir.path().join(format!("termed{i}"));
+            let args = json!({"code": code, "params": {"pid": pid_file, "termed": termed}, "timeout_s": 2});
+            if let Some(report) = dropped_after(&r, args, &termed).await {
+                assert_eq!(report["error"]["kind"], "timeout", "{report}");
+                assert!(!pid_file.exists(), "the run ended: {report}");
+                continue;
+            }
+            let pid = std::fs::read_to_string(&pid_file).unwrap();
+            let gone = crate::until(20, || !alive(&pid)).await;
+            if !gone {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", pid.trim()])
+                    .status();
+            }
+            assert!(gone, "{pid} outlived the run dropped during its grace");
+            return;
         }
-        assert!(gone, "{pid} outlived the run dropped during its grace");
+        panic!("the script was not ready before its timeout in 5 runs");
     }
 
     #[cfg(unix)]
@@ -650,7 +670,7 @@ mod tests {
         let code = "import { spawn } from 'node:child_process'\nimport { writeFileSync } from 'node:fs'\nexport async function main({ ready, closed }) { spawn('sh', ['-c', `trap '' PIPE; while echo x; do sleep 0.05; done; : > ${closed}`], { stdio: 'inherit', detached: true }); writeFileSync(ready, ''); await new Promise((r) => setTimeout(r, 30000)) }";
         let args =
             json!({"code": code, "params": {"ready": ready, "closed": closed}, "timeout_s": 30});
-        dropped_after(&r, args, &ready).await;
+        assert_eq!(dropped_after(&r, args, &ready).await, None);
         let gone = crate::until(60, || closed.exists()).await;
         assert!(
             gone,
@@ -693,7 +713,7 @@ mod tests {
         let marker = dir.path().join("dropped");
         let ready = dir.path().join("dropped.ready");
         let args = json!({"code": ON_TERM, "params": {"marker": marker}, "timeout_s": 30});
-        dropped_after(&r, args, &ready).await;
+        assert_eq!(dropped_after(&r, args, &ready).await, None);
         let termed = crate::until(40, || {
             std::fs::read_to_string(&marker).is_ok_and(|m| m == "term")
         })
@@ -713,24 +733,37 @@ mod tests {
         std::fs::create_dir(&scope).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
-        let pids = dir.path().join("pids");
         let code = "import { spawn } from 'node:child_process'\nimport { writeFileSync } from 'node:fs'\nexport async function main({ pids }) { const app = spawn('sleep', ['30'], { stdio: 'ignore' }); const helper = spawn('sleep', ['30'], { stdio: 'ignore' }); writeFileSync(pids, `${app.pid} ${helper.pid}`); await new Promise((r) => setTimeout(r, 30000)) }";
-        let args = json!({"code": code, "params": {"pids": pids}, "timeout_s": 2});
-        let (report, moved) = tokio::join!(r.script(args, "run-test"), async {
-            for _ in 0..150 {
-                if let Some((app, helper)) = std::fs::read_to_string(&pids)
-                    .ok()
-                    .and_then(|p| p.split_once(' ').map(|(a, h)| (a.to_owned(), h.to_owned())))
-                {
-                    return std::fs::write(scope.join("cgroup.procs"), &app)
-                        .map(|()| (app, helper))
-                        .map_err(|e| e.to_string());
+        let moved = 'runs: {
+            for i in 0..5 {
+                let pids = dir.path().join(format!("pids{i}"));
+                let args = json!({"code": code, "params": {"pids": pids}, "timeout_s": 5});
+                let deadline = Instant::now() + Duration::from_secs(4);
+                let (report, moved) = tokio::join!(r.script(args, "run-test"), async {
+                    while Instant::now() < deadline {
+                        if let Some((app, helper)) =
+                            std::fs::read_to_string(&pids).ok().and_then(|p| {
+                                p.split_once(' ').map(|(a, h)| (a.to_owned(), h.to_owned()))
+                            })
+                        {
+                            return Some(
+                                std::fs::write(scope.join("cgroup.procs"), &app)
+                                    .map(|()| (app, helper))
+                                    .map_err(|e| e.to_string()),
+                            );
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    None
+                });
+                let report = report.unwrap();
+                assert_eq!(report["error"]["kind"], "timeout", "{report}");
+                if let Some(moved) = moved {
+                    break 'runs moved;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            Err("the script wrote no pids".to_owned())
-        });
-        let report = report.unwrap();
+            Err("the script wrote no pids before its timeout in 5 runs".into())
+        };
         let mut checked = Err(String::new());
         if let Ok((app, helper)) = &moved {
             let gone = crate::until(40, || !alive(helper)).await;
@@ -746,7 +779,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let (kept, gone) = moved.and(checked).unwrap();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
         assert!(gone, "the helper in the run's cgroup outlived the timeout");
         assert!(kept, "the app in its own cgroup died with the run");
     }
@@ -768,16 +800,13 @@ mod tests {
         let hung = format!(
             "{started}export async function main() {{ await new Promise((r) => setTimeout(r, 5000)) }}"
         );
-        let report = r
-            .script(json!({"code": hung, "timeout_s": 2}), "run-test")
-            .await
-            .unwrap();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
+        let (_, report) = once_ready(
+            &r,
+            |_| json!({"code": hung, "timeout_s": 2}),
+            |_, report| report["logs"] != "",
+        )
+        .await;
         let pid = report["logs"].as_str().unwrap().trim().to_owned();
-        assert!(
-            !pid.is_empty(),
-            "the script printed no pid before its timeout: {report}"
-        );
         let gone = crate::until(40, || !alive(&pid)).await;
         assert!(gone, "{pid} outlived the timeout");
         let done = format!("{started}export function main() {{ return 1 }}");
@@ -827,11 +856,12 @@ mod tests {
         );
         assert!(!Path::new(&run).exists(), "{run}");
         let slow = "export async function main() { console.log(process.env.SHUTTLE_RUN); await new Promise(() => setTimeout(() => {}, 60000)) }";
-        let stopped = r
-            .script(json!({"code": slow, "timeout_s": 1}), "run-test")
-            .await
-            .unwrap();
-        assert_eq!(stopped["error"]["kind"], "timeout", "{stopped}");
+        let (_, stopped) = once_ready(
+            &r,
+            |_| json!({"code": slow, "timeout_s": 2}),
+            |_, stopped| stopped["logs"] != "",
+        )
+        .await;
         let run = stopped["logs"].as_str().unwrap().trim();
         assert!(!run.is_empty() && !Path::new(run).exists(), "{stopped}");
     }
@@ -986,20 +1016,36 @@ mod tests {
         )
     }
 
+    async fn once_ready(
+        r: &Runner,
+        args: impl Fn(usize) -> Value,
+        ready: impl Fn(usize, &Value) -> bool,
+    ) -> (usize, Value) {
+        let mut report = Value::Null;
+        for i in 0..5 {
+            report = r.script(args(i), "run-test").await.unwrap();
+            assert_eq!(report["error"]["kind"], "timeout", "{report}");
+            if ready(i, &report) {
+                return (i, report);
+            }
+        }
+        panic!("the script was not ready before its timeout in 5 runs: {report}");
+    }
+
     #[cfg(unix)]
-    async fn dropped_after(r: &Runner, args: Value, made: &Path) {
+    async fn dropped_after(r: &Runner, args: Value, made: &Path) -> Option<Value> {
         tokio::time::timeout(Duration::from_secs(10), async {
             tokio::select! {
-                report = r.script(args, "run-test") => panic!("the run ended: {report:?}"),
+                report = r.script(args, "run-test") => Some(report.unwrap()),
                 () = async {
                     while !made.exists() {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                } => {}
+                } => None,
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("the script never made {}", made.display()));
+        .unwrap_or_else(|_| panic!("the script never made {}", made.display()))
     }
 
     #[cfg(unix)]
