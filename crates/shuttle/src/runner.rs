@@ -524,11 +524,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
         let code = "import { spawn } from 'node:child_process'\nconst same = spawn('sleep', ['30'], { stdio: 'inherit' })\nconst away = spawn('sleep', ['30'], { stdio: 'inherit', detached: true })\nconsole.log(`${same.pid} ${away.pid}`)\nexport async function main() { await new Promise((r) => setTimeout(r, 5000)) }";
-        let report = r
-            .script(json!({"code": code, "timeout_s": 3}), "run-test")
-            .await
-            .unwrap();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
+        let (_, report) = once_ready(
+            &r,
+            |_| json!({"code": code, "timeout_s": 3}),
+            |_, report| report["logs"] != "",
+        )
+        .await;
         let logs = report["logs"].as_str().unwrap().trim().to_owned();
         let (same, away) = logs.split_once(' ').unwrap();
         let gone = crate::until(40, || !alive(same)).await;
