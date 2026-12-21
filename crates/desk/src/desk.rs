@@ -10577,19 +10577,12 @@ pub(crate) mod tests {
                 Err("stopped by the user".to_owned())
             },
         );
-        let mut typing = Box::pin(desk.run("desk_type", json!({"text": "long text"})));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !STARTED.load(Ordering::SeqCst) {
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(10), &mut typing)
-                        .await
-                        .is_err()
-                );
-            }
-        })
-        .await
-        .expect("the typer never started");
-        drop(typing);
+        drop_once_set(
+            &STARTED,
+            desk.run("desk_type", json!({"text": "long text"})),
+            "the typer never started",
+        )
+        .await;
         desk.run("desk_key", json!({"keys": "a"})).await.unwrap();
         assert!(STOPPED.load(Ordering::Relaxed));
     }
@@ -10741,19 +10734,12 @@ pub(crate) mod tests {
             LET_GO.store(true, Ordering::SeqCst);
             Ok(true)
         });
-        let mut key = Box::pin(desk.run("desk_key", json!({"keys": "ctrl+a", "human": true})));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !HELD.load(Ordering::SeqCst) {
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(10), &mut key)
-                        .await
-                        .is_err()
-                );
-            }
-        })
-        .await
-        .expect("the hand never held the key");
-        drop(key);
+        drop_once_set(
+            &HELD,
+            desk.run("desk_key", json!({"keys": "ctrl+a", "human": true})),
+            "the hand never held the key",
+        )
+        .await;
         let _turn = desk.turn().lock_owned().await;
         assert!(LET_GO.load(Ordering::SeqCst));
     }
@@ -15130,6 +15116,21 @@ pub(crate) mod tests {
         })
         .await
         .expect("the wait never read the hint");
+    }
+
+    async fn drop_once_set(set: &AtomicBool, call: impl Future, what: &str) {
+        let mut call = std::pin::pin!(call);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !set.load(Ordering::SeqCst) {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), &mut call)
+                        .await
+                        .is_err()
+                );
+            }
+        })
+        .await
+        .expect(what);
     }
 
     async fn lists(desk: &Desk<Stub, Slow>) -> usize {
