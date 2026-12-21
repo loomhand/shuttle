@@ -10546,6 +10546,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_linux_line_xtest_types_skips_the_driver_and_a_stop_ends_xtest_at_its_next_key() {
+        static STARTED: AtomicBool = AtomicBool::new(false);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(notepad()), Recorder(calls.clone()), Os::Linux)
             .with_typer(|_, _, _| Ok(true));
@@ -10561,6 +10562,7 @@ pub(crate) mod tests {
         );
         let desk = Desk::new(|| Ok(notepad()), Recorder(calls.clone()), Os::Linux).with_typer(
             |_, _, stop| {
+                STARTED.store(true, Ordering::SeqCst);
                 while !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -10569,12 +10571,19 @@ pub(crate) mod tests {
                 Err("stopped by the user".to_owned())
             },
         );
-        let typing = desk.run("desk_type", json!({"text": "long text"}));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), typing)
-                .await
-                .is_err()
-        );
+        let mut typing = Box::pin(desk.run("desk_type", json!({"text": "long text"})));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !STARTED.load(Ordering::SeqCst) {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), &mut typing)
+                        .await
+                        .is_err()
+                );
+            }
+        })
+        .await
+        .expect("the typer never started");
+        drop(typing);
         desk.run("desk_key", json!({"keys": "a"})).await.unwrap();
         assert!(STOPPED.load(Ordering::Relaxed));
     }
