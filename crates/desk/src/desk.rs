@@ -12246,19 +12246,7 @@ pub(crate) mod tests {
             async move { wait_on(&desk, 5000).await }
         });
         let started = Instant::now();
-        tokio::time::timeout(WAIT_MAX, async {
-            while desk
-                .access
-                .run(CALL_LIMIT, (), |b| Ok(b.opens.as_ref().map_or(0, |o| o.t)))
-                .await
-                .unwrap()
-                == 0
-            {
-                tokio::time::sleep(WAIT_POLL).await;
-            }
-        })
-        .await
-        .expect("the wait never read the hint");
+        hint_read(&desk).await;
         wait.abort();
         desk.run("desk_windows", json!({})).await.unwrap();
         assert!(
@@ -12347,19 +12335,7 @@ pub(crate) mod tests {
             let desk = desk.clone();
             async move { wait_on(&desk, 5000).await }
         });
-        tokio::time::timeout(WAIT_MAX, async {
-            while desk
-                .access
-                .run(CALL_LIMIT, (), |b| Ok(b.opens.as_ref().map_or(0, |o| o.t)))
-                .await
-                .unwrap()
-                == 0
-            {
-                tokio::time::sleep(WAIT_POLL).await;
-            }
-        })
-        .await
-        .expect("the wait never read the hint");
+        hint_read(&desk).await;
         assert_eq!(hints_ended(&desk).await, 0);
         wait.abort();
         assert!(wait.await.unwrap_err().is_cancelled());
@@ -15138,6 +15114,22 @@ pub(crate) mod tests {
             .run(CALL_LIMIT, (), |b| Ok(b.hints_ended))
             .await
             .unwrap()
+    }
+
+    async fn hint_read(desk: &Desk<Stub, Slow>) {
+        tokio::time::timeout(WAIT_MAX, async {
+            while desk
+                .access
+                .run(CALL_LIMIT, (), |b| Ok(b.opens.as_ref().map_or(0, |o| o.t)))
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(WAIT_POLL).await;
+            }
+        })
+        .await
+        .expect("the wait never read the hint");
     }
 
     async fn lists(desk: &Desk<Stub, Slow>) -> usize {
