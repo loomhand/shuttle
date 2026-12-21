@@ -443,7 +443,7 @@ function spent(e: unknown) { return e instanceof Error && e.message.startsWith(S
 function unspent(e: unknown): null { if (spent(e)) throw e; return null }
 function menus(nodes: Node[], from: number): Node[] {
   const out: Node[] = []
-  for (const [, q] of up(nodes, from)) { if (q.role !== 'menu') break; out.push(q) }
+  for (const [, q] of up(nodes, from)) { if (q.role !== 'menu' || (OS === 'win32' && !q.name && q.parent === 0)) break; out.push(q) }
   return out
 }
 function openMenus(nodes: Node[], among = nodes) { return among.filter((q) => q.role === 'menu' && nodes.some((c) => c.shown && nodes[c.parent] === q)).length }
@@ -1877,11 +1877,11 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     return
   }
   if (s.check) {
-    const k = OS === 'win32' && nodes[hit.n.parent]?.role === 'window' ? nodes.findIndex((x) => x.id === hit.n.id && menus(nodes, x.parent).length) : -1; const twin = nodes[k]; const h = twin ? { ...hit, n: twin, i: k } : hit
+    const k = OS === 'win32' && nodes[hit.n.parent]?.role === 'window' ? nodes.findLastIndex((x) => x.id === hit.n.id && menus(nodes, x.parent).length) : -1; const twin = nodes[k]; const h = twin ? { ...hit, n: twin, i: k } : hit
     const chain = h.n.role.startsWith('menuitem') ? menus(nodes, h.n.parent) : []
     const action = chain.length || plain ? gtkToggle(w.pid, h.n.name) : null
     if (plain && action === null) {
-      const own = menus(nodes, hit.n.parent); const form = own.length ? `: name its menus to set a toggle, {menu: "${[...own.map((q) => q.name).reverse(), hit.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
+      const form = chain.length ? `: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), h.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
       throw new Surprise(`${rec.ref} shows no on or off state, so a check could run it as a command; nothing was sent${form}`, await seen())
     }
     if (!chain.length && !(MAC && h.n.role === 'menuitemcheckbox')) { await setState(s, h, rec, w); return }
