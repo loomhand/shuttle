@@ -583,17 +583,32 @@ mod tests {
         let r = runner(dir.path());
         std::fs::write(
             dir.path().join("gui_plan.mts"),
-            "import { writeFileSync } from 'node:fs'\nexport async function main() { writeFileSync(`${process.env.SHUTTLE_RUN}/usage.json`, '{\"m\":{\"calls\":2}}'); process.on('SIGTERM', () => { writeFileSync(`${process.env.SHUTTLE_RUN}/result.json`, '{\"done\":1}'); process.exit(1) }); await new Promise((r) => setTimeout(r, 30000)) }\n",
+            "import { writeFileSync } from 'node:fs'\nexport async function main({ ready }) { writeFileSync(`${process.env.SHUTTLE_RUN}/usage.json`, '{\"m\":{\"calls\":2}}'); process.on('SIGTERM', () => { writeFileSync(`${process.env.SHUTTLE_RUN}/result.json`, '{\"done\":1}'); process.exit(1) }); writeFileSync(ready, ''); await new Promise((r) => setTimeout(r, 30000)) }\n",
         )
         .unwrap();
-        let err = r
-            .plan(json!({"steps": [], "timeout_s": 2}), "run-test", "")
-            .await
-            .unwrap_err();
-        assert_eq!(
-            err,
-            "gui_plan: the run passed 2s and was stopped; what it left: {\"done\":1,\"usage\":{\"m\":{\"calls\":2}}}"
-        );
+        for i in 0..5 {
+            let ready = dir.path().join(format!("ready{i}"));
+            let err = r
+                .plan(
+                    json!({"steps": [], "timeout_s": 2, "ready": ready}),
+                    "run-test",
+                    "",
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                err.starts_with("gui_plan: the run passed 2s and was stopped"),
+                "{err}"
+            );
+            if ready.exists() {
+                assert_eq!(
+                    err,
+                    "gui_plan: the run passed 2s and was stopped; what it left: {\"done\":1,\"usage\":{\"m\":{\"calls\":2}}}"
+                );
+                return;
+            }
+        }
+        panic!("the plan was not ready before its timeout in 5 runs");
     }
 
     #[cfg(unix)]
