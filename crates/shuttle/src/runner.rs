@@ -738,32 +738,25 @@ mod tests {
             for i in 0..5 {
                 let pids = dir.path().join(format!("pids{i}"));
                 let args = json!({"code": code, "params": {"pids": pids}, "timeout_s": 5});
-                let ended = std::cell::Cell::new(false);
-                let (report, moved) = tokio::join!(
-                    async {
-                        let report = r.script(args, "run-test").await.unwrap();
-                        ended.set(true);
-                        report
-                    },
-                    async {
-                        loop {
-                            let late = ended.get();
-                            match std::fs::read_to_string(&pids).ok().and_then(|p| {
+                let deadline = Instant::now() + Duration::from_secs(4);
+                let (report, moved) = tokio::join!(r.script(args, "run-test"), async {
+                    while Instant::now() < deadline {
+                        if let Some((app, helper)) =
+                            std::fs::read_to_string(&pids).ok().and_then(|p| {
                                 p.split_once(' ').map(|(a, h)| (a.to_owned(), h.to_owned()))
-                            }) {
-                                Some((app, helper)) if !late => {
-                                    return Some(
-                                        std::fs::write(scope.join("cgroup.procs"), &app)
-                                            .map(|()| (app, helper))
-                                            .map_err(|e| e.to_string()),
-                                    );
-                                }
-                                _ if late => return None,
-                                _ => tokio::time::sleep(Duration::from_millis(10)).await,
-                            }
+                            })
+                        {
+                            return Some(
+                                std::fs::write(scope.join("cgroup.procs"), &app)
+                                    .map(|()| (app, helper))
+                                    .map_err(|e| e.to_string()),
+                            );
                         }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
-                );
+                    None
+                });
+                let report = report.unwrap();
                 assert_eq!(report["error"]["kind"], "timeout", "{report}");
                 if let Some(moved) = moved {
                     break 'runs moved;
