@@ -8219,7 +8219,13 @@ pub(crate) mod tests {
         let (_, typed) = tokio::join!(
             desk.run("desk_shot", json!({"window": "Untitled - Notepad"})),
             async {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !tools(&calls).iter().any(|t| t == "get_window_state") {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("the shot never read the window");
                 desk.run("desk_type", json!({"text": "x", "pid": 4})).await
             }
         );
