@@ -10727,13 +10727,17 @@ pub(crate) mod tests {
             Ok(true)
         });
         let mut key = Box::pin(desk.run("desk_key", json!({"keys": "ctrl+a", "human": true})));
-        while !HELD.load(Ordering::SeqCst) {
-            assert!(
-                tokio::time::timeout(Duration::from_millis(10), &mut key)
-                    .await
-                    .is_err()
-            );
-        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !HELD.load(Ordering::SeqCst) {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(10), &mut key)
+                        .await
+                        .is_err()
+                );
+            }
+        })
+        .await
+        .expect("the hand never held the key");
         drop(key);
         let _turn = desk.turn().lock_owned().await;
         assert!(LET_GO.load(Ordering::SeqCst));
