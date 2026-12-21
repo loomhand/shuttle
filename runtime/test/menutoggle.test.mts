@@ -137,14 +137,14 @@ esac
   t.after(() => { process.env.PATH = path; rmSync(bin, { recursive: true, force: true }) })
   let presses = 0; let after = ''
   await editor(t, 'menuitem', false, () => { presses++; writeFileSync(`${bin}/state`, `${after}\n`) })
-  for (const [before, then, sent, reason, caveat] of [['false', 'true', 1, undefined, undefined], ['true', 'true', 0, undefined, undefined], ['false', 'false', 1, /"Status Bar" is still off/, undefined], ['false', 'late', 1, undefined, undefined], ['false', 'gone', 1, undefined, /could not be read/]] as const) {
+  for (const [before, then, sent, reason, caveat] of [['false', 'true', 1, undefined, undefined], ['true', 'true', 0, undefined, undefined], ['false', 'false', 1, /"Status Bar" is still off/, undefined], ['false', 'late', 1, undefined, undefined], ['false', 'gone', 1, undefined, /could not be confirmed/]] as const) {
     writeFileSync(`${bin}/state`, `${before}\n`); presses = 0; after = then
     const r = await main({ steps: [step] })
     const row = `${before} to ${then}: ${JSON.stringify(r)}`
     assert.equal(r.trace?.[0]?.was, before === 'true' ? 'on' : 'off', row)
     assert.equal(presses, sent, row)
     if (reason) assert.match(r.escalate?.reason ?? '', reason, row); else assert.equal(r.ok, true, row)
-    if (caveat) assert.match(r.caveats?.[0]?.note ?? '', caveat, row); else assert.ok(reason || !r.caveats?.some((c) => /could not be read/.test(c.note ?? '')), row)
+    if (caveat) assert.match(r.caveats?.[0]?.note ?? '', caveat, row); else assert.ok(reason || !r.caveats?.some((c) => /could not be confirmed/.test(c.note ?? '')), row)
   }
 })
 
