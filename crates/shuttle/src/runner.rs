@@ -762,7 +762,7 @@ mod tests {
                     break 'runs moved;
                 }
             }
-            panic!("the script wrote no pids before its timeout in 5 runs");
+            Err("the script wrote no pids before its timeout in 5 runs".into())
         };
         let mut checked = Err(String::new());
         if let Ok((app, helper)) = &moved {
