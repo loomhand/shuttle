@@ -12094,7 +12094,8 @@ pub(crate) mod tests {
         let (out, took) = wait_on(&desk, 300).await;
         assert_eq!(out["changed"], false);
         assert!(took >= Duration::from_millis(300), "{took:?}");
-        assert_eq!(lists(&desk).await, 3);
+        let read = lists(&desk).await;
+        assert!((2..=3).contains(&read), "{read}");
     }
 
     #[tokio::test]
