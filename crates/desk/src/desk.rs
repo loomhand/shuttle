@@ -10710,6 +10710,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_dropped_human_key_holds_the_turn_until_the_hand_lets_go() {
+        static HELD: AtomicBool = AtomicBool::new(false);
         static LET_GO: AtomicBool = AtomicBool::new(false);
         let desk = Desk::new(
             || Ok(notepad()),
@@ -10717,6 +10718,7 @@ pub(crate) mod tests {
             Os::Linux,
         )
         .with_hand(|_, stop| {
+            HELD.store(true, Ordering::SeqCst);
             while !stop.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -10724,12 +10726,15 @@ pub(crate) mod tests {
             LET_GO.store(true, Ordering::SeqCst);
             Ok(true)
         });
-        let key = desk.run("desk_key", json!({"keys": "ctrl+a", "human": true}));
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), key)
-                .await
-                .is_err()
-        );
+        let mut key = Box::pin(desk.run("desk_key", json!({"keys": "ctrl+a", "human": true})));
+        while !HELD.load(Ordering::SeqCst) {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), &mut key)
+                    .await
+                    .is_err()
+            );
+        }
+        drop(key);
         let _turn = desk.turn().lock_owned().await;
         assert!(LET_GO.load(Ordering::SeqCst));
     }
@@ -12288,7 +12293,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_hint_change_reads_the_window_list_at_once() {
-        let desk = slow_desk(|| Ok(Stub::opens(3, true, 0)));
+        let desk = slow_desk(|| Ok(Stub::opens(2, true, 0)));
         let (out, _) = wait_on(&desk, 2000).await;
         assert_eq!(out["changed"], true);
         assert_eq!(lists(&desk).await, 2);
@@ -12299,7 +12304,7 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(seen, Some(3));
+        assert_eq!(seen, Some(2));
         assert_eq!(hints_ended(&desk).await, 1);
     }
 
