@@ -733,24 +733,44 @@ mod tests {
         std::fs::create_dir(&scope).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let r = runner(dir.path());
-        let pids = dir.path().join("pids");
         let code = "import { spawn } from 'node:child_process'\nimport { writeFileSync } from 'node:fs'\nexport async function main({ pids }) { const app = spawn('sleep', ['30'], { stdio: 'ignore' }); const helper = spawn('sleep', ['30'], { stdio: 'ignore' }); writeFileSync(pids, `${app.pid} ${helper.pid}`); await new Promise((r) => setTimeout(r, 30000)) }";
-        let args = json!({"code": code, "params": {"pids": pids}, "timeout_s": 2});
-        let (report, moved) = tokio::join!(r.script(args, "run-test"), async {
-            for _ in 0..150 {
-                if let Some((app, helper)) = std::fs::read_to_string(&pids)
-                    .ok()
-                    .and_then(|p| p.split_once(' ').map(|(a, h)| (a.to_owned(), h.to_owned())))
-                {
-                    return std::fs::write(scope.join("cgroup.procs"), &app)
-                        .map(|()| (app, helper))
-                        .map_err(|e| e.to_string());
+        let moved = 'runs: {
+            for i in 0..5 {
+                let pids = dir.path().join(format!("pids{i}"));
+                let args = json!({"code": code, "params": {"pids": pids}, "timeout_s": 2});
+                let ended = std::cell::Cell::new(false);
+                let (report, moved) = tokio::join!(
+                    async {
+                        let report = r.script(args, "run-test").await.unwrap();
+                        ended.set(true);
+                        report
+                    },
+                    async {
+                        loop {
+                            let late = ended.get();
+                            match std::fs::read_to_string(&pids).ok().and_then(|p| {
+                                p.split_once(' ').map(|(a, h)| (a.to_owned(), h.to_owned()))
+                            }) {
+                                Some((app, helper)) if !late => {
+                                    return Some(
+                                        std::fs::write(scope.join("cgroup.procs"), &app)
+                                            .map(|()| (app, helper))
+                                            .map_err(|e| e.to_string()),
+                                    );
+                                }
+                                _ if late => return None,
+                                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+                            }
+                        }
+                    }
+                );
+                assert_eq!(report["error"]["kind"], "timeout", "{report}");
+                if let Some(moved) = moved {
+                    break 'runs moved;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            Err("the script wrote no pids".to_owned())
-        });
-        let report = report.unwrap();
+            panic!("the script wrote no pids before its timeout in 5 runs");
+        };
         let mut checked = Err(String::new());
         if let Ok((app, helper)) = &moved {
             let gone = crate::until(40, || !alive(helper)).await;
@@ -766,7 +786,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let (kept, gone) = moved.and(checked).unwrap();
-        assert_eq!(report["error"]["kind"], "timeout", "{report}");
         assert!(gone, "the helper in the run's cgroup outlived the timeout");
         assert!(kept, "the app in its own cgroup died with the run");
     }
