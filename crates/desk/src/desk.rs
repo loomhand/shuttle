@@ -12315,7 +12315,19 @@ pub(crate) mod tests {
             let desk = desk.clone();
             async move { wait_on(&desk, 5000).await }
         });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::timeout(WAIT_MAX, async {
+            while desk
+                .access
+                .run(CALL_LIMIT, (), |b| Ok(b.opens.as_ref().map_or(0, |o| o.t)))
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(WAIT_POLL).await;
+            }
+        })
+        .await
+        .expect("the wait never read the hint");
         assert_eq!(hints_ended(&desk).await, 0);
         wait.abort();
         assert!(wait.await.unwrap_err().is_cancelled());
