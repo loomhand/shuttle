@@ -1498,11 +1498,12 @@ async function shutMenus(w: Win, open: number, from: Node[] = []) {
     while (now > left && Date.now() < end) { await sleep(20); now = openMenus(await menuTree(w, { menus: true })) }
     left = Math.min(left, now)
   }
-  if (OS !== 'win32' || !open || !from.some((q) => q.expanded && from[q.parent]?.role === 'menubar')) return
+  const bar = (ns: Node[], k: 'expanded' | 'focused') => ns.some((q) => q[k] && ns[q.parent]?.role === 'menubar')
+  if (OS !== 'win32' || !open || !bar(from, 'expanded')) return
   const end = Date.now() + SETTLE
   let now = await menuTree(w, { menus: true })
-  while (now.some((q) => q.expanded) && Date.now() < end) { await sleep(20); now = await menuTree(w, { menus: true }) }
-  if (now.some((q) => q.focused && now[q.parent]?.role === 'menubar')) await desk.key('Escape', at(w))
+  while (bar(now, 'expanded') && Date.now() < end) { await sleep(20); now = await menuTree(w, { menus: true }) }
+  if (!bar(now, 'expanded') && bar(now, 'focused')) await desk.key('Escape', at(w))
 }
 
 async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec, action = gtkToggle(w.pid, hit.n.name)) {
