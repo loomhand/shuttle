@@ -3839,15 +3839,15 @@ fn on_screen_of(os: Os, mut all: Vec<Value>) -> Vec<Value> {
     all
 }
 
-/// Whether a title or pid may pick macOS driver window `w` of `all`: one on screen, or one off screen in a known Space.
+/// Whether a title or pid may pick macOS driver window `w` of `all`: one on screen, or one off screen in a known Space; one off screen on this Space gives way to a window of its process and title on screen or on another Space.
 fn pickable(w: &Value, all: &[Value]) -> bool {
     let shown = |o: &Value| o["is_on_screen"] != false;
     shown(w)
         || (!w["on_current_space"].is_null()
             && (w["on_current_space"] != true
-                || !all
-                    .iter()
-                    .any(|o| shown(o) && o["pid"] == w["pid"] && o["title"] == w["title"])))
+                || !all.iter().any(|o| {
+                    o["pid"] == w["pid"] && o["title"] == w["title"] && (shown(o) || off_space(o))
+                })))
 }
 
 fn off_space(w: &Value) -> bool {
@@ -13851,6 +13851,7 @@ pub(crate) mod tests {
                     {"pid": 4, "window_id": 1, "layer": 0, "title": "Untitled - Notepad", "app_name": "Notepad", "is_on_screen": true, "on_current_space": true, "space_ids": [8]},
                     {"pid": 9, "window_id": 84080, "layer": 0, "title": "\u{5fae}\u{4fe1}", "app_name": "WeChat", "is_on_screen": false, "on_current_space": false, "space_ids": [18]},
                     {"pid": 9, "window_id": 727, "layer": 0, "title": "\u{5fae}\u{4fe1}", "app_name": "WeChat", "is_on_screen": false, "on_current_space": null, "space_ids": null},
+                    {"pid": 9, "window_id": 151, "layer": 0, "title": "\u{5fae}\u{4fe1}", "app_name": "WeChat", "is_on_screen": false, "on_current_space": true, "space_ids": [8], "bounds": {"x": 0, "y": 0, "width": 280, "height": 380}},
                     {"pid": 9, "window_id": 37333, "layer": 3, "title": "", "app_name": "WeChat", "is_on_screen": false, "on_current_space": false, "space_ids": [18]},
                     {"pid": 5, "window_id": 2, "layer": 0, "title": "Untitled", "app_name": "TextEdit", "is_on_screen": true, "on_current_space": true, "space_ids": [8]},
                     {"pid": 5, "window_id": 3, "layer": 0, "title": "Untitled", "app_name": "TextEdit", "is_on_screen": false, "on_current_space": false, "space_ids": [18]}
