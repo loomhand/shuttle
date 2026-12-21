@@ -167,7 +167,7 @@ for (const list of ['a context menu', 'an open pop-up list']) {
     assert.deepEqual(pressed, ['1/5'])
     if (list === 'a context menu') {
       assert.equal(r.ok, true, JSON.stringify(r))
-      assert.match(JSON.stringify(r), /its state after the press could not be read/)
+      assert.match(JSON.stringify(r), /its state after the press could not be confirmed/)
       assert.doesNotMatch(JSON.stringify(r), /"confirmed":true/)
     } else {
       assert.equal(r.ok, false, JSON.stringify(r))
