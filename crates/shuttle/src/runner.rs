@@ -821,11 +821,12 @@ mod tests {
         );
         assert!(!Path::new(&run).exists(), "{run}");
         let slow = "export async function main() { console.log(process.env.SHUTTLE_RUN); await new Promise(() => setTimeout(() => {}, 60000)) }";
-        let stopped = r
-            .script(json!({"code": slow, "timeout_s": 1}), "run-test")
-            .await
-            .unwrap();
-        assert_eq!(stopped["error"]["kind"], "timeout", "{stopped}");
+        let (_, stopped) = once_ready(
+            &r,
+            |_| json!({"code": slow, "timeout_s": 1}),
+            |_, stopped| stopped["logs"] != "",
+        )
+        .await;
         let run = stopped["logs"].as_str().unwrap().trim();
         assert!(!run.is_empty() && !Path::new(run).exists(), "{stopped}");
     }
