@@ -1877,15 +1877,16 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     return
   }
   if (s.check) {
-    const chain = hit.n.role.startsWith('menuitem') ? menus(nodes, hit.n.parent) : []
-    const action = chain.length || plain ? gtkToggle(w.pid, hit.n.name) : null
+    const k = OS === 'win32' && nodes[hit.n.parent]?.role === 'window' ? nodes.findIndex((x) => x.id === hit.n.id && menus(nodes, x.parent).length) : -1; const twin = nodes[k]; const h = twin ? { ...hit, n: twin, i: k } : hit
+    const chain = h.n.role.startsWith('menuitem') ? menus(nodes, h.n.parent) : []
+    const action = chain.length || plain ? gtkToggle(w.pid, h.n.name) : null
     if (plain && action === null) {
-      const form = chain.length ? `: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), hit.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
+      const form = chain.length ? `: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), h.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
       throw new Surprise(`${rec.ref} shows no on or off state, so a check could run it as a command; nothing was sent${form}`, await seen())
     }
-    if (!chain.length && !(MAC && hit.n.role === 'menuitemcheckbox')) { await setState(s, hit, rec, w); return }
+    if (!chain.length && !(MAC && h.n.role === 'menuitemcheckbox')) { await setState(s, h, rec, w); return }
     rec.opened = OS === 'win32' ? winMenus(nodes) : openMenus(nodes)
-    await menuToggle(w, nodes, hit, s.on ?? true, rec, action); return
+    await menuToggle(w, nodes, h, s.on ?? true, rec, action); return
   }
   const raw = s.value
   if (raw === undefined) throw new Surprise(`set "${target}" needs a value`, await seen())

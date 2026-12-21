@@ -93,3 +93,12 @@ test('a check on the Notepad entry already on keeps the count of menu nodes with
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(keys, Array<string>(process.platform === 'linux' ? 3 : 1).fill('Escape'), JSON.stringify(r))
 })
+
+for (const [name, entry, open] of [['WPF8-1', 'Status', 1], ['WPF8-2', 'Grid', 2]] as const) {
+  test(`a Windows check on the WPF entry ${entry} already on sends one Escape per open popup, ${open}`, { skip: process.platform !== 'win32' }, async (t) => {
+    const keys = await serve(t, [name, 'WPF8-closed'])
+    const r = await main({ steps: [{ check: entry, on: true }] })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.deepEqual(keys, Array<string>(open).fill('Escape'), JSON.stringify(r))
+  })
+}
