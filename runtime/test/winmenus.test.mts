@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { test, type TestContext } from 'node:test'
+
+import type { El, Snap } from '../lib/desk.mts'
+import { daemon, gray, usage } from './daemon.mts'
+import { main } from '../lib/gui_plan.mts'
+
+const WRONG: [string, number][] = [['K2-1', 1], ['K2-2', 2], ['K3-1', 1], ['K3-2', 2], ['WPF-0', 0], ['WPF-1', 0], ['WPF-closed', 0], ['NP-1', 1], ['NP-2', 1]]
+const RIGHT: [string, number][] = [['M1-0', 0], ['M1-1', 1], ['M1-closed', 0], ['M2-0', 0], ['M2-1', 1], ['M2-2', 0], ['M2-closed', 0], ['M3-1', 1], ['M3b-1', 1], ['K2-0', 0], ['K2-closed', 0], ['K3-3', 3], ['K3-closed', 0], ['NP-0', 0], ['NP-closed', 0], ['EDGE-0', 0], ['EDGE-1', 1], ['EDGE-2', 2], ['EDGE-closed', 0]]
+
+const file = (name: string) => new URL(`winmenus/${name}.json`, import.meta.url)
+const tree = (name: string) => JSON.parse(readFileSync(file(name), 'utf8')) as Snap
+const rest = (name: string) => [0, 'closed'].map((x) => `${name.replace(/-[^-]+$/, '')}-${x}`).find((k) => existsSync(file(k))) ?? name
+
+async function serve(t: TestContext, seq: string[], change: (n: El) => El = (n) => n, extra: El[] = []) {
+  const snaps = seq.map(tree)
+  let k = 0
+  const keys: string[] = []
+  const nodes = () => [...(snaps[k]?.nodes ?? []).map(change), ...extra]
+  const win = { ...snaps[0]?.window, active: true }
+  await daemon(t, ({ tool, args }) => {
+    if (tool === 'desk_screen') return '{"width":1280,"height":800}'
+    if (tool === 'desk_windows') return JSON.stringify([win])
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: win, truncated: false, nodes: nodes() })
+    if (tool === 'desk_read') { const n = nodes().find((x) => x.id === args.id); return n ? JSON.stringify(n) : { text: `no element ${String(args.id)}`, error: true } }
+    if (tool === 'desk_key') { keys.push(String(args.keys)); if (args.keys === 'Escape') k = Math.min(k + 1, snaps.length - 1); return '{"ok":true}' }
+    if (tool === 'desk_press') { k = Math.min(k + 1, snaps.length - 1); return '{"ok":true,"how":"click"}' }
+    if (tool === 'desk_shot') return { text: '', image: gray(120, 28).toString('base64') }
+    if (tool === 'model_ask') return JSON.stringify({ text: JSON.stringify({ on: true }), usage })
+    return '{"ok":true}'
+  })
+  return keys
+}
+
+function probe(at: number): El[] {
+  return [
+    { ref: at, id: 'probe/1', parent: 0, depth: 1, role: 'menu', name: 'Probe', states: [] },
+    { ref: at + 1, id: 'probe/2', parent: at, depth: 2, role: 'menuitemcheckbox', name: 'Probe entry', states: ['checked'] },
+  ]
+}
+
+for (const [rows, form] of [[WRONG, 'which a count of menu nodes with a shown child got wrong'], [RIGHT, 'as the count of menu nodes with a shown child did']] as const) {
+  for (const [name, open] of rows) {
+    test(`a Windows check on an entry already on sends one Escape per open menu of the raw tree ${name}, ${open}, ${form}`, { skip: process.platform !== 'win32' }, async (t) => {
+      const keys = await serve(t, [name, rest(name)], undefined, probe(tree(name).nodes.length))
+      const r = await main({ steps: [{ check: 'Probe entry', on: true }] })
+      assert.equal(r.ok, true, JSON.stringify(r))
+      assert.deepEqual(keys, Array<string>(open).fill('Escape'), JSON.stringify(r))
+    })
+  }
+}
+
+test('a Windows check on an entry already on counts a Win32 popup that shows only a submenu entry, under its expanded menu bar item', { skip: process.platform !== 'win32' }, async (t) => {
+  const keys = await serve(t, ['M1-1', 'M1-0'], (n) => n.name === 'Status' ? { ...n, states: [] } : n, probe(tree('M1-1').nodes.length))
+  const r = await main({ steps: [{ check: 'Probe entry', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, ['Escape'], JSON.stringify(r))
+})
+
+test('a Windows check on a Notepad entry already on sends one Escape for its one open menu', { skip: process.platform !== 'win32' }, async (t) => {
+  const keys = await serve(t, ['NP-1', 'NP-0'])
+  const r = await main({ steps: [{ check: 'Status bar', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, ['Escape'], JSON.stringify(r))
+})
+
+test('a Windows click on a shortcut entry of a WinForms context strip closes both open levels before the shortcut', { skip: process.platform !== 'win32' }, async (t) => {
+  const keys = await serve(t, ['K2-2', 'K2-1', 'K2-0'], (n) => n.name === 'Swap' ? { ...n, shortcut: 'ctrl+t' } : n)
+  const r = await main({ steps: [{ click: 'Swap' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, ['Escape', 'Escape', 'ctrl+t'], JSON.stringify(r))
+})
+
+test('a check on the Notepad entry already on keeps the count of menu nodes with a shown child on Linux and one Escape on macOS', { skip: process.platform === 'win32' }, async (t) => {
+  const keys = await serve(t, ['NP-1'])
+  const r = await main({ steps: [{ check: 'Status bar', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, Array<string>(process.platform === 'linux' ? 3 : 1).fill('Escape'), JSON.stringify(r))
+})

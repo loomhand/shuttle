@@ -28,7 +28,7 @@ type Reads = { keys?: boolean; menus?: boolean }
 type Tree = { snap: desk.Snap; nodes: Node[] }
 type Kept = Reads & Tree & { id: string }
 type Fp = { role: string; name: string; parent: string; nth: number; of?: number; label?: string }
-type Node = { ref: number; id: string; depth: number; role: string; name: string; value: string; disabled: boolean; parent: number; shortcut: string; checked: boolean; shown: boolean; focused: boolean; bounds?: [number, number, number, number] }
+type Node = { ref: number; id: string; depth: number; role: string; name: string; value: string; disabled: boolean; parent: number; shortcut: string; checked: boolean; shown: boolean; focused: boolean; expanded: boolean; bounds?: [number, number, number, number] }
 type Hit = { n: Node; i: number; how: string; p?: number; margin?: number }
 type Flow = { name: string; named?: boolean; params: Record<string, string>; steps: Step[]; idempotent: boolean; saved_at: string; usage?: desk.Usage }
 type Chain = { at: number; window: string | null; pid: number | null; name?: string; named?: boolean; params: Record<string, string>; steps: Step[]; dirty: boolean; saved?: boolean; escalated?: boolean; usage?: desk.Usage }
@@ -447,6 +447,13 @@ function menus(nodes: Node[], from: number): Node[] {
   return out
 }
 function openMenus(nodes: Node[], among = nodes) { return among.filter((q) => q.role === 'menu' && nodes.some((c) => c.shown && nodes[c.parent] === q)).length }
+function winMenus(nodes: Node[]) {
+  const kids = new Map<Node, Node[]>()
+  for (const c of nodes) { const q = nodes[c.parent]; if (!q || !c.shown || q.expanded || !(c.role === 'menu' || c.role.startsWith('menuitem'))) continue; const k = kids.get(q); if (k) k.push(c); else kids.set(q, [c]) }
+  const open = [...kids].filter(([q, cs]) => q.role === 'toolbar' || (q.role === 'menu' && cs.some((c) => c.role !== 'menu')))
+  const popups = new Set(open.map(([q]) => q.name).filter(Boolean)); const openers = new Set(nodes.filter((o) => o.expanded && o.name).map((o) => o.name))
+  return open.length + [...kids].filter(([q, cs]) => q.role === 'menu' && cs.every((c) => c.role === 'menu') && (openers.has(q.name) || cs.some((c) => kids.has(c) || popups.has(c.name)))).length
+}
 
 function parse(snap: desk.Snap): Node[] {
   const kids = new Map<number, number>(); for (const n of snap.nodes) kids.set(n.parent, (kids.get(n.parent) ?? 0) + 1)
@@ -458,7 +465,7 @@ function parse(snap: desk.Snap): Node[] {
   }
   return snap.nodes.map((n) => ({
     ref: n.ref, id: n.id, depth: n.depth, role: n.role, name: called(n).slice(0, NAME_CUT).trim(), value: n.value ?? '', disabled: n.states.includes('disabled'), parent: n.parent,
-    shortcut: n.shortcut ?? '', checked: n.states.includes('checked') || n.states.includes('pressed'), shown: n.states.includes('showing'), focused: n.states.includes('focused'), bounds: n.bounds,
+    shortcut: n.shortcut ?? '', checked: n.states.includes('checked') || n.states.includes('pressed'), shown: n.states.includes('showing'), focused: n.states.includes('focused'), expanded: n.states.includes('expanded'), bounds: n.bounds,
   }))
 }
 
@@ -1263,7 +1270,7 @@ async function choose(nodes: Node[], n: Node, rec: { via?: string }, open: boole
   const mods = n.shortcut.split('+').slice(0, -1)
   if (OS !== 'darwin' && n.shortcut && (mods.some((x) => x !== 'shift') || /^f\d+$/.test(n.shortcut)) && await timed('act', async () => {
     const ms = open ? menus(nodes, n.parent) : []
-    if (ms.length) await shutMenus(w, [n, ...ms.slice(0, -1)].filter((m) => m.shown).length)
+    if (OS === 'win32' ? open : ms.length) await shutMenus(w, OS === 'win32' ? winMenus(nodes) : [n, ...ms.slice(0, -1)].filter((m) => m.shown).length)
     try { const k = await desk.key(n.shortcut, at(w)); if (BG && k.unverified) unheard ??= k.unverified; noop ||= nooped(k); rec.via = 'shortcut'; return true } catch (e: unknown) { if (e instanceof Error && (MAY_HAVE_RUN.some((x) => e.message.includes(x)) || e.message.startsWith('declined by the user'))) throw e; return false }
   })) return
   rec.via = await act(n)
@@ -1496,7 +1503,7 @@ async function shutMenus(w: Win, open: number) {
 async function menuToggle(w: Win, nodes: Node[], hit: Hit, on: boolean, rec: Rec, action = gtkToggle(w.pid, hit.n.name)) {
   const bar = OS === 'darwin' && [...up(nodes, hit.n.parent)].some(([, a]) => a.role === 'menubar')
   const own = menus(nodes, hit.n.parent); const top = own.at(-1)
-  const count = (among: Node[]) => OS === 'darwin' ? 1 : Math.max(rec.opened ?? 0, OS === 'linux' ? openMenus(nodes, hit.n.shown ? nodes : among) : 0)
+  const count = (among: Node[]) => OS === 'darwin' ? 1 : Math.max(rec.opened ?? 0, OS === 'linux' ? openMenus(nodes, hit.n.shown ? nodes : among) : winMenus(nodes))
   const left = count(nodes.filter((q) => q === top || [...up(nodes, q.parent)].some(([, a]) => a === top)))
   if (action !== null || ((hit.n.role === 'menuitemcheckbox' || hit.n.role === 'menuitemradio') && !bar)) {
     const was = action ?? await checked(hit.n); rec.was = was; rec.state = action === null ? 'atspi' : 'gtk'
@@ -1877,7 +1884,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
       throw new Surprise(`${rec.ref} shows no on or off state, so a check could run it as a command; nothing was sent${form}`, await seen())
     }
     if (!chain.length && !(MAC && hit.n.role === 'menuitemcheckbox')) { await setState(s, hit, rec, w); return }
-    rec.opened = openMenus(nodes)
+    rec.opened = OS === 'win32' ? winMenus(nodes) : openMenus(nodes)
     await menuToggle(w, nodes, hit, s.on ?? true, rec, action); return
   }
   const raw = s.value
