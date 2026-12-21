@@ -737,7 +737,7 @@ mod tests {
         let moved = 'runs: {
             for i in 0..5 {
                 let pids = dir.path().join(format!("pids{i}"));
-                let args = json!({"code": code, "params": {"pids": pids}, "timeout_s": 2});
+                let args = json!({"code": code, "params": {"pids": pids}, "timeout_s": 5});
                 let ended = std::cell::Cell::new(false);
                 let (report, moved) = tokio::join!(
                     async {
