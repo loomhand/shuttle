@@ -557,12 +557,12 @@ mod tests {
         )
         .await;
         assert_eq!(std::fs::read_to_string(marker(i)).unwrap(), "term");
-        let marker = dir.path().join("stop");
-        let ready = dir.path().join("stop.ready");
-        let args = json!({"code": ON_TERM, "params": {"marker": marker}, "timeout_s": 30});
+        let stop_marker = dir.path().join("stop");
+        let stop_ready = dir.path().join("stop.ready");
+        let args = json!({"code": ON_TERM, "params": {"marker": stop_marker}, "timeout_s": 30});
         let (report, ()) = tokio::join!(r.script(args, "run-test"), async {
             tokio::time::timeout(Duration::from_secs(10), async {
-                while !ready.exists() {
+                while !stop_ready.exists() {
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
             })
@@ -573,7 +573,7 @@ mod tests {
         r.halt(false);
         let report = report.unwrap();
         assert_eq!(report["error"]["kind"], "stopped", "{report}");
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "term");
+        assert_eq!(std::fs::read_to_string(&stop_marker).unwrap(), "term");
     }
 
     #[cfg(unix)]
