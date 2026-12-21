@@ -7029,18 +7029,17 @@ pub(crate) mod tests {
                     "{background} {args} {err}"
                 );
             }
-            let err = desk
-                .run(
-                    "desk_find",
-                    json!({"name": "x", "window": "\u{5fae}\u{4fe1}"}),
-                )
-                .await
-                .unwrap_err();
-            assert_eq!(
-                err.contains("is on another Space"),
-                background,
-                "{background} {err}"
-            );
+            for args in [
+                json!({"name": "x", "window": "\u{5fae}\u{4fe1}"}),
+                json!({"name": "x", "id": "84080"}),
+            ] {
+                let err = desk.run("desk_find", args.clone()).await.unwrap_err();
+                assert_eq!(
+                    err.contains("is on another Space"),
+                    background,
+                    "{background} {args} {err}"
+                );
+            }
             let err = desk
                 .run("desk_snapshot", json!({"window": "Nope"}))
                 .await
