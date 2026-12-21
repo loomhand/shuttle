@@ -135,3 +135,17 @@ test('a Windows check on a WinForms drop-down strip entry already on acts on the
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(keys, ['Escape', 'Escape'], JSON.stringify(r))
 })
+
+test('a Windows check on a WPF entry already on counts the popup that shows only its open submenu', { skip: process.platform !== 'win32' }, async (t) => {
+  const keys = await serve(t, ['WPF8-2', 'WPF8-1', 'WPF8-closed'], (n) => n.name === 'Status' ? { ...n, states: [] } : n)
+  const r = await main({ steps: [{ check: 'Grid', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, ['Escape', 'Escape'], JSON.stringify(r))
+})
+
+test('a Windows check on an entry already on counts a WPF popup that shows only a closed submenu', { skip: process.platform !== 'win32' }, async (t) => {
+  const keys = await serve(t, ['WPF8-1', 'WPF8-closed'], (n) => n.name === 'Status' ? { ...n, states: [] } : n, probe(tree('WPF8-1').nodes.length))
+  const r = await main({ steps: [{ check: 'Probe entry', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, ['Escape'], JSON.stringify(r))
+})

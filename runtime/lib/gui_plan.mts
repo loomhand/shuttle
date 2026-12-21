@@ -450,7 +450,7 @@ function openMenus(nodes: Node[], among = nodes) { return among.filter((q) => q.
 function winMenus(nodes: Node[]) {
   const kids = new Map<Node, Node[]>(); const mixed = new Set<Node>()
   for (const c of nodes) { const q = nodes[c.parent]; if (!q || !c.shown || q.expanded || c.role === 'separator' || (c.role === 'window' && q.role === 'window')) continue; if (!(c.role === 'menu' || c.role.startsWith('menuitem'))) { mixed.add(q); continue } const k = kids.get(q); if (k) k.push(c); else kids.set(q, [c]) }
-  const open = [...kids].filter(([q, cs]) => (q.role === 'toolbar' && !mixed.has(q)) || (q.role === 'window' && q !== nodes[0] && !mixed.has(q) && cs.some((c) => c.role !== 'menu')) || (q.role === 'menu' && cs.some((c) => c.role !== 'menu')))
+  const open = [...kids].filter(([q, cs]) => (q.role === 'toolbar' && !mixed.has(q)) || (q.role === 'window' && q !== nodes[0] && !mixed.has(q) && cs.some((c) => c.role !== 'menu' || !kids.has(c))) || (q.role === 'menu' && cs.some((c) => c.role !== 'menu')))
   const popups = new Set(open.map(([q]) => q.name).filter(Boolean)); const openers = new Set(nodes.filter((o) => o.expanded && o.name).map((o) => o.name))
   return open.length + [...kids].filter(([q, cs]) => q.role === 'menu' && cs.every((c) => c.role === 'menu') && (openers.has(q.name) || cs.some((c) => kids.has(c) || popups.has(c.name)))).length
 }
