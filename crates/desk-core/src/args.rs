@@ -41,6 +41,7 @@ pub struct FindArgs {
     pub name: String,
     pub role: Option<String>,
     pub window: Option<String>,
+    pub id: Option<String>,
     pub pid: Option<u32>,
     #[serde(default)]
     pub urls: bool,
