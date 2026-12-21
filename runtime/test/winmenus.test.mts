@@ -7,7 +7,7 @@ import { daemon, gray, usage } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
 const WRONG: [string, number][] = [['K2-1', 1], ['K2-2', 2], ['K3-1', 1], ['K3-2', 2], ['WPF-0', 0], ['WPF-1', 0], ['WPF-closed', 0], ['NP-1', 1], ['NP-2', 1]]
-const RIGHT: [string, number][] = [['M1-0', 0], ['M1-1', 1], ['M1-closed', 0], ['M2-0', 0], ['M2-1', 1], ['M2-2', 0], ['M2-closed', 0], ['M3-1', 1], ['M3b-1', 1], ['K2-0', 0], ['K2-closed', 0], ['K3-3', 3], ['K3-closed', 0], ['NP-0', 0], ['NP-closed', 0], ['EDGE-0', 0], ['EDGE-1', 1], ['EDGE-2', 2], ['EDGE-closed', 0]]
+const RIGHT: [string, number][] = [['M1-0', 0], ['M1-1', 1], ['M1-closed', 0], ['M2-0', 0], ['M2-1', 1], ['M2-2', 0], ['M2-closed', 0], ['M3-1', 1], ['M3b-1', 1], ['K2-0', 0], ['K2-closed', 0], ['K3-3', 3], ['K3-closed', 0], ['NP-0', 0], ['NP-closed', 0], ['EDGE-0', 0], ['EDGE-1', 1], ['EDGE-2', 2], ['EDGE-closed', 0], ['HA-0', 0], ['HAD-0', 0], ['HAM-1', 1]]
 
 const file = (name: string) => new URL(`winmenus/${name}.json`, import.meta.url)
 const tree = (name: string) => JSON.parse(readFileSync(file(name), 'utf8')) as Snap
@@ -70,6 +70,13 @@ test('a Windows click on a shortcut entry of a WinForms context strip closes bot
   const r = await main({ steps: [{ click: 'Swap' }] })
   assert.equal(r.ok, true, JSON.stringify(r))
   assert.deepEqual(keys, ['Escape', 'Escape', 'ctrl+t'], JSON.stringify(r))
+})
+
+test('a Windows click on a shortcut entry of a docked WinForms tool strip sends only the shortcut', { skip: process.platform !== 'win32' }, async (t) => {
+  const keys = await serve(t, ['HA-0'])
+  const r = await main({ steps: [{ click: 'Snap' }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, ['ctrl+k'], JSON.stringify(r))
 })
 
 test('a check on the Notepad entry already on keeps the count of menu nodes with a shown child on Linux and one Escape on macOS', { skip: process.platform === 'win32' }, async (t) => {
