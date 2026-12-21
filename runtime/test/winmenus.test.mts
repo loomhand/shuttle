@@ -102,3 +102,15 @@ for (const [name, entry, open] of [['WPF8-1', 'Status', 1], ['WPF8-2', 'Grid', 2
     assert.deepEqual(keys, Array<string>(open).fill('Escape'), JSON.stringify(r))
   })
 }
+
+test('a Windows check on an entry already on counts a popup window that holds one menu as one open menu', { skip: process.platform !== 'win32' }, async (t) => {
+  const at = tree('WPF8-closed').nodes.length
+  const keys = await serve(t, ['WPF8-closed'], undefined, [
+    { ref: at, id: 'ctx/1', parent: 0, depth: 1, role: 'window', name: '', states: ['showing'] },
+    { ref: at + 1, id: 'ctx/2', parent: at, depth: 2, role: 'menu', name: '', states: ['showing'] },
+    { ref: at + 2, id: 'ctx/3', parent: at + 1, depth: 3, role: 'menuitemcheckbox', name: 'Word wrap', states: ['checked', 'showing'] },
+  ])
+  const r = await main({ steps: [{ check: 'Word wrap', on: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(keys, ['Escape'], JSON.stringify(r))
+})
