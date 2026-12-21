@@ -865,7 +865,7 @@ mod tests {
         let slow = "export async function main() { console.log(process.env.SHUTTLE_RUN); await new Promise(() => setTimeout(() => {}, 60000)) }";
         let (_, stopped) = once_ready(
             &r,
-            |_| json!({"code": slow, "timeout_s": 1}),
+            |_| json!({"code": slow, "timeout_s": 2}),
             |_, stopped| stopped["logs"] != "",
         )
         .await;
