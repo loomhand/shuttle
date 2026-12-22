@@ -4,8 +4,8 @@ macos-x64 node d5e336d588c45be0c37dbd52cc29895593009ca4997a77a1fd02815131ed0e52 
 linux-x64 node 48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75 https://nodejs.org/dist/v24.22.2/node-v24.22.2-linux-x64.tar.xz
 linux-arm64 node eb187837a2230d4047161ac0be008584e16b46f726e9c9490ee35dc6b17d9ba8 https://nodejs.org/dist/v24.22.2/node-v24.22.2-linux-arm64.tar.xz
 windows-x64 node ca1bff5d8ead13c9f2ea404a176db46bd430704d5b5113734049fa365e7799e2 https://nodejs.org/dist/v24.22.2/node-v24.22.2-win-x64.zip
-macos-arm64 cua-driver 36ac55d5ebae6d2d0d51324d3b5751c4fd9471f60decfd5e2f178dca6e45a886 https://github.com/loomhand/cua/releases/download/v0.82.1-loomhand.1/cua-driver-v0.82.1-loomhand.1-macos-arm64.tar.gz
-macos-x64 cua-driver 950d16948e33f9e17877436707ed719b85400ef7b29b031b0af3df1c026c0090 https://github.com/loomhand/cua/releases/download/v0.82.1-loomhand.1/cua-driver-v0.82.1-loomhand.1-macos-x86_64.tar.gz
-linux-x64 cua-driver 5db1a71b9052d912be6c514079325d667c16f751b3ea315a4d45c1ada0a2184c https://github.com/loomhand/cua/releases/download/v0.82.1-loomhand.1/cua-driver-v0.82.1-loomhand.1-linux-x86_64.tar.gz
-linux-arm64 cua-driver 7e89af304f125e076139a3968db9e38c130131d84192297bde2c244b1c42e6b4 https://github.com/loomhand/cua/releases/download/v0.82.1-loomhand.1/cua-driver-v0.82.1-loomhand.1-linux-arm64.tar.gz
-windows-x64 cua-driver 4afe4eaf30c8eecee3063345985126f61384fbf9e4658d60f5cfe1309ff46ca0 https://github.com/loomhand/cua/releases/download/v0.82.1-loomhand.1/cua-driver-v0.82.1-loomhand.1-windows-x86_64.zip
+macos-arm64 cua-driver 344289cfaf69c90b7e8db9ed54b7a13a5c355e2b19334ba4f2e0578eea52da18 https://github.com/loomhand/cua/releases/download/v0.84.1-loomhand.2/cua-driver-v0.84.1-loomhand.2-macos-arm64.tar.gz
+macos-x64 cua-driver 06365d28a510f5d65fa5a37669e9d3c32b28a99803ed308134a780400491f563 https://github.com/loomhand/cua/releases/download/v0.84.1-loomhand.2/cua-driver-v0.84.1-loomhand.2-macos-x86_64.tar.gz
+linux-x64 cua-driver 3d89966b3acbededf2c083530490adfc58893e2e7dd7f83786ae18e82f697bbd https://github.com/loomhand/cua/releases/download/v0.84.1-loomhand.2/cua-driver-v0.84.1-loomhand.2-linux-x86_64.tar.gz
+linux-arm64 cua-driver bba7987034cee7d722e0e3e1c03c49e1b21d22659bc74fc565fbbb5a45e4f9d5 https://github.com/loomhand/cua/releases/download/v0.84.1-loomhand.2/cua-driver-v0.84.1-loomhand.2-linux-arm64.tar.gz
+windows-x64 cua-driver 45f8a9b7e1f1d37be129cdf09dae054827caa5a7d245bc5e8a1140ebcfc9eb83 https://github.com/loomhand/cua/releases/download/v0.84.1-loomhand.2/cua-driver-v0.84.1-loomhand.2-windows-x86_64.zip
