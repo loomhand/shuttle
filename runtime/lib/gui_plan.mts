@@ -443,14 +443,14 @@ function spent(e: unknown) { return e instanceof Error && e.message.startsWith(S
 function unspent(e: unknown): null { if (spent(e)) throw e; return null }
 function menus(nodes: Node[], from: number): Node[] {
   const out: Node[] = []
-  for (const [, q] of up(nodes, from)) { if (q.role !== 'menu') break; out.push(q) }
+  for (const [, q] of up(nodes, from)) { if (q.role !== 'menu' || (OS === 'win32' && !q.name && q.parent === 0)) break; out.push(q) }
   return out
 }
 function openMenus(nodes: Node[], among = nodes) { return among.filter((q) => q.role === 'menu' && nodes.some((c) => c.shown && nodes[c.parent] === q)).length }
 function winMenus(nodes: Node[]) {
   const kids = new Map<Node, Node[]>(); const mixed = new Set<Node>()
-  for (const c of nodes) { const q = nodes[c.parent]; if (!q || !c.shown || q.expanded || c.role === 'separator') continue; if (!(c.role === 'menu' || c.role.startsWith('menuitem'))) { mixed.add(q); continue } const k = kids.get(q); if (k) k.push(c); else kids.set(q, [c]) }
-  const open = [...kids].filter(([q, cs]) => (q.role === 'toolbar' && !mixed.has(q)) || (q.role === 'menu' && cs.some((c) => c.role !== 'menu')))
+  for (const c of nodes) { const q = nodes[c.parent]; if (!q || !c.shown || q.expanded || c.role === 'separator' || (c.role === 'window' && q.role === 'window')) continue; if (!(c.role === 'menu' || c.role.startsWith('menuitem'))) { mixed.add(q); continue } const k = kids.get(q); if (k) k.push(c); else kids.set(q, [c]) }
+  const open = [...kids].filter(([q, cs]) => (q.role === 'toolbar' && !mixed.has(q)) || (q.role === 'window' && q !== nodes[0] && !mixed.has(q) && cs.some((c) => c.role !== 'menu' || !kids.has(c))) || (q.role === 'menu' && cs.some((c) => c.role !== 'menu')))
   const popups = new Set(open.map(([q]) => q.name).filter(Boolean)); const openers = new Set(nodes.filter((o) => o.expanded && o.name).map((o) => o.name))
   return open.length + [...kids].filter(([q, cs]) => q.role === 'menu' && cs.every((c) => c.role === 'menu') && (openers.has(q.name) || cs.some((c) => kids.has(c) || popups.has(c.name)))).length
 }
@@ -1877,15 +1877,16 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     return
   }
   if (s.check) {
-    const chain = hit.n.role.startsWith('menuitem') ? menus(nodes, hit.n.parent) : []
-    const action = chain.length || plain ? gtkToggle(w.pid, hit.n.name) : null
+    const k = OS === 'win32' && ['window', 'toolbar'].includes(nodes[hit.n.parent]?.role ?? '') ? nodes.findLastIndex((x) => x.id === hit.n.id && menus(nodes, x.parent).length) : -1; const twin = nodes[k]; const h = twin ? { ...hit, n: twin, i: k } : hit
+    const chain = h.n.role.startsWith('menuitem') ? menus(nodes, h.n.parent) : []
+    const action = chain.length || plain ? gtkToggle(w.pid, h.n.name) : null
     if (plain && action === null) {
-      const form = chain.length ? `: name its menus to set a toggle, {menu: "${[...chain.map((q) => q.name).reverse(), hit.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
+      const form = chain.length ? `: if it is a toggle, name its menus to set it, {menu: "${[...chain.map((q) => q.name).reverse(), h.n.name].join(' > ')}", on: ${s.on ?? true}}` : ''
       throw new Surprise(`${rec.ref} shows no on or off state, so a check could run it as a command; nothing was sent${form}`, await seen())
     }
-    if (!chain.length && !(MAC && hit.n.role === 'menuitemcheckbox')) { await setState(s, hit, rec, w); return }
+    if (!chain.length && !(MAC && h.n.role === 'menuitemcheckbox')) { await setState(s, h, rec, w); return }
     rec.opened = OS === 'win32' ? winMenus(nodes) : openMenus(nodes)
-    await menuToggle(w, nodes, hit, s.on ?? true, rec, action); return
+    await menuToggle(w, nodes, h, s.on ?? true, rec, action); return
   }
   const raw = s.value
   if (raw === undefined) throw new Surprise(`set "${target}" needs a value`, await seen())
