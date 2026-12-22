@@ -194,7 +194,7 @@ impl Driver {
         Ok(())
     }
 
-    /// Connects to the daemon, waiting out a restart: the one each desktop session start triggers, or the supervisor's after the driver died.
+    /// Connects to the daemon, waiting out the supervisor's restart after the driver died.
     async fn connect(&self) -> Result<Conn, String> {
         let deadline = Instant::now() + CONNECT_WAIT;
         loop {
