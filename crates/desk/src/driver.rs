@@ -183,21 +183,18 @@ impl Driver {
     }
 
     async fn start(&self, kind: usize) -> Result<(), String> {
-        let (scope, session) = match kind {
-            1 => ("window", WINDOW_SESSION),
-            2 => ("desktop", CAPTURE_SESSION),
-            _ => ("desktop", SESSION),
+        let session = match kind {
+            1 => WINDOW_SESSION,
+            2 => CAPTURE_SESSION,
+            _ => SESSION,
         };
-        self.send(
-            "start_session",
-            &json!({"capture_scope": scope, "session": session}),
-        )
-        .await?;
+        self.send("start_session", &json!({"session": session}))
+            .await?;
         self.started[kind].store(true, Ordering::Relaxed);
         Ok(())
     }
 
-    /// Connects to the daemon, waiting out a restart: the one each desktop session start triggers, or the supervisor's after the driver died.
+    /// Connects to the daemon, waiting out the supervisor's restart after the driver died.
     async fn connect(&self) -> Result<Conn, String> {
         let deadline = Instant::now() + CONNECT_WAIT;
         loop {
@@ -916,7 +913,7 @@ mod tests {
         ]
         .map(|(n, s)| (n.to_owned(), s.to_owned()));
         assert_eq!(got, want);
-        assert_eq!(lines[0]["args"]["capture_scope"], "desktop");
+        assert_eq!(lines[0]["args"], json!({"session": CAPTURE_SESSION}));
     }
 
     #[cfg(target_os = "linux")]
