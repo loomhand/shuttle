@@ -37,7 +37,7 @@ type Rec = {
   i: number; op?: string; ms?: number; served?: unknown[]; how?: string; via?: string; window?: string; seen?: string; submit?: boolean; waited?: boolean
   blank?: Fp; fp?: Fp; was?: boolean | 'mixed' | 'unknown' | null; now?: boolean; noop?: boolean; state?: string; opened?: number; path?: string[]; pick?: number[]
   focused?: string; p?: number; p_zoom?: number | null; p_full?: number | null; verdict?: Vision; ground_hit?: string; checked?: string; value?: string; ref?: string; unsaved?: boolean
-  unverified?: string; menu_open?: string; caveat?: string; confirmed?: boolean; fg?: boolean; secret?: boolean; inert?: boolean; skipped?: boolean
+  unverified?: string; menu_open?: string; caveat?: string; confirmed?: boolean; fg?: boolean; secret?: boolean; inert?: boolean; skipped?: boolean; app?: string
 }
 type Vision = { on?: boolean; ok?: boolean; why?: string }
 type Seen = { window?: string | null; windows?: string[]; outline?: string }
@@ -47,7 +47,7 @@ type Escalation = Seen & { reason: string; step?: number; plan_step?: Bare }
 type Grounding = { what: string; ok: boolean; check: string; p?: number; p_zoom?: number | null; p_full?: number | null; why?: string; cover?: string }
 type Ground = Omit<Grounding, 'what' | 'ok' | 'why' | 'cover'> & { hit: string }
 type View = { png: Buffer; area: desk.Size; of?: Win }
-type Trace = { i: number; op?: string; how?: string; input?: 'foreground'; ms?: number; was?: 'on' | 'off' | 'mixed' | 'unknown'; now?: 'on' | 'off'; noop?: boolean; skipped?: boolean; ground?: Ground }
+type Trace = { i: number; op?: string; app?: string; how?: string; input?: 'foreground'; ms?: number; was?: 'on' | 'off' | 'mixed' | 'unknown'; now?: 'on' | 'off'; noop?: boolean; skipped?: boolean; ground?: Ground }
 
 const OS = process.platform
 const BEHIND = process.env.SHUTTLE_INPUT === 'background' || process.env.SHUTTLE_INPUT === 'auto'
@@ -558,6 +558,7 @@ function unique(w: Win) {
 function traced(i: number, rec: Rec, s: Step, escalated: boolean): Trace {
   return {
     i, op: rec.op, how: rec.how,
+    ...(rec.app ? { app: rec.app } : {}),
     ...(rec.fg || rec.how === 'foreground' ? { input: 'foreground' as const } : {}),
     ms: rec.ms,
     ...(rec.was !== undefined ? { was: rec.was === null ? 'unknown' : typeof rec.was === 'string' ? rec.was : rec.was ? 'on' : 'off', now: rec.noop || s.verify || escalated || !rec.confirmed ? undefined : s.on === false ? 'off' : 'on' } : {}),
@@ -1649,7 +1650,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     known.add(w.title); rec.window = lastSeen = w.title; await windowFor(w.title, undefined, undefined, undefined, w); return
   }
   if (s.type !== undefined) {
-    const nl = s.type.endsWith('\n'); const { w, ws } = await inputWindow(s, rec, () => current(nl ? OPENING : SETTLE)); const t0 = Date.now()
+    const nl = s.type.endsWith('\n'); const { w, ws } = await inputWindow(s, rec, () => current(nl ? OPENING : SETTLE)); rec.app = w?.app; const t0 = Date.now()
     if (BG && !w) throw new Surprise('background gui_plan has no target window to type into: start the plan with an app step, or name the window with a wait step')
     if (s.web && w) await onPage(s.web, w)
     if (s.focus && s.focus !== 'unverified') await typingInto(s.focus, w)
@@ -1704,7 +1705,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     return
   }
   if (s.key) {
-    const { w } = await inputWindow(s, rec, listNow)
+    const { w } = await inputWindow(s, rec, listNow); rec.app = w?.app
     if (BG && !w) throw new Surprise('background gui_plan has no target window for the key: start the plan with an app step, or name the window with a wait step')
     const o = /^(enter|return)$/i.test(s.key) && w ? (await filled(w, kept)).text : ''
     if (w && blocked(o)) throw new Surprise(unanswered(w.title), await seen())
@@ -1714,11 +1715,11 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
     if (w && isDialog(o) && await closed(w.title, w.pid)) { rec.submit = true; rec.confirmed = true }
     return
   }
-  if (s.wait) { const w = await windowFor(s.wait, s.timeout_ms ?? 5000, s.seen); rec.seen = lastSeen = w.title; return }
+  if (s.wait) { const w = await windowFor(s.wait, s.timeout_ms ?? 5000, s.seen); rec.seen = lastSeen = w.title; rec.app = w.app; return }
   if (s.close) {
     // close never shuts an app's main window unless the step names it
     const t0 = Date.now(); const ws = s.window ? [] : await listNow(); let w: Win | null = s.window ? await windowFor(s.window, 3000, s.seen) : frontOf(ws)
-    if (w && s.window) behindAlert(w, picked)
+    rec.app = w?.app; if (w && s.window) behindAlert(w, picked)
     const many = w && !s.window ? ws.filter((x) => lone(x) && x.pid === w?.pid) : []
     if (w && many.length > 1) throw new Surprise(`${many.length} untitled dialogs of "${w.app ?? w.title}" are open, and a plan never picks one of them: press the button meant with the desk tool (snapshot with that dialog's id from desk windows, then press with the button's id); nothing was sent`)
     const o = w && !s.window ? await outline(w, {}, kept) : ''
@@ -1743,7 +1744,7 @@ async function run(s: Step, rec: Rec, kept?: Kept) {
   if (s.window && !s.if_shown) await shortcutSettled()
   let w = await windowFor(s.window, 3000, s.seen, kept)
   if (s.click || s.check || s.set || s.menu) { behindAlert(w, picked); ({ w, ws: picked } = await pastModal(w, picked, !!s.window)) }
-  rec.seen = w.title; if (w.title.trim()) lastSeen = w.title
+  rec.seen = w.title; rec.app = w.app; if (w.title.trim()) lastSeen = w.title
   let t0 = Date.now(); let tree: Tree
   const r = reads(s)
   try { tree = reuse(kept, w, r) ?? await readTree(w, r) } catch (e: unknown) { await unblocked(e, w); throw e }

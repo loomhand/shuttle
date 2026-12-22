@@ -294,3 +294,19 @@ test('a save name with no ASCII letter or digit and a param that is not a string
   }
   assert.deepEqual(calls, [])
 })
+
+test('each trace entry names the app of the window its step acted in, and none where the desktop names no app', async (t) => {
+  const ws = [{ id: '1', title: 'Inbox - Mail', role: 'window', pid: 3, active: true, app: 'chrome' }]
+  await daemon(t, ({ tool }) => {
+    if (tool === 'desk_windows') return JSON.stringify(ws)
+    if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [], truncated: false })
+    return '{"ok":true}'
+  })
+  const r = await main({ steps: [{ type: 'hi' }, { key: 'ctrl+b' }, { wait: 'Inbox' }, { verify: 'Nope', gone: true }] })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(r.trace?.map((e) => e.app), ['chrome', 'chrome', 'chrome', 'chrome'])
+  delete (ws[0] as { app?: string }).app
+  const bare = await main({ steps: [{ key: 'ctrl+b' }] })
+  assert.equal(bare.ok, true, JSON.stringify(bare))
+  assert.ok(bare.trace?.[0] && !('app' in bare.trace[0]), JSON.stringify(bare.trace))
+})
