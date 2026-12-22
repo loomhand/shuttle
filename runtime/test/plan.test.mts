@@ -302,9 +302,9 @@ test('each trace entry names the app of the window its step acted in, and none w
     if (tool === 'desk_snapshot') return JSON.stringify({ window: ws[0], nodes: [], truncated: false })
     return '{"ok":true}'
   })
-  const r = await main({ steps: [{ type: 'hi' }, { key: 'ctrl+b' }, { wait: 'Inbox' }] })
+  const r = await main({ steps: [{ type: 'hi' }, { key: 'ctrl+b' }, { wait: 'Inbox' }, { verify: 'Nope', gone: true }] })
   assert.equal(r.ok, true, JSON.stringify(r))
-  assert.deepEqual(r.trace?.map((e) => e.app), ['chrome', 'chrome', 'chrome'])
+  assert.deepEqual(r.trace?.map((e) => e.app), ['chrome', 'chrome', 'chrome', 'chrome'])
   delete (ws[0] as { app?: string }).app
   const bare = await main({ steps: [{ key: 'ctrl+b' }] })
   assert.equal(bare.ok, true, JSON.stringify(bare))
