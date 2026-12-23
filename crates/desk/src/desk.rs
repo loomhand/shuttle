@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::allow::{Allow, app_key, frame_of};
 use crate::auto;
-use crate::computer::{click_owner, own_popup_front, window_pid};
+use crate::computer::{click_owner, launched_window, own_popup_front, window_pid};
 use crate::driver::{
     CAPTURE_SESSION, INPUT_TOOLS, Input, WINDOW_SESSION, background, desktop, image_of, text_of,
 };
@@ -583,7 +583,18 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     }
                 }
                 if self.os == Os::Linux {
+                    let shown = launched_window(&v);
                     out["scoped"] = adopt(v).await.into();
+                    if let Some(w) = shown.filter(|_| !self.bg())
+                        && let Value::String(launched) = &mut out["launched"]
+                    {
+                        match self.raise(Some(w)).await {
+                            Ok(_) => launched.push_str("; brought its window to the front"),
+                            Err(e) => {
+                                launched.push_str(&format!("; its window was not raised: {e}"))
+                            }
+                        }
+                    }
                 }
                 out.to_string()
             }
@@ -7604,6 +7615,38 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_linux_launch_brings_the_new_window_to_the_front_under_foreground_input_only() {
+        let free: GrabCheck = |_| Ok(());
+        let grabbed: GrabCheck = |w| w.map_or(Ok(()), |_| Err("grabbed".to_owned()));
+        let cases = [
+            (false, free, "; brought its window to the front", 1),
+            (true, free, "", 0),
+            (false, grabbed, "; its window was not raised: grabbed", 0),
+        ];
+        for (background, grab, tail, raises) in cases {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let desk = Desk::new(
+                || Ok(Apps),
+                LaunchedWindow(Behind(Arc::clone(&calls))),
+                Os::Linux,
+            )
+            .background(background)
+            .with_grab(grab);
+            let out = ran(&desk, "desk_launch", json!({"app": "Mousepad"})).await;
+            assert_eq!(
+                out["launched"],
+                json!(format!("Launched mousepad (pid 9){tail}")),
+                "{background}: {out}"
+            );
+            assert_eq!(
+                sent(&calls, "bring_to_front"),
+                vec![front(9, 5); raises],
+                "{background}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_macos_launch_never_raises_a_running_app_and_a_windows_one_does() {
         for (os, raised) in [(Os::Mac, false), (Os::Windows, true)] {
             let calls = Arc::new(Mutex::new(Vec::new()));
@@ -13763,6 +13806,24 @@ pub(crate) mod tests {
                 }),
                 "press_key" => json!({"structuredContent": {"effect": "confirmed"}}),
                 _ => json!({}),
+            })
+        }
+    }
+
+    struct LaunchedWindow(Behind);
+
+    impl Input for LaunchedWindow {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            let out = self.0.call(tool, args).await?;
+            Ok(match tool {
+                "launch_app" => json!({
+                    "content": [{"type": "text", "text": "Launched mousepad (pid 9)"}],
+                    "structuredContent": {"windows": [
+                        {"pid": 9, "window_id": 4, "z_index": 1, "title": "Untitled 2", "app_name": "Mousepad", "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}},
+                        {"pid": 9, "window_id": 5, "z_index": 2, "title": "Untitled 1", "app_name": "Mousepad", "bounds": {"x": 40, "y": 40, "width": 800, "height": 600}}
+                    ]}
+                }),
+                _ => out,
             })
         }
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Linux: a newly started app's window comes to the front again.** With the cua-driver that 0.1.72 bundles, `launch_app` on X11 gives the focus back to the window that had it, so under a window manager `computer_act` `launch_app` and `desk launch` left the new app's window behind that window, and the next typed text went to the old window. `computer_act` `launch_app` now brings the new app's window to the front, and so does `desk launch` under foreground input, which on Linux is also what `auto` input is; under background input `desk launch` still leaves it behind. The launch text says whether the window came to the front or why it did not, as when another app holds the keyboard grab, and the launch still succeeds either way. Both raise the window the driver reports for the new app; when the driver returns before the app maps a window, they raise none. Cost: one `bring_to_front` per Linux launch.
+
 ## 0.1.72 - 2026-12-23
 
 - **Windows: a menu shortcut whose UI Automation call may already have run stops the plan.** When `gui_plan` chooses a menu item by its shortcut on a XAML or UWP window in the background and cua-driver answers `earlier_call_failed` (the Invoke or Toggle that the shortcut matched failed, or the accelerator scan ran out of time, and it may already have reached the app), the plan now stops and reports it instead of also invoking the menu item, which could run the command twice or turn a toggle back. Cost: none.
