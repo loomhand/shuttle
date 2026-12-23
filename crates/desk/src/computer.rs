@@ -897,7 +897,7 @@ impl Computer {
                     let text = text_without_hint(&v);
                     let shown = launched_window(&v);
                     crate::desk::adopt(v).await;
-                    Ok(self.raise_launched(session, shown, text).await)
+                    self.raise_launched(session, shown, text).await
                 }
                 Err(e) => match self.app_windows(session, app).await?.first() {
                     Some(w) => Ok(format!(
@@ -940,15 +940,19 @@ impl Computer {
         session: &str,
         shown: Option<(i64, i64)>,
         text: String,
-    ) -> String {
+    ) -> Result<String, String> {
         let Some((pid, id)) = shown.filter(|_| self.os == Os::Linux) else {
-            return text;
+            return Ok(text);
         };
+        let text = text.trim_end_matches('.');
         let req = json!({"pid": pid, "window_id": id});
-        match self.request(session, "bring_to_front", req).await {
+        if let Err(e) = self.check_grab("bring_to_front", &req).await {
+            return Err(format!("{text}; its window {id} was not raised: {e}"));
+        }
+        Ok(match self.request(session, "bring_to_front", req).await {
             Ok(_) => format!("{text}; brought its window {id} to the front"),
             Err(e) => format!("{text}; its window {id} was not raised: {e}"),
-        }
+        })
     }
 
     /// The screen before an input action: MIT-SHM block hashes, else a thumbnail from a probe session that leaves the action session's capture context alone.
@@ -3614,8 +3618,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn on_linux_a_launch_brings_the_new_app_window_to_the_front() {
-        let launch = |grab: GrabCheck| async move {
+    async fn only_on_linux_a_launch_raises_the_new_app_window_and_a_grab_refusal_stops_a_list() {
+        let launch = |os: Os, grab: GrabCheck, act: Value| async move {
             let dir = tempfile::tempdir().unwrap();
             let socket = endpoint(dir.path());
             let listener = Fake::bind(&socket).unwrap();
@@ -3628,42 +3632,59 @@ mod tests {
                         json!({"ok": true, "result": {"structuredContent": {"windows": []}}})
                     }
                     Some("launch_app") => {
-                        json!({"ok": true, "result": {"content": [{"type": "text", "text": "Launched mousepad (pid 8)"}], "structuredContent": {"pid": 8, "windows": [{"pid": 8, "window_id": 11, "app_name": "mousepad", "title": "Untitled 1", "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "z_index": 2}]}}})
+                        json!({"ok": true, "result": {"content": [{"type": "text", "text": "Launched mousepad (pid 8)."}], "structuredContent": {"pid": 8, "windows": [{"pid": 8, "window_id": 11, "app_name": "mousepad", "title": "Untitled 1", "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "z_index": 2}]}}})
                     }
                     _ => json!({"ok": true, "result": {"structuredContent": {}}}),
                 }
             }));
-            let mut cua = cua(&socket);
+            let mut cua = cua_on(&socket, os);
             cua.grab = grab;
-            let out = cua
-                .act(json!({"action": "launch_app", "app": "mousepad"}))
-                .await
-                .unwrap();
+            cua.typer = |_, _, _| Ok(false);
+            let out = cua.act(act).await.unwrap();
             driver.abort();
+            let calls = calls.lock().unwrap();
             let raised: Vec<(Value, Value)> = calls
-                .lock()
-                .unwrap()
                 .iter()
                 .filter(|c| c["name"] == "bring_to_front")
                 .map(|c| (c["args"]["pid"].clone(), c["args"]["window_id"].clone()))
                 .collect();
-            (out.is_error, out.text, raised)
+            let typed = calls.iter().any(|c| c["name"] == "type_text");
+            (out.is_error, out.text, raised, typed)
         };
-        let (is_error, text, raised) = launch(|_| Ok(())).await;
+        let free: GrabCheck = |_| Ok(());
+        let grabbed: GrabCheck = |w| w.map_or(Ok(()), |_| Err("grabbed".to_owned()));
+        let new = json!({"action": "launch_app", "app": "mousepad"});
+        let (is_error, text, raised, _) = launch(Os::Linux, free, new.clone()).await;
         assert!(!is_error, "{text}");
         assert!(
             text.starts_with("Launched mousepad (pid 8); brought its window 11 to the front"),
             "{text}"
         );
         assert_eq!(raised, [(json!(8), json!(11))], "{text}");
-        let (is_error, text, raised) =
-            launch(|w| w.map_or(Ok(()), |_| Err("grabbed".to_owned()))).await;
-        assert!(!is_error, "{text}");
+        let (is_error, text, raised, _) = launch(Os::Linux, grabbed, new.clone()).await;
+        assert!(is_error, "{text}");
         assert!(
             text.starts_with("Launched mousepad (pid 8); its window 11 was not raised: grabbed"),
             "{text}"
         );
         assert!(raised.is_empty(), "{raised:?}");
+        let list = json!({"actions": [new.clone(), {"action": "type", "text": "a"}]});
+        let (is_error, text, _, typed) = launch(Os::Linux, grabbed, list).await;
+        assert!(is_error && !typed, "{text}");
+        assert!(
+            text.starts_with("1. launch_app failed: Launched mousepad (pid 8); its window 11")
+                && text.contains("the remaining 1 actions did not run"),
+            "{text}"
+        );
+        for os in [Os::Mac, Os::Windows] {
+            let (is_error, text, raised, _) = launch(os, free, new.clone()).await;
+            assert!(!is_error, "{os:?}: {text}");
+            assert!(
+                text.starts_with("Launched mousepad (pid 8)."),
+                "{os:?}: {text}"
+            );
+            assert!(raised.is_empty(), "{os:?}: {raised:?}");
+        }
     }
 
     #[tokio::test]

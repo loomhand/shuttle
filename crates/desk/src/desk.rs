@@ -588,10 +588,14 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     if let Some(w) = shown.filter(|_| !self.bg())
                         && let Value::String(launched) = &mut out["launched"]
                     {
+                        launched.truncate(launched.trim_end_matches('.').len());
+                        if let Err(e) = self.check_grab(Some(w)).await {
+                            return Err(format!("{launched}; its window was not raised: {e}"));
+                        }
                         match self.raise(Some(w)).await {
                             Ok(_) => launched.push_str("; brought its window to the front"),
                             Err(e) => {
-                                launched.push_str(&format!("; its window was not raised: {e}"))
+                                let _ = write!(launched, "; its window was not raised: {e}");
                             }
                         }
                     }
@@ -7615,13 +7619,18 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_linux_launch_brings_the_new_window_to_the_front_under_foreground_input_only() {
+    async fn a_linux_launch_raises_the_new_window_under_foreground_input_and_fails_on_a_grab() {
         let free: GrabCheck = |_| Ok(());
         let grabbed: GrabCheck = |w| w.map_or(Ok(()), |_| Err("grabbed".to_owned()));
         let cases = [
-            (false, free, "; brought its window to the front", 1),
-            (true, free, "", 0),
-            (false, grabbed, "; its window was not raised: grabbed", 0),
+            (false, free, Ok("; brought its window to the front"), 1),
+            (true, free, Ok("."), 0),
+            (
+                false,
+                grabbed,
+                Err("; its window was not raised: grabbed"),
+                0,
+            ),
         ];
         for (background, grab, tail, raises) in cases {
             let calls = Arc::new(Mutex::new(Vec::new()));
@@ -7632,12 +7641,14 @@ pub(crate) mod tests {
             )
             .background(background)
             .with_grab(grab);
-            let out = ran(&desk, "desk_launch", json!({"app": "Mousepad"})).await;
-            assert_eq!(
-                out["launched"],
-                json!(format!("Launched mousepad (pid 9){tail}")),
-                "{background}: {out}"
-            );
+            let launched = desk
+                .run("desk_launch", json!({"app": "Mousepad"}))
+                .await
+                .map(|out| serde_json::from_str::<Value>(&out.text).unwrap()["launched"].take());
+            let want = tail
+                .map(|t| json!(format!("Launched mousepad (pid 9){t}")))
+                .map_err(|t| format!("Launched mousepad (pid 9){t}"));
+            assert_eq!(launched, want, "{background}");
             assert_eq!(
                 sent(&calls, "bring_to_front"),
                 vec![front(9, 5); raises],
@@ -13817,7 +13828,7 @@ pub(crate) mod tests {
             let out = self.0.call(tool, args).await?;
             Ok(match tool {
                 "launch_app" => json!({
-                    "content": [{"type": "text", "text": "Launched mousepad (pid 9)"}],
+                    "content": [{"type": "text", "text": "Launched mousepad (pid 9)."}],
                     "structuredContent": {"windows": [
                         {"pid": 9, "window_id": 4, "z_index": 1, "title": "Untitled 2", "app_name": "Mousepad", "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}},
                         {"pid": 9, "window_id": 5, "z_index": 2, "title": "Untitled 1", "app_name": "Mousepad", "bounds": {"x": 40, "y": 40, "width": 800, "height": 600}}
