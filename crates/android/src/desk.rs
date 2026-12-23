@@ -929,7 +929,7 @@ async fn find(android: &Android, a: FindArgs) -> Result<String, String> {
     Ok(out.to_string())
 }
 
-/// The node of id `package:path:role:name` in the app's front window: at that path, else the first shown of that role and name.
+/// The node of id `package:path:role:name` in the app's front window: at that path, else the only node of that role and name.
 async fn node(android: &Android, id: &str) -> Result<(Frame, Node), String> {
     let mut parts = id.splitn(4, ':');
     let (Some(app), Some(path), Some(role), Some(name)) =
