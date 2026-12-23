@@ -895,8 +895,9 @@ impl Computer {
             {
                 Ok(v) => {
                     let text = text_without_hint(&v);
+                    let shown = launched_window(&v);
                     crate::desk::adopt(v).await;
-                    Ok(text)
+                    Ok(self.raise_launched(session, shown, text).await)
                 }
                 Err(e) => match self.app_windows(session, app).await?.first() {
                     Some(w) => Ok(format!(
@@ -932,6 +933,22 @@ impl Computer {
             image_b64: shot,
             ..Output::default()
         })
+    }
+
+    async fn raise_launched(
+        &self,
+        session: &str,
+        shown: Option<(i64, i64)>,
+        text: String,
+    ) -> String {
+        let Some((pid, id)) = shown.filter(|_| self.os == Os::Linux) else {
+            return text;
+        };
+        let req = json!({"pid": pid, "window_id": id});
+        match self.request(session, "bring_to_front", req).await {
+            Ok(_) => format!("{text}; brought its window {id} to the front"),
+            Err(e) => format!("{text}; its window {id} was not raised: {e}"),
+        }
     }
 
     /// The screen before an input action: MIT-SHM block hashes, else a thumbnail from a probe session that leaves the action session's capture context alone.
@@ -2178,6 +2195,10 @@ pub(crate) fn click_owner(os: Os, tool: &str, req: &Value) -> Option<u32> {
         .as_u64()
         .and_then(|p| u32::try_from(p).ok())
         .or_else(|| pid_at_point(req["x"].as_f64()?, req["y"].as_f64()?))
+}
+
+pub(crate) fn launched_window(result: &Value) -> Option<(i64, i64)> {
+    window_list(result).first().map(|w| (w.pid, w.window_id))
 }
 
 #[cfg(not(windows))]
@@ -3590,6 +3611,59 @@ mod tests {
                 vec!["launch_app".into()]
             )
         );
+    }
+
+    #[tokio::test]
+    async fn on_linux_a_launch_brings_the_new_app_window_to_the_front() {
+        let launch = |grab: GrabCheck| async move {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = endpoint(dir.path());
+            let listener = Fake::bind(&socket).unwrap();
+            let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+            let log = std::sync::Arc::clone(&calls);
+            let driver = tokio::spawn(listener.serve(move |req| {
+                log.lock().unwrap().push(req.clone());
+                match req["name"].as_str() {
+                    Some("list_windows") => {
+                        json!({"ok": true, "result": {"structuredContent": {"windows": []}}})
+                    }
+                    Some("launch_app") => {
+                        json!({"ok": true, "result": {"content": [{"type": "text", "text": "Launched mousepad (pid 8)"}], "structuredContent": {"pid": 8, "windows": [{"pid": 8, "window_id": 11, "app_name": "mousepad", "title": "Untitled 1", "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "z_index": 2}]}}})
+                    }
+                    _ => json!({"ok": true, "result": {"structuredContent": {}}}),
+                }
+            }));
+            let mut cua = cua(&socket);
+            cua.grab = grab;
+            let out = cua
+                .act(json!({"action": "launch_app", "app": "mousepad"}))
+                .await
+                .unwrap();
+            driver.abort();
+            let raised: Vec<(Value, Value)> = calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c["name"] == "bring_to_front")
+                .map(|c| (c["args"]["pid"].clone(), c["args"]["window_id"].clone()))
+                .collect();
+            (out.is_error, out.text, raised)
+        };
+        let (is_error, text, raised) = launch(|_| Ok(())).await;
+        assert!(!is_error, "{text}");
+        assert!(
+            text.starts_with("Launched mousepad (pid 8); brought its window 11 to the front"),
+            "{text}"
+        );
+        assert_eq!(raised, [(json!(8), json!(11))], "{text}");
+        let (is_error, text, raised) =
+            launch(|w| w.map_or(Ok(()), |_| Err("grabbed".to_owned()))).await;
+        assert!(!is_error, "{text}");
+        assert!(
+            text.starts_with("Launched mousepad (pid 8); its window 11 was not raised: grabbed"),
+            "{text}"
+        );
+        assert!(raised.is_empty(), "{raised:?}");
     }
 
     #[tokio::test]
