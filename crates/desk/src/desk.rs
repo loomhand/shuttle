@@ -27,7 +27,7 @@ use crate::computer::{click_owner, launched_window, own_popup_front, window_pid}
 use crate::driver::{
     CAPTURE_SESSION, INPUT_TOOLS, Input, WINDOW_SESSION, background, desktop, image_of, text_of,
 };
-use crate::keys::{Os, hid_plus, key_names, keystroke, x_keysym};
+use crate::keys::{Os, hid_plus, key_names, keystroke, press_request, x_keysym};
 use crate::lock;
 use crate::model::{APP_LAYERS, Access, Act, Capture, Extras, Frame, Modal, Node};
 use crate::press::{ACT_UNCONFIRMED, Press, cover_at, hit_centre, plan_press};
@@ -140,14 +140,6 @@ const WINDOW_NOT_SHOWN: &str = "the window is not on the screen where the window
 const WINDOWS_MOVING: &str = "the windows kept changing while the screenshot was taken, so it could not be masked to the app allowlist; take it again";
 
 const EFFECTS: [&str; 4] = ["confirmed", "unverifiable", "partial", "suspected_noop"];
-const REPORT_TOOLS: [&str; 6] = [
-    "click",
-    "drag",
-    "scroll",
-    "type_text",
-    "press_key",
-    "hotkey",
-];
 
 const SCROLL_POINT: &str = "scroll needs both x and y, or neither";
 const SCROLL_AMOUNT: u32 = 3;
@@ -604,7 +596,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             }
             "desk_shot" => return self.shot(parse(args)?).await,
             "desk_screen" => {
-                let mut v = self.call("get_screen_size", json!({})).await?;
+                let mut v = self.call("get_desktop_state", display_only()).await?;
                 let mut size = v["structuredContent"].take();
                 if self.os == Os::Mac
                     && let Some(k) = size["scale_factor"].as_f64().filter(|k| *k > 0.0)
@@ -628,7 +620,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
 
     async fn call(&self, tool: &str, mut args: Value) -> Result<Value, String> {
         let window = args["session"] == WINDOW_SESSION;
-        if self.os == Os::Mac && window && REPORT_TOOLS.contains(&tool) {
+        if self.os == Os::Mac && window && INPUT_TOOLS.contains(&tool) {
             args["post_action_wait"] = "none".into();
         }
         if self.os == Os::Linux && window && tool != "get_window_state" {
@@ -1219,7 +1211,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
 
     async fn key(&self, a: KeyArgs) -> Result<String, String> {
         let times = a.times()?;
-        let (tool, mut req) = key_request(key_names(&a.keys, self.os)?);
+        let mut req = press_request(key_names(&a.keys, self.os)?);
         let to = self.target(a.window.as_deref(), a.pid).await?;
         if self.os == Os::Mac && to.is_none() {
             hid_plus(&mut req);
@@ -1244,7 +1236,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                     times - left - 1
                 ));
             }
-            match self.send(tool, req.clone(), to, &mut note).await {
+            match self.send("press_key", req.clone(), to, &mut note).await {
                 Err(e) if left == 0 && e.contains(WINDOW_GONE) => {
                     let gone = format!(
                         "the window closed while {} was sent, so it may have reached it: {e}",
@@ -1419,7 +1411,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                         part += line[from..at].chars().count();
                     }
                     let (tool, req) = match key {
-                        Some(key) => key_request(vec![key]),
+                        Some(key) => ("press_key", press_request(vec![key])),
                         None => (
                             "type_text",
                             json!({"text": &line[at..at + c.len_utf8()], "literal": true}),
@@ -1612,6 +1604,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
             && to.is_some()
             && self.bg()
             && LOCKED_TOOLS.contains(&tool)
+            && req.get("modifiers").is_none()
         {
             req["locked_input"] = true.into();
         }
@@ -1922,7 +1915,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         if self.os != Os::Linux {
             return Ok(());
         }
-        let v = self.call("get_screen_size", json!({})).await?;
+        let v = self.call("get_desktop_state", display_only()).await?;
         let size = &v["structuredContent"];
         let k = size["scale_factor"].as_f64().unwrap_or(1.0);
         let _ = SCALE.try_with(|s| s.set(Some(k)));
@@ -2640,7 +2633,7 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         if let Ok(Some(k)) = SCALE.try_with(Cell::get) {
             return Ok(k);
         }
-        let v = self.call("get_screen_size", json!({})).await?;
+        let v = self.call("get_desktop_state", display_only()).await?;
         let k = v["structuredContent"]["scale_factor"]
             .as_f64()
             .unwrap_or(1.0);
@@ -3435,9 +3428,8 @@ pub(crate) fn human_gesture(tool: &str, req: &Value) -> Option<(Gesture, String)
         return Some((Gesture::Point(to, clicks), text));
     }
     let (keysyms, names) = desktop_keys(tool, req)?;
-    let kind = if tool == "hotkey" { "hotkey" } else { "key" };
     let text =
-        format!("Sent, effect not verified: Pressed desktop {kind} {names} at a person's pace.");
+        format!("Sent, effect not verified: Pressed desktop key {names} at a person's pace.");
     Some((Gesture::Keys(keysyms), text))
 }
 
@@ -3464,20 +3456,16 @@ fn human() -> bool {
     HUMAN.try_with(|h| *h).unwrap_or(false)
 }
 
-/// The keysyms of a desktop key or hotkey request and its key names; none for a key without one.
+/// The keysyms of a desktop press_key request and its key names, the held ones first; none for a key without one.
 fn desktop_keys(tool: &str, req: &Value) -> Option<(Vec<u32>, String)> {
-    if !on_desktop(req) {
+    if tool != "press_key" || !on_desktop(req) {
         return None;
     }
-    let names: Vec<&str> = match tool {
-        "press_key" => vec![req["key"].as_str()?],
-        "hotkey" => req["keys"]
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<_>>()?,
-        _ => return None,
-    };
+    let held = req["modifiers"].as_array().into_iter().flatten();
+    let names: Vec<&str> = held
+        .chain([&req["key"]])
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
     let keysyms = names.iter().map(|n| x_keysym(n)).collect::<Option<_>>()?;
     Some((keysyms, names.join("+")))
 }
@@ -3770,18 +3758,16 @@ fn at_lock(os: Os, e: String) -> String {
     }
 }
 
+/// The get_desktop_state request for the primary display's size and scale factor, which takes no capture.
+fn display_only() -> Value {
+    json!({"metadata_only": "display"})
+}
+
 fn is_windows_terminal(w: &Value) -> bool {
     w["app_name"].as_str().is_some_and(|a| {
         a.trim_end_matches(".exe")
             .eq_ignore_ascii_case("WindowsTerminal")
     })
-}
-
-fn key_request(keys: Vec<String>) -> (&'static str, Value) {
-    match <[String; 1]>::try_from(keys) {
-        Ok([key]) => ("press_key", Value::from_iter([("key", Value::from(key))])),
-        Err(keys) => ("hotkey", Value::from_iter([("keys", Value::from(keys))])),
-    }
 }
 
 fn sheet_window<'a>(frames: &'a [Frame], f: &'a Frame) -> Option<&'a Frame> {
@@ -4342,7 +4328,7 @@ pub(crate) mod tests {
                 || Ok(Apps),
                 Refuses(
                     Behind(Arc::clone(&calls)),
-                    |t, _| t == "hotkey",
+                    |t, _| t == "press_key",
                     CLASS_REFUSED,
                 ),
                 os,
@@ -4356,7 +4342,11 @@ pub(crate) mod tests {
             assert_eq!(v["input"], "foreground", "{os:?}: {v}");
             assert_eq!(
                 order(&calls),
-                ["hotkey background", "bring_to_front -", "hotkey desktop"],
+                [
+                    "press_key background",
+                    "bring_to_front -",
+                    "press_key desktop"
+                ],
                 "{os:?}"
             );
             let raised = sent(&calls, "bring_to_front");
@@ -4444,7 +4434,7 @@ pub(crate) mod tests {
             || Ok(Apps),
             Refuses(
                 Behind(Arc::clone(&calls)),
-                |t, _| t == "hotkey",
+                |t, _| t == "press_key",
                 MENU_REFUSED,
             ),
             Os::Mac,
@@ -4455,14 +4445,18 @@ pub(crate) mod tests {
         assert_eq!(v["input"], "foreground", "{v}");
         assert_eq!(
             order(&calls),
-            ["hotkey background", "bring_to_front -", "hotkey desktop"]
+            [
+                "press_key background",
+                "bring_to_front -",
+                "press_key desktop"
+            ]
         );
         let calls = Arc::new(Mutex::new(Vec::new()));
         let behind = Desk::new(
             || Ok(Apps),
             Refuses(
                 Behind(Arc::clone(&calls)),
-                |t, _| t == "hotkey",
+                |t, _| t == "press_key",
                 MENU_REFUSED,
             ),
             Os::Mac,
@@ -4470,7 +4464,7 @@ pub(crate) mod tests {
         .background(true);
         let err = behind.run("desk_key", key).await.unwrap_err();
         assert!(err.contains(MENU_REFUSED), "{err}");
-        assert_eq!(order(&calls), ["hotkey background"]);
+        assert_eq!(order(&calls), ["press_key background"]);
     }
 
     #[tokio::test]
@@ -4591,7 +4585,7 @@ pub(crate) mod tests {
             desk.run("desk_key", json!({"keys": "cmd+0", "app": "notepad"}))
                 .await
                 .unwrap();
-            let key = sent(&calls, "hotkey");
+            let key = sent(&calls, "press_key");
             assert_eq!(key.len(), 1, "{background} {auto}");
             if background {
                 assert_eq!(key[0]["target"]["pid"], 4, "{}", key[0]);
@@ -4614,7 +4608,7 @@ pub(crate) mod tests {
         desk.run("desk_key", json!({"keys": "cmd+s", "app": "TextEdit"}))
             .await
             .unwrap();
-        let key = sent(&calls, "hotkey");
+        let key = sent(&calls, "press_key");
         assert_eq!(key.len(), 1);
         assert_eq!(key[0]["target"]["pid"], 4, "{}", key[0]);
     }
@@ -4635,7 +4629,7 @@ pub(crate) mod tests {
         desk.run("desk_key", json!({"keys": "cmd+s", "app": "CrossOver"}))
             .await
             .unwrap();
-        let key = sent(&calls, "hotkey");
+        let key = sent(&calls, "press_key");
         assert_eq!(key[0]["target"]["pid"], 4, "{}", key[0]);
     }
 
@@ -4705,7 +4699,7 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(sent(&calls, "hotkey").len(), 1);
+            assert_eq!(sent(&calls, "press_key").len(), 1);
             sent(&calls, "bring_to_front").len()
         }
         assert_eq!(raises(|| Ok(listed(true))).await, 0);
@@ -5894,7 +5888,6 @@ pub(crate) mod tests {
             .filter_map(|(t, a)| match t.as_str() {
                 "press_key" => Some(format!("press {}", a["key"].as_str().unwrap_or_default())),
                 "type_text" => Some(format!("type {}", a["text"].as_str().unwrap_or_default())),
-                "hotkey" => Some("hotkey".to_owned()),
                 _ => None,
             })
             .collect();
@@ -6299,7 +6292,7 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(order(&calls), ["hotkey desktop"]);
+        assert_eq!(order(&calls), ["press_key desktop"]);
         let err = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Mac)
             .background(true)
             .run(
@@ -7173,7 +7166,7 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        for tool in ["hotkey", "type_text", "press_key", "scroll", "drag"] {
+        for tool in ["type_text", "press_key", "scroll", "drag"] {
             let all = sent(&calls, tool);
             assert!(!all.is_empty(), "{tool}");
             for a in all {
@@ -7433,6 +7426,12 @@ pub(crate) mod tests {
                     .iter()
                     .all(|a| a.get("locked_input").is_none())
             );
+            desk.run("desk_key", json!({"keys": "cmd+s", "pid": 4}))
+                .await
+                .unwrap();
+            let chord = sent(&calls, "press_key").pop().unwrap();
+            assert_eq!(chord["modifiers"], json!(["cmd"]));
+            assert!(chord.get("locked_input").is_none(), "{chord}");
         }
         let refusing = Desk::new(
             || Ok(Apps),
@@ -7857,7 +7856,7 @@ pub(crate) mod tests {
         desk.run("desk_key", json!({"keys": "cmd+t", "window": LONG_TITLE}))
             .await
             .unwrap();
-        let sent = sent(&calls, "hotkey");
+        let sent = sent(&calls, "press_key");
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0]["target"]["window_id"], 41, "{sent:?}");
         let err = desk
@@ -7913,7 +7912,6 @@ pub(crate) mod tests {
             );
         }
         for tool in [
-            "hotkey",
             "type_text",
             "press_key",
             "scroll",
@@ -7928,8 +7926,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn macos_sends_the_plus_key_as_shift_and_equals_only_on_the_hid_path() {
         for (background, want) in [
-            (false, json!(["cmd", "shift", "="])),
-            (true, json!(["cmd", "+"])),
+            (false, json!({"key": "=", "modifiers": ["cmd", "shift"]})),
+            (true, json!({"key": "+", "modifiers": ["cmd"]})),
         ] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let desk =
@@ -7937,9 +7935,11 @@ pub(crate) mod tests {
             desk.run("desk_key", json!({"keys": "cmd++", "pid": 4}))
                 .await
                 .unwrap();
-            let sent = sent(&calls, "hotkey");
+            let sent = sent(&calls, "press_key");
             assert_eq!(sent.len(), 1, "background {background}: {sent:?}");
-            assert_eq!(sent[0]["keys"], want, "background {background}");
+            for field in ["key", "modifiers"] {
+                assert_eq!(sent[0][field], want[field], "background {background}");
+            }
         }
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(Apps), Behind(Arc::clone(&calls)), Os::Mac);
@@ -9157,7 +9157,7 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(t, _)| !["get_screen_size", "get_window_state"].contains(&t.as_str()))
+                .filter(|(t, _)| !["get_desktop_state", "get_window_state"].contains(&t.as_str()))
                 .map(|(t, a)| {
                     if a["on_screen_only"] == true {
                         format!("{t} on screen")
@@ -9512,11 +9512,11 @@ pub(crate) mod tests {
         desk.run("desk_key", json!({"keys": "ctrl+s", "window": "Inbox"}))
             .await
             .unwrap();
-        assert_eq!(order(&calls), ["bring_to_front -", "hotkey desktop"]);
+        assert_eq!(order(&calls), ["bring_to_front -", "press_key desktop"]);
         assert_eq!(sent(&calls, "bring_to_front"), [front(8, 2)]);
         assert_eq!(
-            sent(&calls, "hotkey"),
-            [json!({"keys": ["ctrl", "s"], "scope": "desktop"})]
+            sent(&calls, "press_key"),
+            [json!({"key": "s", "modifiers": ["ctrl"], "scope": "desktop"})]
         );
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(Apps), covered_by(&calls, NOTEPAD), Os::Windows);
@@ -9529,7 +9529,7 @@ pub(crate) mod tests {
             .unwrap()
             .iter()
             .filter(|(t, _)| {
-                !["get_screen_size", "list_windows", "get_window_state"].contains(&t.as_str())
+                !["get_desktop_state", "list_windows", "get_window_state"].contains(&t.as_str())
             })
             .cloned()
             .collect();
@@ -9666,7 +9666,7 @@ pub(crate) mod tests {
         let calls = calls.lock().unwrap();
         let shots: Vec<_> = calls
             .iter()
-            .filter(|c| c["tool"] == "get_desktop_state")
+            .filter(|c| c["tool"] == "get_desktop_state" && c["args"]["metadata_only"].is_null())
             .collect();
         assert!(!shots.is_empty(), "{calls:?}");
         assert!(
@@ -10596,8 +10596,8 @@ pub(crate) mod tests {
             got,
             [
                 (
-                    "hotkey".to_owned(),
-                    json!({"keys": ["cmd", "shift", "s"], "scope": "desktop"})
+                    "press_key".to_owned(),
+                    json!({"key": "s", "modifiers": ["cmd", "shift"], "scope": "desktop"})
                 ),
                 (
                     "type_text".to_owned(),
@@ -10670,8 +10670,8 @@ pub(crate) mod tests {
             got,
             [
                 (
-                    "hotkey".to_owned(),
-                    json!({"keys": ["super", "ctrl", "+"], "scope": "desktop"})
+                    "press_key".to_owned(),
+                    json!({"key": "+", "modifiers": ["super", "ctrl"], "scope": "desktop"})
                 ),
                 (
                     "type_text".to_owned(),
@@ -10965,7 +10965,7 @@ pub(crate) mod tests {
                 .unwrap_err(),
             off("drag", 100, 1200)
         );
-        assert_eq!(sent(&calls, "get_screen_size").len(), 3);
+        assert_eq!(sent(&calls, "get_desktop_state").len(), 3);
         assert!(tools(&calls).is_empty(), "{:?}", tools(&calls));
         calls.lock().unwrap().clear();
         desk.run(
@@ -10980,7 +10980,7 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(sent(&calls, "get_screen_size").len(), 2);
+        assert_eq!(sent(&calls, "get_desktop_state").len(), 2);
         assert_eq!(tools(&calls), ["drag", "scroll"]);
         let mac_calls = Arc::new(Mutex::new(Vec::new()));
         let mac = Desk::new(|| Ok(notepad()), TwoDisplays(mac_calls.clone()), Os::Mac);
@@ -12091,7 +12091,10 @@ pub(crate) mod tests {
         let drag = json!({"window": "Untitled - Notepad", "x": 10.0, "y": 10.0, "to_x": 50.0, "to_y": 20.0});
         desk.run("desk_drag", drag).await.unwrap();
         let calls = calls.lock().unwrap();
-        let sizes = calls.iter().filter(|(t, _)| t == "get_screen_size").count();
+        let sizes = calls
+            .iter()
+            .filter(|(t, _)| t == "get_desktop_state")
+            .count();
         assert_eq!(sizes, 1, "{calls:?}");
         assert!(calls.iter().any(|(t, _)| t == "drag"), "{calls:?}");
     }
@@ -12142,7 +12145,7 @@ pub(crate) mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(t, _)| t == "get_screen_size")
+            .filter(|(t, _)| t == "get_desktop_state")
             .count();
         assert_eq!(sizes, 3);
     }
@@ -12727,7 +12730,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             lock(&self.0).push((tool.to_owned(), args.clone()));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" if args["pid"] == 12 => {
                     json!({"structuredContent": {"windows": [{"pid": 12, "window_id": 9, "app_name": "Terminal"}]}})
                 }
@@ -13303,7 +13306,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => {
+                "get_desktop_state" => {
                     json!({"structuredContent": {"width": 3840, "height": 1080, "scale_factor": 1.0}})
                 }
                 _ => json!({}),
@@ -13315,7 +13318,7 @@ pub(crate) mod tests {
 
     impl Input for Ordered {
         async fn call(&self, tool: &str, _: Value) -> Result<Value, String> {
-            if tool != "get_screen_size" {
+            if tool != "get_desktop_state" {
                 SENT_ORDER.lock().unwrap().push(tool.to_owned());
             }
             Ok(json!({}))
@@ -13351,7 +13354,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": self.2, "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0}},
                     {"pid": 4, "window_id": 3, "layer": 0, "z_index": 2, "title": self.2, "bounds": {"x": self.1 + self.3, "y": self.3, "width": 800.0 - 2.0 * self.3, "height": 600.0 - 2.0 * self.3}}
@@ -13411,7 +13414,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": self.3}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": self.3}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 4, "window_id": 5, "layer": 0, "z_index": 1, "title": self.1, "bounds": {"x": self.2 + self.4, "y": 0.0, "width": 800.0 / self.3 - 2.0 * self.4, "height": 600.0 / self.3 - self.4}}
                 ]}}),
@@ -13427,7 +13430,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled - Notepad", "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0}},
                     {"pid": 8, "window_id": 2, "layer": 0, "z_index": 2, "title": "Inbox", "bounds": {"x": 0.0, "y": 0.0, "width": 1000.0, "height": 1000.0}}
@@ -13477,7 +13480,7 @@ pub(crate) mod tests {
                         w["title"] = self.2.1.into();
                     }
                 }
-                "list_windows" | "get_window_state" | "get_screen_size" => {}
+                "list_windows" | "get_window_state" | "get_desktop_state" => {}
                 _ => self.1.store(false, Ordering::SeqCst),
             }
             Ok(out)
@@ -13728,7 +13731,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             let out = self.0.call(tool, args).await?;
             Ok(match tool {
-                "hotkey" | "press_key" => json!({
+                "press_key" => json!({
                     "content": [{"type": "text", "text": "The File menu this call opened may still be open: press escape on the window before other input. Saved."}],
                     "structuredContent": {"effect": "confirmed"}
                 }),
@@ -13790,7 +13793,7 @@ pub(crate) mod tests {
             let pid = args["pid"].as_i64();
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => {
                     let windows = [
                         json!({"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled - Notepad", "app_name": "Notepad", "bounds": {"x": 100.0, "y": 50.0, "width": 800.0, "height": 600.0}}),
@@ -14000,7 +14003,7 @@ pub(crate) mod tests {
             .unwrap()
             .iter()
             .filter(|(t, _)| {
-                ["hotkey", "press_key", "type_text", "drag", "bring_to_front"].contains(&t.as_str())
+                ["press_key", "type_text", "drag", "bring_to_front"].contains(&t.as_str())
             })
             .map(|(t, a)| {
                 format!(
@@ -14042,9 +14045,11 @@ pub(crate) mod tests {
 
     impl Input for SecondDisplay {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            if args["metadata_only"] == "display" {
+                return Ok(json!({"structuredContent": {"scale_factor": 1.0}}));
+            }
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 4, "window_id": 1, "layer": 0, "z_index": 2, "title": "Untitled - Notepad", "app_name": "Notepad", "is_on_screen": true, "on_current_space": true, "space_ids": [8], "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0}},
                     {"pid": 9, "window_id": 100, "layer": 0, "z_index": 1, "title": "\u{5fae}\u{4fe1}", "app_name": "WeChat", "is_on_screen": true, "on_current_space": true, "space_ids": [8], "bounds": {"x": -1416.0, "y": 0.0, "width": 846.0, "height": 774.0}}
@@ -14126,7 +14131,7 @@ pub(crate) mod tests {
                 .push((tool.to_owned(), args.clone()));
             let [x, y, w, h] = *self.bounds.lock().unwrap();
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": self.main}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": self.main}}),
                 "list_windows" => {
                     let window = |id: i64, z: i64, title: &str| json!({"pid": 7, "window_id": id, "layer": 0, "z_index": z, "title": title, "is_on_screen": true, "bounds": {"x": x, "y": y, "width": w, "height": h}});
                     let mut windows = vec![window(40, 5, self.titles.0)];
@@ -14254,7 +14259,7 @@ pub(crate) mod tests {
                 .find(|w| Some(w.id) == id)
                 .copied();
             Ok(match (tool, window) {
-                ("get_screen_size", _) => json!({"structuredContent": {"scale_factor": 1.0}}),
+                ("get_desktop_state", _) => json!({"structuredContent": {"scale_factor": 1.0}}),
                 ("list_windows", _) => {
                     let windows: Vec<Value> = self
                         .windows
@@ -14344,7 +14349,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => {
                     let mut doc = json!({"pid": 5, "window_id": 3, "layer": 0, "z_index": 1, "title": "Doc", "app_name": "TextEdit", "is_on_screen": true, "on_current_space": true, "space_ids": [8]});
                     for (k, v) in self.1.lock().unwrap().as_object().unwrap() {
@@ -14416,7 +14421,7 @@ pub(crate) mod tests {
             let window = args["window_id"].as_i64();
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 9, "window_id": 100, "layer": 0, "z_index": 2, "title": "\u{5fae}\u{4fe1}", "app_name": "WeChat", "is_on_screen": true, "on_current_space": true, "space_ids": [8], "bounds": {"x": -1416.0, "y": 0.0, "width": 846.0, "height": 774.0}},
                     {"pid": 9, "window_id": 200, "layer": 0, "z_index": 1, "title": "\u{5fae}\u{4fe1}", "app_name": "WeChat", "is_on_screen": false, "on_current_space": true, "space_ids": [8], "bounds": {"x": 0.0, "y": 0.0, "width": 280.0, "height": 380.0}},
@@ -14438,7 +14443,7 @@ pub(crate) mod tests {
             .unwrap()
             .iter()
             .map(|(t, _)| t.clone())
-            .filter(|t| t != "get_screen_size")
+            .filter(|t| t != "get_desktop_state")
             .collect()
     }
 
@@ -14570,7 +14575,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.lock().unwrap().push((tool.to_owned(), args.clone()));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 2.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 2.0}}),
                 "list_windows" if args["pid"] == 9 => json!({"structuredContent": {"windows": [
                     {"pid": 9, "window_id": 43, "app_name": "Panel", "layer": 3, "z_index": 31, "bounds": {"x": 100.0, "y": 50.0, "width": 200.0, "height": 100.0}}
                 ]}}),
@@ -14598,7 +14603,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 2.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 2.0}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 4, "window_id": 40, "title": "Untitled - Notepad", "app_name": "Notepad", "bounds": {"x": 100.0, "y": 50.0, "width": 300.0, "height": 200.0}}
                 ]}}),
@@ -14622,7 +14627,7 @@ pub(crate) mod tests {
     impl Input for Arc<Reads> {
         async fn call(&self, tool: &str, _: Value) -> Result<Value, String> {
             Ok(match tool {
-                "get_screen_size" => {
+                "get_desktop_state" => {
                     json!({"structuredContent": {"scale_factor": *self.scale.lock().unwrap()}})
                 }
                 "list_windows" => json!({"structuredContent": {"windows": [
@@ -15067,10 +15072,12 @@ pub(crate) mod tests {
     struct Desktop(Arc<Mutex<Vec<String>>>);
 
     impl Input for Desktop {
-        async fn call(&self, tool: &str, _: Value) -> Result<Value, String> {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            if args["metadata_only"] == "display" {
+                return Ok(json!({"structuredContent": {"scale_factor": 1.0}}));
+            }
             self.0.lock().unwrap().push(tool.to_owned());
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "launch_app" => {
                     json!({"content": [{"type": "text", "text": "Launched TextEdit (pid 7) in background."}], "structuredContent": {"pid": 7}})
                 }
@@ -15163,7 +15170,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .push(json!({"tool": tool, "args": args}));
             match tool {
-                "get_screen_size" => Ok(
+                "get_desktop_state" if args["metadata_only"] == "display" => Ok(
                     json!({"structuredContent": {"width": 1280, "height": 800, "scale_factor": 2.0}}),
                 ),
                 _ => self.0.call(tool, args).await,
@@ -15309,7 +15316,7 @@ pub(crate) mod tests {
     impl Input for Pair {
         async fn call(&self, tool: &str, _: Value) -> Result<Value, String> {
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 5, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled", "bounds": {"x": 0.0, "y": 0.0, "width": 400.0, "height": 300.0}},
                     {"pid": 5, "window_id": 2, "layer": 0, "z_index": 2, "title": "Untitled", "bounds": {"x": 500.0, "y": 0.0, "width": 400.0, "height": 300.0}},
@@ -15364,10 +15371,12 @@ pub(crate) mod tests {
     struct Shifting(std::sync::atomic::AtomicUsize);
 
     impl Input for Shifting {
-        async fn call(&self, tool: &str, _: Value) -> Result<Value, String> {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            if args["metadata_only"] == "display" {
+                return Ok(json!({"structuredContent": {"scale_factor": 1.0}}));
+            }
             let captures = self.0.load(Ordering::Relaxed);
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => {
                     let pid = if captures == 0 { 8 } else { 4 };
                     json!({"structuredContent": {"windows": [
@@ -15408,7 +15417,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => {
                     let windows: Vec<Value> = self
                         .1
@@ -15492,7 +15501,7 @@ pub(crate) mod tests {
     impl Input for DialogOver {
         async fn call(&self, tool: &str, _: Value) -> Result<Value, String> {
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 1.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 1.0}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled - Notepad", "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0}},
                     {"pid": 4, "window_id": 2, "layer": 0, "z_index": 2, "title": "", "bounds": {"x": 0.0, "y": 0.0, "width": 200.0, "height": 100.0}}
@@ -15608,7 +15617,7 @@ pub(crate) mod tests {
             let own = args["pid"] == 4;
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 2.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 2.0}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Untitled - Notepad", "bounds": {"x": 0.0, "y": 0.0, "width": 400.0, "height": 300.0}},
                     {"pid": 8, "window_id": 2, "layer": 0, "z_index": 2, "title": "Inbox", "bounds": {"x": 500.0, "y": 0.0, "width": 300.0, "height": 300.0}},
@@ -15648,7 +15657,7 @@ pub(crate) mod tests {
         async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
             self.0.lock().unwrap().push((tool.to_owned(), args));
             Ok(match tool {
-                "get_screen_size" => json!({"structuredContent": {"scale_factor": 2.0}}),
+                "get_desktop_state" => json!({"structuredContent": {"scale_factor": 2.0}}),
                 "list_windows" => json!({"structuredContent": {"windows": [
                     {"pid": 4, "window_id": 1, "layer": 0, "z_index": 1, "title": "Notepad", "bounds": {"x": 0.0, "y": 0.0, "width": 400.0, "height": 300.0}},
                     {"pid": 4, "window_id": 3, "layer": 0, "z_index": 3, "title": "Find", "bounds": {"x": 100.0, "y": 400.0, "width": 200.0, "height": 100.0}},

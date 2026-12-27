@@ -31,7 +31,7 @@ use crate::driver::{
     CONNECT_RETRY, Driver, INPUT_TOOLS, Input, ended, image_of, text_of, text_without_hint,
     without_name,
 };
-use crate::keys::{Os, hid_plus, key_names};
+use crate::keys::{Os, hid_plus, key_names, press_request};
 use crate::lock;
 use crate::model::Modal;
 #[cfg(target_os = "linux")]
@@ -486,7 +486,7 @@ impl Computer {
             result = Ok(json!({"content": [{"type": "text", "text": note}]}));
         }
         if let Err(e) = &result
-            && matches!(tool, "press_key" | "hotkey")
+            && tool == "press_key"
             && e.contains(WINDOW_GONE)
         {
             let key = a
@@ -1393,27 +1393,15 @@ impl Computer {
                 "click"
             }
             "click" | "double_click" | "right_click" => {
-                let tool = match (a.action.as_str(), a.element.is_some() && pixel.is_none()) {
-                    ("double_click", true) => "double_click",
-                    ("right_click", true) => "right_click",
-                    ("double_click", false) => {
-                        req["count"] = 2.into();
-                        "click"
-                    }
-                    ("right_click", false) => {
-                        req["button"] = "right".into();
-                        "click"
-                    }
-                    _ => "click",
-                };
-                if let Some(b) = a
-                    .button
-                    .as_deref()
-                    .filter(|_| tool == "click" && a.action != "right_click")
-                {
+                if a.action == "double_click" {
+                    req["count"] = 2.into();
+                }
+                if a.action == "right_click" {
+                    req["button"] = "right".into();
+                } else if let Some(b) = a.button.as_deref() {
                     req["button"] = b.into();
                 }
-                tool
+                "click"
             }
             "type" => {
                 req["text"] = without_protocol_tail(required(&a.text, "text")?).into();
@@ -1424,8 +1412,8 @@ impl Computer {
                 "press_key"
             }
             "hotkey" => {
-                req["keys"] = a.keys.as_deref().ok_or("hotkey needs keys")?.into();
-                "hotkey"
+                req = press_request(a.keys.clone().ok_or("hotkey needs keys")?);
+                "press_key"
             }
             "scroll" => {
                 req["direction"] = required(&a.direction, "direction")?.into();
@@ -1547,9 +1535,6 @@ impl Computer {
             return Err(e);
         };
         retry["verify_hit"] = true.into();
-        if a.action == "double_click" {
-            retry["count"] = 2.into();
-        }
         self.request(target, "click", retry)
             .await
             .map_err(|refusal| format!("{e}\n{refusal}"))
@@ -1973,7 +1958,7 @@ impl Computer {
             return Ok(());
         }
         let target = args["pid"].as_i64().zip(args["window_id"].as_i64());
-        let keys = matches!(name, "type_text" | "press_key" | "hotkey")
+        let keys = matches!(name, "type_text" | "press_key")
             && (target.is_none() || args["delivery_mode"] == "foreground");
         if raises || keys {
             return ask_grab(self.grab, target).await;
@@ -2943,7 +2928,10 @@ mod tests {
         let core = json!({"target": desktop});
         for (name, req) in [
             ("press_key", with(&core, "key", "a".into())),
-            ("hotkey", with(&core, "keys", json!(["ctrl", "s"]))),
+            (
+                "press_key",
+                json!({"key": "s", "modifiers": ["ctrl"], "target": desktop}),
+            ),
             ("type_text", with(&front, "text", "a".into())),
             ("bring_to_front", json!({"pid": 7, "window_id": 9})),
         ] {
@@ -3266,14 +3254,14 @@ mod tests {
                 true,
                 json!({"action": "key", "key": "ctrl+w", "element": 0}),
                 "ctrl+w",
-                "hotkey",
+                "press_key",
             ),
             (
                 gone,
                 true,
                 json!({"action": "hotkey", "keys": ["ctrl", "w"], "element": 0}),
                 "ctrl+w",
-                "hotkey",
+                "press_key",
             ),
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -3287,7 +3275,7 @@ mod tests {
                     "get_window_state" => {
                         json!({"ok": true, "result": {"structuredContent": {"window_id": 9, "elements": [{"element_index": 0, "element_token": "t0", "role": "Button", "label": "Save", "enabled": true, "frame": {"x": 100.0, "y": 100.0, "w": 200.0, "h": 40.0}}]}}})
                     }
-                    "press_key" | "hotkey" => {
+                    "press_key" => {
                         json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": error}]}})
                     }
                     _ => json!({"ok": true, "result": {"structuredContent": {}}}),
@@ -3724,11 +3712,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.is_error, "{}", out.text);
-        let hotkeys: Vec<Value> = calls
+        let keys: Vec<Value> = calls
             .lock()
             .unwrap()
             .iter()
-            .filter(|c| c["name"] == "hotkey")
+            .filter(|c| c["name"] == "press_key")
             .map(|c| {
                 let mut args = c["args"].clone();
                 args.as_object_mut().unwrap().remove("session");
@@ -3736,9 +3724,9 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            hotkeys,
+            keys,
             [
-                json!({"keys": ["cmd", "shift", "="], "pid": 7, "window_id": 9, "delivery_mode": "foreground"})
+                json!({"key": "=", "modifiers": ["cmd", "shift"], "pid": 7, "window_id": 9, "delivery_mode": "foreground"})
             ]
         );
         driver.abort();
@@ -5982,9 +5970,7 @@ mod tests {
                             json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": "click.verify_hit: nothing was sent.\nNext: call list_apps"}], "structuredContent": {"hint": "call list_apps", "status": "refused", "code": code, "effect": "refused", "refusal": {"code": code}}}})
                         }
                     },
-                    "click" | "double_click" | "right_click"
-                        if req["args"]["element_token"].is_string() =>
-                    {
+                    "click" if req["args"]["element_token"].is_string() => {
                         if refusal.is_empty() {
                             json!({"ok": true, "result": {"content": [{"type": "text", "text": "pressed"}]}})
                         } else {

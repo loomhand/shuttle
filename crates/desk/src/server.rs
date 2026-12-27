@@ -1027,7 +1027,7 @@ mod tests {
         let key = call(&endpoint, &ask("desk_key", json!({"keys": "cmd+s"})))
             .await
             .unwrap();
-        assert_eq!(key.text, "hotkey: no driver");
+        assert_eq!(key.text, "press_key: no driver");
         let look = call(&endpoint, &ask("desk_look", json!({}))).await.unwrap();
         assert_eq!(
             (look.is_error, look.text.as_str()),
