@@ -4076,7 +4076,7 @@ pub(crate) mod tests {
         ("desk_close", r#"{"window": "Notepad", "pid": 4}"#),
     ];
 
-    const CLASS_REFUSED: &str = "Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (key_combo). Retry this action with delivery_mode:\"foreground\".";
+    const CLASS_REFUSED: &str = "Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (key_combo). Act on the element by its element_token from get_window_state if it has one. Retry this action with delivery_mode:\"foreground\" otherwise.";
     const MENU_REFUSED: &str = "Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window. If the user allows it, call bring_to_front for this window first, then invoke_menu, or send the app's keyboard shortcut with hotkey and delivery_mode:\"foreground\".";
     const QT5_UNKNOWN: &str = "the Qt5 AT-SPI write had started, but the Qt5 route ran out of time; whether the text landed is unknown. Read the field back (get_window_state) before typing again.";
     const CLICK_UNKNOWN: &str = "the AT-SPI action for the point (50, 50) was sent, but the action timed out; whether it took effect is unknown. Refresh state (get_window_state or a screenshot) before clicking again.";

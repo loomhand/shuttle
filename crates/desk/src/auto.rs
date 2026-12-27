@@ -77,21 +77,21 @@ fn class_only(e: &str) -> bool {
     e.find(CLASS_KIND)
         .map(|i| &e[i + CLASS_KIND.len()..])
         .and_then(|rest| rest.find(')').map(|j| &rest[j + 1..]))
-        .is_some_and(|after| after.starts_with(". Retry"))
+        .is_some_and(|after| after.starts_with(". Act on the element"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const REFUSED: &str = "hotkey: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (key_combo). Retry this action with delivery_mode:\"foreground\"; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
-    const OCCLUDED: &str = "click: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (mouse_click): background coordinate injection cannot reach this target at (278,241) — it is occluded by another window (raising it would break the no-foreground contract). Escalate to delivery_mode:\"foreground\".. Retry this action with delivery_mode:\"foreground\"; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
-    const RETITLED: &str = "hotkey: invoke_menu: path segment 1 \"Save\" was not found under \"File\". Items there: \"New\", \"Open…\", \"Save…\"";
-    const TRIED: &str = "click: Background delivery is not available for target window class 'Foo' on this event kind (mouse_click): coordinate injection failed (x). Retry this action with delivery_mode:\"foreground\".";
+    const REFUSED: &str = "press_key: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (key_combo). Act on the element by its element_token from get_window_state if it has one. Retry this action with delivery_mode:\"foreground\" otherwise; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
+    const OCCLUDED: &str = "click: Background delivery is not available for target window class 'Chrome_WidgetWin_1' on this event kind (mouse_click): background coordinate injection cannot reach this target at (278,241) — it is occluded by another window (raising it would break the no-foreground contract). Escalate to delivery_mode:\"foreground\".. Act on the element by its element_token from get_window_state if it has one. Retry this action with delivery_mode:\"foreground\" otherwise; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
+    const RETITLED: &str = "press_key: invoke_menu: path segment 1 \"Save\" was not found under \"File\". Items there: \"New\", \"Open…\", \"Save…\"";
+    const TRIED: &str = "click: Background delivery is not available for target window class 'Foo' on this event kind (mouse_click): coordinate injection failed (x). Act on the element by its element_token from get_window_state if it has one. Retry this action with delivery_mode:\"foreground\" otherwise.";
 
     #[test]
     fn a_macos_key_whose_menu_item_is_disabled_or_renamed_goes_to_the_foreground() {
-        let disabled = "hotkey: Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window.";
+        let disabled = "press_key: Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window.";
         for refused in [disabled, RETITLED] {
             assert!(pre_send("desk_key", Os::Mac, refused));
             for (tool, os) in [
@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn a_macos_key_whose_menu_may_still_be_open_is_not_retried() {
-        let open = "The Edit menu this call opened may still be open: press escape on the window before other input. hotkey: Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window.";
+        let open = "The Edit menu this call opened may still be open: press escape on the window before other input. press_key: Select All is disabled. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window.";
         assert!(!pre_send("desk_key", Os::Mac, open));
         let renamed = format!(
             "The File menu this call opened may still be open: press escape on the window before other input. {RETITLED}"
@@ -121,7 +121,7 @@ mod tests {
     fn a_macos_save_waiting_on_consent_is_not_retried_but_a_denied_one_is() {
         let save = |cause: &str| {
             format!(
-                "hotkey: cmd+s is the key equivalent of File > Save. Key events do not reach a background app's menus, so no keys were sent. invoke_menu: path segment 1 is disabled while the app is in the background, and saving through TextEdit's scripting interface did not complete ({cause}). Nothing was saved. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window."
+                "press_key: cmd+s is the key equivalent of File > Save. Key events do not reach a background app's menus, so no keys were sent. invoke_menu: path segment 1 is disabled while the app is in the background, and saving through TextEdit's scripting interface did not complete ({cause}). Nothing was saved. invoke_menu does not activate a background app: macOS keeps this menu item unavailable while the app is behind the user's window."
             )
         };
         let pending = save(
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn a_macos_click_or_key_that_would_raise_a_menu_goes_to_the_foreground() {
         let popup = "click: popup_menu_would_raise_window: Not changed: clicking on [3] AXPopUpButton \"Team\" opens its menu, and while this app is behind the user's window, macOS brings the window above theirs as the menu opens. Nothing was sent. Its current value is \"Low\".";
-        let context = "right_click: context_menu_would_raise_window: Not changed: right-clicking on [5] AXRow opens a context menu, and while this app is behind the user's window, macOS brings the window above theirs as the menu opens. Nothing was sent.";
+        let context = "click: context_menu_would_raise_window: Not changed: right-clicking on [5] AXRow opens a context menu, and while this app is behind the user's window, macOS brings the window above theirs as the menu opens. Nothing was sent.";
         let select = "click: Not opened: [7] AXPopUpButton \"Size\" is a web dropdown (<select>). In the background, opening its menu brings the browser window above the user's window, so nothing was sent. Its current value is \"M\".";
         let key = "press_key: popup_menu_would_raise_window: Not changed: pressing down on [3] AXPopUpButton \"Team\" opens its menu, and while this app is behind the user's window, macOS brings the window above theirs as the menu opens. Nothing was sent.";
         for (tool, e) in [
@@ -185,7 +185,7 @@ mod tests {
             (
                 "desk_key",
                 Os::Windows,
-                "hotkey: Background delivery of ctrl+s is not available on this modern XAML / UWP target (hwnd 5): no UIA AcceleratorKey or `(Ctrl+X)`-style name hint matches `ctrl+s` (scanned 40 element(s)); the action may sit behind a closed menu. Posted WM_KEYDOWN/UP is ignored by this target. Retry with delivery_mode:\"foreground\" to send the chord through SendInput, or `click` the matching element from get_window_state.",
+                "press_key: Background delivery of ctrl+s is not available on this modern XAML / UWP target (hwnd 5): no UIA AcceleratorKey or `(Ctrl+X)`-style name hint matches `ctrl+s` (scanned 40 element(s)); the action may sit behind a closed menu. Posted WM_KEYDOWN/UP is ignored by this target. Retry with delivery_mode:\"foreground\" to send the chord through SendInput, or `click` the matching element from get_window_state.",
             ),
             (
                 "desk_key",
@@ -237,12 +237,12 @@ mod tests {
             (
                 "desk_key",
                 Os::Windows,
-                "hotkey: earlier_call_failed: ctrl+b on hwnd 5: matched AcceleratorKey `Ctrl+B`, but Invoke / Toggle failed: TogglePattern.Toggle: 0x80004005, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
+                "press_key: earlier_call_failed: ctrl+b on hwnd 5: matched AcceleratorKey `Ctrl+B`, but Invoke / Toggle failed: TogglePattern.Toggle: 0x80004005, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
             ),
             (
                 "desk_key",
                 Os::Windows,
-                "hotkey: earlier_call_failed: ctrl+b on hwnd 5: the UI Automation accelerator scan did not finish within 4 s; a UIA provider in the target app is likely unresponsive, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
+                "press_key: earlier_call_failed: ctrl+b on hwnd 5: the UI Automation accelerator scan did not finish within 4 s; a UIA provider in the target app is likely unresponsive, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.",
             ),
         ] {
             assert!(!pre_send(tool, os, e), "{tool} {e}");

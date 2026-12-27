@@ -80,11 +80,9 @@ const POPUP_ROWS: [&str; 6] = [
     "option",
 ];
 const PRESSED: [&str; 2] = ["push button", "menu item"];
-const FRONT_TARGET: &str = "exact target HWND 0x";
-const AFTER_CLICK: &str =
-    "or a verified same-process post-action window was not foreground after the click";
-const CLICK_TOOLS: [&str; 3] = ["click", "double_click", "right_click"];
-const FRONT_ACTUAL: &str = "actual foreground HWND 0x";
+const FRONT_TARGET: &str = "the click was sent to HWND 0x";
+const AFTER_CLICK: &str = "which that window did not open, is in front now";
+const FRONT_ACTUAL: &str = ", and HWND 0x";
 const OWN_POPUP: &str = "sent; a window of the same app took the foreground after it, as a context menu's host or the app's own window after a closed menu does: confirm its effect";
 const HIT_REFUSALS: [&str; 3] = [
     "hit_mismatch",
@@ -2192,7 +2190,7 @@ pub(crate) fn own_popup_front(
 }
 
 pub(crate) fn click_owner(os: Os, tool: &str, req: &Value) -> Option<u32> {
-    if os != Os::Windows || !CLICK_TOOLS.contains(&tool) {
+    if os != Os::Windows || tool != "click" {
         return None;
     }
     req["pid"]
@@ -2771,10 +2769,7 @@ fn required<'a>(v: &'a Option<String>, name: &str) -> Result<&'a str, String> {
 }
 
 fn front_pair(e: &str) -> Option<(i64, i64)> {
-    let click = e
-        .split_once(": ")
-        .is_some_and(|(tool, _)| CLICK_TOOLS.contains(&tool));
-    if !click || !e.contains(AFTER_CLICK) {
+    if !e.starts_with("click: ") || !e.contains(AFTER_CLICK) {
         return None;
     }
     let hex = |key: &str| {
@@ -2807,14 +2802,14 @@ mod tests {
     type Landed = std::sync::Arc<std::sync::Mutex<Vec<Vec<f64>>>>;
 
     #[test]
-    fn only_a_post_click_foreground_refusal_names_the_window_that_took_the_front() {
-        let e = "click: foreground_unavailable: exact target HWND 0x100f2 or a verified same-process post-action window was not foreground after the click (actual foreground HWND 0x9029a)";
+    fn only_a_post_click_foreground_change_names_the_window_that_took_the_front() {
+        let e = "click: foreground_changed: the click was sent to HWND 0x100f2, and HWND 0x9029a, which that window did not open, is in front now. Do not repeat the click before reading the windows again.";
         assert_eq!(front_pair(e), Some((0x100f2, 0x9029a)));
         for pre in [
             "click: foreground_unavailable: Windows did not activate exact target HWND 0x100f2 (actual foreground HWND 0x9029a); no mouse input was sent",
             "press_key: foreground_unavailable: did not confirm exact target HWND 0x100f2 for key within 500 ms (actual foreground HWND 0x9029a); no input was sent",
             "type_text: foreground_unavailable: exact target HWND 0x100f2 owned window was not foreground while preparing type (actual foreground HWND 0x9029a); no input was sent",
-            "press_key: foreground_unavailable: exact target HWND 0x100f2 or a verified same-process post-action window was not foreground after the click (actual foreground HWND 0x9029a)",
+            "press_key: foreground_changed: the click was sent to HWND 0x100f2, and HWND 0x9029a, which that window did not open, is in front now. Do not repeat the click before reading the windows again.",
             "click: hit_mismatch: exact target HWND 0x1 (actual foreground HWND 0x2)",
             "click: foreground_unavailable: no window",
         ] {
@@ -2825,7 +2820,7 @@ mod tests {
     #[test]
     fn a_windows_post_click_foreground_of_the_targets_own_process_reads_as_sent_and_any_other_stays_refused()
      {
-        let e = "click: foreground_unavailable: exact target HWND 0x100f2 or a verified same-process post-action window was not foreground after the click (actual foreground HWND 0x9029a)";
+        let e = "click: foreground_changed: the click was sent to HWND 0x100f2, and HWND 0x9029a, which that window did not open, is in front now. Do not repeat the click before reading the windows again.";
         let live = |w: i64| (w == 0x100f2 || w == 0x9029a).then_some(7);
         let other = |w: i64| Some(if w == 0x100f2 { 7 } else { 9 });
         assert_eq!(
@@ -2841,7 +2836,7 @@ mod tests {
     #[test]
     fn a_windows_post_click_foreground_whose_target_closed_reads_as_sent_only_for_the_process_clicked_before()
      {
-        let e = "click: foreground_unavailable: exact target HWND 0x420264 or a verified same-process post-action window was not foreground after the click (actual foreground HWND 0x1f0236)";
+        let e = "click: foreground_changed: the click was sent to HWND 0x420264, and HWND 0x1f0236, which that window did not open, is in front now. Do not repeat the click before reading the windows again.";
         let closed = |w: i64| (w == 0x1f0236).then_some(7);
         assert_eq!(
             own_popup_front(e, Some(7), closed),
