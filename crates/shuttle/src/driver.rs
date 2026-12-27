@@ -20,7 +20,7 @@ const CONSENT_ALERT: &str = "CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT";
 const WINDOW_WATCH: &str = "CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS";
 const WINDOW_WATCH_MS: &str = "50";
 const REMOVE_MASTERS: &str = "CUA_DRIVER_RS_REMOVE_MPX_MASTERS";
-const GLIDE_MS: &str = "1";
+const WAYLAND: &str = "CUA_DRIVER_RS_ENABLE_WAYLAND";
 #[cfg(target_os = "macos")]
 const DRIVER_ENV: &[&str] = &[
     "HOME",
@@ -137,7 +137,6 @@ impl Proc {
         }));
         cmd.args(["serve", "--socket", &self.endpoint, "--pid-file"])
             .arg(&self.pid_file)
-            .args(["--glide-ms", GLIDE_MS])
             .args((!self.overlay).then_some("--no-overlay"))
             .env(TELEMETRY, "false")
             .env(UPDATE_CHECK, "false")
@@ -145,6 +144,7 @@ impl Proc {
             .envs(self.watch.then_some((WINDOW_WATCH, WINDOW_WATCH_MS)))
             .envs((!self.embedded && cfg!(target_os = "macos")).then_some((CONSENT_ALERT, "1")))
             .envs(cfg!(target_os = "linux").then_some((REMOVE_MASTERS, "1")))
+            .envs(cfg!(target_os = "linux").then_some((WAYLAND, "0")))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -288,6 +288,7 @@ open(args["--socket"] + ".env", "w").write(os.environ.get("CUA_DRIVER_EMBEDDED",
 open(args["--socket"] + ".watch", "w").write(os.environ.get("CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS", ""))
 open(args["--socket"] + ".consent", "w").write(os.environ.get("CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT", ""))
 open(args["--socket"] + ".masters", "w").write(os.environ.get("CUA_DRIVER_RS_REMOVE_MPX_MASTERS", ""))
+open(args["--socket"] + ".wayland", "w").write(os.environ.get("CUA_DRIVER_RS_ENABLE_WAYLAND", ""))
 open(args["--socket"] + ".environ", "w").write("\n".join(os.environ))
 if os.path.exists(args["--socket"]):
     os.remove(args["--socket"])
@@ -408,9 +409,8 @@ while True:
     }
 
     #[tokio::test]
-    async fn the_driver_draws_its_cursor_and_glides_it_in_one_millisecond() {
+    async fn the_driver_draws_its_cursor() {
         let argv = seen("argv", true, false, false).await;
-        assert!(argv.contains("--glide-ms 1"), "{argv}");
         assert!(!argv.contains("--no-overlay"), "{argv}");
     }
 
@@ -449,6 +449,12 @@ while True:
             let masters = seen("masters", true, embedded, false).await;
             assert_eq!(masters, want, "embedded {embedded}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_linux_driver_stays_on_x11() {
+        let want = if cfg!(target_os = "linux") { "0" } else { "" };
+        assert_eq!(seen("wayland", true, false, false).await, want);
     }
 
     #[tokio::test]
