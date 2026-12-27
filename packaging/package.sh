@@ -44,15 +44,16 @@ archive="$OUT/$NAME-$VERSION-$PLATFORM"
 case "$PLATFORM" in
 macos-*)
 	app="$stage/$APP.app"
-	mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+	mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 	install -m 0755 "$BIN" "$app/Contents/MacOS/$NAME"
-	install -m 0755 "$cua/cua-driver" "$cua/cua-cursor-theme" "$node/bin/node" "$app/Contents/MacOS/"
+	install -m 0755 "$cua/cua-driver" "$node/bin/node" "$app/Contents/MacOS/"
+	install -m 0755 "$cua/cua-launch-helper" "$app/Contents/Helpers/"
 	sed -e "s/@NAME@/$NAME/" -e "s/@APP@/$APP/" -e "s/@BUNDLE_ID@/$BUNDLE_ID/" -e "s/@VERSION@/${VERSION#v}/" \
 		"$ROOT/packaging/macos/Info.plist" >"$app/Contents/Info.plist"
 	runtime "$node/bin/node" "$app/Contents/Resources/runtime"
 	licenses "$app/Contents/Resources/licenses" "$node" "$cua"
 	# cua-driver's binaries need a signature inside a signed bundle
-	codesign --force --sign - "$app/Contents/MacOS/cua-driver" "$app/Contents/MacOS/cua-cursor-theme"
+	codesign --force --sign - "$app/Contents/Helpers/cua-launch-helper" "$app/Contents/MacOS/cua-driver"
 	codesign --force --sign - "$app"
 	codesign --verify --strict --verbose=2 "$app"
 	COPYFILE_DISABLE=1 tar -czf "$archive.tar.gz" -C "$stage" "$APP.app"
@@ -61,7 +62,7 @@ linux-*)
 	dir="$stage/$NAME"
 	mkdir -p "$dir"
 	install -m 0755 "$BIN" "$dir/$NAME"
-	install -m 0755 "$cua/cua-driver" "$cua/cua-cursor-theme" "$node/bin/node" "$dir/"
+	install -m 0755 "$cua/cua-driver" "$node/bin/node" "$dir/"
 	cp -R "$cua/wayland-helper" "$dir/wayland-helper"
 	install -D -m 0644 "${UI_JAR:?set UI_JAR to the jar android/ui/build.sh builds}" "$dir/android/shuttle-ui.jar"
 	runtime "$node/bin/node" "$dir/runtime"
@@ -72,7 +73,7 @@ windows-*)
 	dir="$stage/$NAME"
 	mkdir -p "$dir"
 	cp "$BIN.exe" "$dir/$NAME.exe"
-	cp "$cua/cua-driver.exe" "$cua/cua-cursor-theme.exe" "$node/node.exe" "$dir/"
+	cp "$cua/cua-driver.exe" "$node/node.exe" "$dir/"
 	runtime "$node/node.exe" "$dir/runtime"
 	licenses "$dir/licenses" "$node" "$cua"
 	(cd "$stage" && 7z a -tzip -bso0 "$archive.zip" "$NAME")
