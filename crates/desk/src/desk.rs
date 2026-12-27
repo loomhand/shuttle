@@ -131,6 +131,8 @@ const ANOTHER_SPACE: &str = "accessibility does not reach it there, so a snapsho
 const UNSEEN_SENT: &str = "the app may not repaint a window nobody sees, so the input may have taken effect even if a screenshot looks unchanged: do not send it again, and confirm its effect by a read-back you can trust or by asking the user";
 const UNSEEN_TYPED: &str = "the app may not repaint a window nobody sees, so the text may be there even if a screenshot looks unchanged: do not type it again, and before you submit it with Return or Send, confirm that it is there by a read-back you can trust or by asking the user";
 
+const SCREEN_COPY: &str = "this image is a copy of the screen where the window is, so a window that covers it can show in it";
+
 const MASK_TRIES: usize = 3;
 const FOCUS_THEN_FRONT: &str = "bring that window to the front with desk focus and its id from desk windows, then send the input with neither window nor pid";
 const FOCUS_THEN_PID: &str = "bring that window to the front with desk focus and its id from desk windows, then send the input with pid alone";
@@ -3207,6 +3209,8 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
                 if let Some(note) = stale {
                     out["stale"] = true.into();
                     out["note"] = note.into();
+                } else if v["structuredContent"]["screenshot_composited"] == true {
+                    out["note"] = SCREEN_COPY.into();
                 }
                 (out, png)
             };
@@ -12060,6 +12064,7 @@ pub(crate) mod tests {
             assert!(pixels(&out).iter().all(|p| *p == [255; 3]), "{composited}");
             assert!(out.text.contains(r#""width":10"#), "{}", out.text);
             assert_eq!(grabs, 0, "{composited}");
+            assert_eq!(out.text.contains(SCREEN_COPY), composited, "{}", out.text);
         }
     }
 
