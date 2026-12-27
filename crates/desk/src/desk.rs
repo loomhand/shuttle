@@ -25,7 +25,8 @@ use crate::allow::{Allow, app_key, frame_of};
 use crate::auto;
 use crate::computer::{click_owner, launched_window, own_popup_front, window_pid};
 use crate::driver::{
-    CAPTURE_SESSION, INPUT_TOOLS, Input, WINDOW_SESSION, background, desktop, image_of, text_of,
+    CAPTURE_SESSION, DESKTOP_NEVER_READ, INPUT_TOOLS, Input, WINDOW_SESSION, background, desktop,
+    image_of, text_of,
 };
 use crate::keys::{Os, hid_plus, key_names, keystroke, press_request, x_keysym};
 use crate::lock;
@@ -2046,7 +2047,15 @@ impl<B: Access + 'static, D: Input + Sync> Desk<B, D> {
         self.admit_point(x, y).await?;
         req["x"] = x.into();
         req["y"] = y.into();
-        self.call("scroll", desktop(req)).await?;
+        let req = desktop(req);
+        match self.call("scroll", req.clone()).await {
+            Err(e) if e.contains(DESKTOP_NEVER_READ) => {
+                self.call("get_desktop_state", json!({"max_image_dimension": 0}))
+                    .await?;
+                self.call("scroll", req).await?;
+            }
+            done => drop(done?),
+        }
         Ok(OK.to_owned())
     }
 
@@ -12494,6 +12503,29 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_macos_desktop_scroll_reads_the_desktop_once_for_its_session() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let driver = Unread(Behind(Arc::clone(&calls)), AtomicBool::new(false));
+        let desk = Desk::new(|| Ok(Apps), driver, Os::Mac);
+        for _ in 0..2 {
+            desk.run(
+                "desk_scroll",
+                json!({"direction": "down", "x": 300.0, "y": 250.0}),
+            )
+            .await
+            .unwrap();
+        }
+        let calls = calls.lock().unwrap();
+        let order: Vec<&str> = calls
+            .iter()
+            .filter(|(_, a)| a["metadata_only"].is_null())
+            .map(|(t, _)| t.as_str())
+            .filter(|t| ["scroll", "get_desktop_state"].contains(t))
+            .collect();
+        assert_eq!(order, ["scroll", "get_desktop_state", "scroll", "scroll"]);
+    }
+
+    #[tokio::test]
     async fn a_pointless_windows_scroll_refuses_a_front_window_another_window_covers() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desk = Desk::new(|| Ok(Apps), Covered(calls.clone()), Os::Windows)
@@ -13982,6 +14014,24 @@ pub(crate) mod tests {
                 ]}}));
             }
             self.0.call(tool, args).await
+        }
+    }
+
+    struct Unread(Behind, AtomicBool);
+
+    impl Input for Unread {
+        async fn call(&self, tool: &str, args: Value) -> Result<Value, String> {
+            if tool == "get_desktop_state" && args["max_image_dimension"] == 0 {
+                self.1.store(true, Ordering::SeqCst);
+            }
+            let refused = tool == "scroll" && !self.1.load(Ordering::SeqCst);
+            let out = self.0.call(tool, args).await?;
+            if refused {
+                return Err(format!(
+                    "scroll: desktop_never_read: {DESKTOP_NEVER_READ}: scroll with scope:\"desktop\" takes coordinates from get_desktop_state"
+                ));
+            }
+            Ok(out)
         }
     }
 

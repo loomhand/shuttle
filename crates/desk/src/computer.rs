@@ -28,8 +28,8 @@ use crate::desk::{
     text_runs, without_protocol_tail, xtest,
 };
 use crate::driver::{
-    CONNECT_RETRY, Driver, INPUT_TOOLS, Input, ended, image_of, text_of, text_without_hint,
-    without_name,
+    CONNECT_RETRY, DESKTOP_NEVER_READ, Driver, INPUT_TOOLS, Input, ended, image_of, text_of,
+    text_without_hint, without_name,
 };
 use crate::keys::{Os, hid_plus, key_names, press_request};
 use crate::lock;
@@ -1505,6 +1505,15 @@ impl Computer {
             if xtest(self.typer, text, Some(input.clone())).await? {
                 return Ok(json!({"content": [{"type": "text", "text": XTEST_TYPED}]}));
             }
+        }
+        if tool == "scroll" {
+            return match self.request(session, tool, req.clone()).await {
+                Err(e) if e.contains(DESKTOP_NEVER_READ) => {
+                    self.desktop_state(session).await?;
+                    self.request(session, tool, req).await
+                }
+                done => done,
+            };
         }
         self.request(session, tool, req).await
     }
@@ -3730,6 +3739,40 @@ mod tests {
             ]
         );
         driver.abort();
+    }
+
+    #[tokio::test]
+    async fn a_macos_desktop_scroll_whose_session_read_no_desktop_reads_it_and_goes_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = endpoint(dir.path());
+        let listener = Fake::bind(&socket).unwrap();
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+        let log = std::sync::Arc::clone(&calls);
+        let driver = tokio::spawn(listener.serve(move |req| {
+            let name = req["name"].as_str().unwrap_or_default().to_owned();
+            let session = req["args"]["session"].clone();
+            let mut log = log.lock().unwrap();
+            let read = log.contains(&("get_desktop_state".to_owned(), session.clone()));
+            let refused = name == "scroll" && !read;
+            log.push((name, session));
+            if refused {
+                json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": format!("{DESKTOP_NEVER_READ}: scroll")}], "structuredContent": {"code": "screenshot_context_missing", "reason": "desktop_never_read"}}})
+            } else {
+                json!({"ok": true, "result": {"structuredContent": {}}})
+            }
+        }));
+        let cua = cua_on(&socket, Os::Mac);
+        let req = json!({"direction": "down", "amount": 3, "x": 5.0, "y": 5.0, "scope": "desktop"});
+        let input = turn(&cua).await;
+        for _ in 0..2 {
+            cua.send("s", "scroll", req.clone(), false, &input)
+                .await
+                .unwrap();
+        }
+        driver.abort();
+        let calls = calls.lock().unwrap();
+        let names: Vec<&str> = calls.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["scroll", "get_desktop_state", "scroll", "scroll"]);
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ pub(crate) const TIMED_OUT: &str =
 pub(crate) const CLOSED: &str = "cua-driver closed the connection without an answer, as it does when it stops, so whether the call ran is not known: read the window before sending it again";
 pub(crate) const ACTUAL_FRONT: &str = "; actual foreground window ";
 pub(crate) const USER_BUSY: &str = "the user used the mouse or keyboard";
+pub(crate) const DESKTOP_NEVER_READ: &str = "No get_desktop_state screenshot in this session";
 pub(crate) const INPUT_TOOLS: [&str; 5] = ["click", "drag", "scroll", "type_text", "press_key"];
 
 const NEXT_HINT: &str = "\nNext: ";
