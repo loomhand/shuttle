@@ -4,9 +4,9 @@ import { test } from 'node:test'
 import { daemon } from './daemon.mts'
 import { main } from '../lib/gui_plan.mts'
 
-const UNANSWERED = ['hotkey: input_delivery_stalled: input was inserted and may still appear in the target', 'hotkey: earlier_call_failed: ctrl+z on hwnd 5: matched AcceleratorKey `Ctrl+Z`, but Invoke / Toggle failed: InvokePattern.Invoke: 0x80004005, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.', 'hotkey: cua-driver closed the connection without an answer, as it does when it stops, so whether the call ran is not known: read the window before sending it again', 'cua-driver hotkey timed out, and it may still take effect: read the window before sending it again']
-for (const error of [...UNANSWERED, 'declined by the user', 'hotkey: foreground_unavailable: no input was sent']) {
-  const stops = error !== 'hotkey: foreground_unavailable: no input was sent'
+const UNANSWERED = ['press_key: input_delivery_stalled: input was inserted and may still appear in the target', 'press_key: earlier_call_failed: ctrl+z on hwnd 5: matched AcceleratorKey `Ctrl+Z`, but Invoke / Toggle failed: InvokePattern.Invoke: 0x80004005, and an Invoke or Toggle may already have reached the target. No key messages were sent. The effect is unknown; inspect the target state before another action.', 'press_key: cua-driver closed the connection without an answer, as it does when it stops, so whether the call ran is not known: read the window before sending it again', 'cua-driver hotkey timed out, and it may still take effect: read the window before sending it again']
+for (const error of [...UNANSWERED, 'declined by the user', 'press_key: foreground_unavailable: no input was sent']) {
+  const stops = error !== 'press_key: foreground_unavailable: no input was sent'
   test(`a menu shortcut ${stops ? `${UNANSWERED.includes(error) ? 'that may have run' : 'the user declines'} stops without another action: ${error.slice(0, 40)}` : 'refused before sending falls back to its action'}`, { skip: process.platform === 'darwin' }, async (t) => {
     const win = { id: '1', title: 'Untitled', role: 'window', pid: process.pid, active: true }
     const nodes = [

@@ -28,10 +28,10 @@ use crate::desk::{
     text_runs, without_protocol_tail, xtest,
 };
 use crate::driver::{
-    CONNECT_RETRY, Driver, INPUT_TOOLS, Input, ended, image_of, text_of, text_without_hint,
-    without_name,
+    CONNECT_RETRY, DESKTOP_NEVER_READ, Driver, INPUT_TOOLS, Input, ended, image_of, text_of,
+    text_without_hint, without_name,
 };
-use crate::keys::{Os, hid_plus, key_names};
+use crate::keys::{Os, hid_plus, key_names, press_request};
 use crate::lock;
 use crate::model::Modal;
 #[cfg(target_os = "linux")]
@@ -80,11 +80,9 @@ const POPUP_ROWS: [&str; 6] = [
     "option",
 ];
 const PRESSED: [&str; 2] = ["push button", "menu item"];
-const FRONT_TARGET: &str = "exact target HWND 0x";
-const AFTER_CLICK: &str =
-    "or a verified same-process post-action window was not foreground after the click";
-const CLICK_TOOLS: [&str; 3] = ["click", "double_click", "right_click"];
-const FRONT_ACTUAL: &str = "actual foreground HWND 0x";
+const FRONT_TARGET: &str = "the click was sent to HWND 0x";
+const AFTER_CLICK: &str = "which that window did not open, is in front now";
+const FRONT_ACTUAL: &str = ", and HWND 0x";
 const OWN_POPUP: &str = "sent; a window of the same app took the foreground after it, as a context menu's host or the app's own window after a closed menu does: confirm its effect";
 const HIT_REFUSALS: [&str; 3] = [
     "hit_mismatch",
@@ -488,7 +486,7 @@ impl Computer {
             result = Ok(json!({"content": [{"type": "text", "text": note}]}));
         }
         if let Err(e) = &result
-            && matches!(tool, "press_key" | "hotkey")
+            && tool == "press_key"
             && e.contains(WINDOW_GONE)
         {
             let key = a
@@ -1395,27 +1393,15 @@ impl Computer {
                 "click"
             }
             "click" | "double_click" | "right_click" => {
-                let tool = match (a.action.as_str(), a.element.is_some() && pixel.is_none()) {
-                    ("double_click", true) => "double_click",
-                    ("right_click", true) => "right_click",
-                    ("double_click", false) => {
-                        req["count"] = 2.into();
-                        "click"
-                    }
-                    ("right_click", false) => {
-                        req["button"] = "right".into();
-                        "click"
-                    }
-                    _ => "click",
-                };
-                if let Some(b) = a
-                    .button
-                    .as_deref()
-                    .filter(|_| tool == "click" && a.action != "right_click")
-                {
+                if a.action == "double_click" {
+                    req["count"] = 2.into();
+                }
+                if a.action == "right_click" {
+                    req["button"] = "right".into();
+                } else if let Some(b) = a.button.as_deref() {
                     req["button"] = b.into();
                 }
-                tool
+                "click"
             }
             "type" => {
                 req["text"] = without_protocol_tail(required(&a.text, "text")?).into();
@@ -1426,8 +1412,8 @@ impl Computer {
                 "press_key"
             }
             "hotkey" => {
-                req["keys"] = a.keys.as_deref().ok_or("hotkey needs keys")?.into();
-                "hotkey"
+                req = press_request(a.keys.clone().ok_or("hotkey needs keys")?);
+                "press_key"
             }
             "scroll" => {
                 req["direction"] = required(&a.direction, "direction")?.into();
@@ -1520,6 +1506,15 @@ impl Computer {
                 return Ok(json!({"content": [{"type": "text", "text": XTEST_TYPED}]}));
             }
         }
+        if tool == "scroll" {
+            return match self.request(session, tool, req.clone()).await {
+                Err(e) if e.contains(DESKTOP_NEVER_READ) => {
+                    self.desktop_state(session).await?;
+                    self.request(session, tool, req).await
+                }
+                done => done,
+            };
+        }
         self.request(session, tool, req).await
     }
 
@@ -1549,9 +1544,6 @@ impl Computer {
             return Err(e);
         };
         retry["verify_hit"] = true.into();
-        if a.action == "double_click" {
-            retry["count"] = 2.into();
-        }
         self.request(target, "click", retry)
             .await
             .map_err(|refusal| format!("{e}\n{refusal}"))
@@ -1975,7 +1967,7 @@ impl Computer {
             return Ok(());
         }
         let target = args["pid"].as_i64().zip(args["window_id"].as_i64());
-        let keys = matches!(name, "type_text" | "press_key" | "hotkey")
+        let keys = matches!(name, "type_text" | "press_key")
             && (target.is_none() || args["delivery_mode"] == "foreground");
         if raises || keys {
             return ask_grab(self.grab, target).await;
@@ -2192,7 +2184,7 @@ pub(crate) fn own_popup_front(
 }
 
 pub(crate) fn click_owner(os: Os, tool: &str, req: &Value) -> Option<u32> {
-    if os != Os::Windows || !CLICK_TOOLS.contains(&tool) {
+    if os != Os::Windows || tool != "click" {
         return None;
     }
     req["pid"]
@@ -2771,10 +2763,7 @@ fn required<'a>(v: &'a Option<String>, name: &str) -> Result<&'a str, String> {
 }
 
 fn front_pair(e: &str) -> Option<(i64, i64)> {
-    let click = e
-        .split_once(": ")
-        .is_some_and(|(tool, _)| CLICK_TOOLS.contains(&tool));
-    if !click || !e.contains(AFTER_CLICK) {
+    if !e.starts_with("click: ") || !e.contains(AFTER_CLICK) {
         return None;
     }
     let hex = |key: &str| {
@@ -2807,14 +2796,14 @@ mod tests {
     type Landed = std::sync::Arc<std::sync::Mutex<Vec<Vec<f64>>>>;
 
     #[test]
-    fn only_a_post_click_foreground_refusal_names_the_window_that_took_the_front() {
-        let e = "click: foreground_unavailable: exact target HWND 0x100f2 or a verified same-process post-action window was not foreground after the click (actual foreground HWND 0x9029a)";
+    fn only_a_post_click_foreground_change_names_the_window_that_took_the_front() {
+        let e = "click: foreground_changed: the click was sent to HWND 0x100f2, and HWND 0x9029a, which that window did not open, is in front now. Do not repeat the click before reading the windows again.";
         assert_eq!(front_pair(e), Some((0x100f2, 0x9029a)));
         for pre in [
             "click: foreground_unavailable: Windows did not activate exact target HWND 0x100f2 (actual foreground HWND 0x9029a); no mouse input was sent",
             "press_key: foreground_unavailable: did not confirm exact target HWND 0x100f2 for key within 500 ms (actual foreground HWND 0x9029a); no input was sent",
             "type_text: foreground_unavailable: exact target HWND 0x100f2 owned window was not foreground while preparing type (actual foreground HWND 0x9029a); no input was sent",
-            "press_key: foreground_unavailable: exact target HWND 0x100f2 or a verified same-process post-action window was not foreground after the click (actual foreground HWND 0x9029a)",
+            "press_key: foreground_changed: the click was sent to HWND 0x100f2, and HWND 0x9029a, which that window did not open, is in front now. Do not repeat the click before reading the windows again.",
             "click: hit_mismatch: exact target HWND 0x1 (actual foreground HWND 0x2)",
             "click: foreground_unavailable: no window",
         ] {
@@ -2825,7 +2814,7 @@ mod tests {
     #[test]
     fn a_windows_post_click_foreground_of_the_targets_own_process_reads_as_sent_and_any_other_stays_refused()
      {
-        let e = "click: foreground_unavailable: exact target HWND 0x100f2 or a verified same-process post-action window was not foreground after the click (actual foreground HWND 0x9029a)";
+        let e = "click: foreground_changed: the click was sent to HWND 0x100f2, and HWND 0x9029a, which that window did not open, is in front now. Do not repeat the click before reading the windows again.";
         let live = |w: i64| (w == 0x100f2 || w == 0x9029a).then_some(7);
         let other = |w: i64| Some(if w == 0x100f2 { 7 } else { 9 });
         assert_eq!(
@@ -2841,7 +2830,7 @@ mod tests {
     #[test]
     fn a_windows_post_click_foreground_whose_target_closed_reads_as_sent_only_for_the_process_clicked_before()
      {
-        let e = "click: foreground_unavailable: exact target HWND 0x420264 or a verified same-process post-action window was not foreground after the click (actual foreground HWND 0x1f0236)";
+        let e = "click: foreground_changed: the click was sent to HWND 0x420264, and HWND 0x1f0236, which that window did not open, is in front now. Do not repeat the click before reading the windows again.";
         let closed = |w: i64| (w == 0x1f0236).then_some(7);
         assert_eq!(
             own_popup_front(e, Some(7), closed),
@@ -2948,7 +2937,10 @@ mod tests {
         let core = json!({"target": desktop});
         for (name, req) in [
             ("press_key", with(&core, "key", "a".into())),
-            ("hotkey", with(&core, "keys", json!(["ctrl", "s"]))),
+            (
+                "press_key",
+                json!({"key": "s", "modifiers": ["ctrl"], "target": desktop}),
+            ),
             ("type_text", with(&front, "text", "a".into())),
             ("bring_to_front", json!({"pid": 7, "window_id": 9})),
         ] {
@@ -3271,14 +3263,14 @@ mod tests {
                 true,
                 json!({"action": "key", "key": "ctrl+w", "element": 0}),
                 "ctrl+w",
-                "hotkey",
+                "press_key",
             ),
             (
                 gone,
                 true,
                 json!({"action": "hotkey", "keys": ["ctrl", "w"], "element": 0}),
                 "ctrl+w",
-                "hotkey",
+                "press_key",
             ),
         ] {
             let dir = tempfile::tempdir().unwrap();
@@ -3292,7 +3284,7 @@ mod tests {
                     "get_window_state" => {
                         json!({"ok": true, "result": {"structuredContent": {"window_id": 9, "elements": [{"element_index": 0, "element_token": "t0", "role": "Button", "label": "Save", "enabled": true, "frame": {"x": 100.0, "y": 100.0, "w": 200.0, "h": 40.0}}]}}})
                     }
-                    "press_key" | "hotkey" => {
+                    "press_key" => {
                         json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": error}]}})
                     }
                     _ => json!({"ok": true, "result": {"structuredContent": {}}}),
@@ -3729,11 +3721,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!out.is_error, "{}", out.text);
-        let hotkeys: Vec<Value> = calls
+        let keys: Vec<Value> = calls
             .lock()
             .unwrap()
             .iter()
-            .filter(|c| c["name"] == "hotkey")
+            .filter(|c| c["name"] == "press_key")
             .map(|c| {
                 let mut args = c["args"].clone();
                 args.as_object_mut().unwrap().remove("session");
@@ -3741,12 +3733,46 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            hotkeys,
+            keys,
             [
-                json!({"keys": ["cmd", "shift", "="], "pid": 7, "window_id": 9, "delivery_mode": "foreground"})
+                json!({"key": "=", "modifiers": ["cmd", "shift"], "pid": 7, "window_id": 9, "delivery_mode": "foreground"})
             ]
         );
         driver.abort();
+    }
+
+    #[tokio::test]
+    async fn a_macos_desktop_scroll_whose_session_read_no_desktop_reads_it_and_goes_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = endpoint(dir.path());
+        let listener = Fake::bind(&socket).unwrap();
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+        let log = std::sync::Arc::clone(&calls);
+        let driver = tokio::spawn(listener.serve(move |req| {
+            let name = req["name"].as_str().unwrap_or_default().to_owned();
+            let session = req["args"]["session"].clone();
+            let mut log = log.lock().unwrap();
+            let read = log.contains(&("get_desktop_state".to_owned(), session.clone()));
+            let refused = name == "scroll" && !read;
+            log.push((name, session));
+            if refused {
+                json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": format!("{DESKTOP_NEVER_READ}: scroll")}], "structuredContent": {"code": "screenshot_context_missing", "reason": "desktop_never_read"}}})
+            } else {
+                json!({"ok": true, "result": {"structuredContent": {}}})
+            }
+        }));
+        let cua = cua_on(&socket, Os::Mac);
+        let req = json!({"direction": "down", "amount": 3, "x": 5.0, "y": 5.0, "scope": "desktop"});
+        let input = turn(&cua).await;
+        for _ in 0..2 {
+            cua.send("s", "scroll", req.clone(), false, &input)
+                .await
+                .unwrap();
+        }
+        driver.abort();
+        let calls = calls.lock().unwrap();
+        let names: Vec<&str> = calls.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["scroll", "get_desktop_state", "scroll", "scroll"]);
     }
 
     #[tokio::test]
@@ -5987,9 +6013,7 @@ mod tests {
                             json!({"ok": true, "result": {"isError": true, "content": [{"type": "text", "text": "click.verify_hit: nothing was sent.\nNext: call list_apps"}], "structuredContent": {"hint": "call list_apps", "status": "refused", "code": code, "effect": "refused", "refusal": {"code": code}}}})
                         }
                     },
-                    "click" | "double_click" | "right_click"
-                        if req["args"]["element_token"].is_string() =>
-                    {
+                    "click" if req["args"]["element_token"].is_string() => {
                         if refusal.is_empty() {
                             json!({"ok": true, "result": {"content": [{"type": "text", "text": "pressed"}]}})
                         } else {

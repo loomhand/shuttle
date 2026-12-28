@@ -25,6 +25,7 @@ const KEYS: [&str; 20] = [
     "capslock",
     "numlock",
 ];
+const HELD: [&str; 7] = ["ctrl", "shift", "alt", "fn", "win", "cmd", "super"];
 const LOGO: [&str; 11] = [
     "cmd", "command", "meta", "win", "windows", "winleft", "winright", "super", "super_l",
     "super_r", "mod4",
@@ -167,17 +168,29 @@ pub fn keystroke(c: char) -> Option<String> {
 }
 
 pub(crate) fn hid_plus(req: &mut Value) {
-    if req["key"] == "+" {
-        req["key"] = "=".into();
-        req["modifiers"] = json!(["shift"]);
-    } else if let Some(keys) = req.get_mut("keys").and_then(Value::as_array_mut)
-        && let Some(i) = keys.iter().position(|k| k == "+")
-    {
-        keys[i] = "=".into();
-        if !keys.iter().any(|k| k == "shift") {
-            keys.insert(i, "shift".into());
-        }
+    if req["key"] != "+" {
+        return;
     }
+    req["key"] = "=".into();
+    match req.get_mut("modifiers").and_then(Value::as_array_mut) {
+        Some(held) if held.iter().any(|k| k == "shift") => {}
+        Some(held) => held.push("shift".into()),
+        None => req["modifiers"] = json!(["shift"]),
+    }
+}
+
+/// The press_key request of `keys`: the last one that is no modifier, or the first when all are, pressed while the others are held.
+pub(crate) fn press_request(mut keys: Vec<String>) -> Value {
+    let at = keys
+        .iter()
+        .rposition(|k| !HELD.contains(&k.as_str()))
+        .unwrap_or(0);
+    let key = (at < keys.len()).then(|| keys.remove(at));
+    let mut req = Value::from_iter([("key", Value::from(key))]);
+    if !keys.is_empty() {
+        req["modifiers"] = keys.into();
+    }
+    req
 }
 
 /// The X keysym of a key in the driver's Linux names; none for one it does not map.
@@ -367,18 +380,21 @@ mod tests {
         }
         for (mut req, want) in [
             (
-                json!({"keys": ["cmd", "+"]}),
-                json!({"keys": ["cmd", "shift", "="]}),
+                json!({"key": "+", "modifiers": ["cmd"]}),
+                json!({"key": "=", "modifiers": ["cmd", "shift"]}),
             ),
             (
-                json!({"keys": ["cmd", "shift", "+"]}),
-                json!({"keys": ["cmd", "shift", "="]}),
+                json!({"key": "+", "modifiers": ["cmd", "shift"]}),
+                json!({"key": "=", "modifiers": ["cmd", "shift"]}),
             ),
             (
                 json!({"key": "+"}),
                 json!({"key": "=", "modifiers": ["shift"]}),
             ),
-            (json!({"keys": ["cmd", "0"]}), json!({"keys": ["cmd", "0"]})),
+            (
+                json!({"key": "0", "modifiers": ["cmd"]}),
+                json!({"key": "0", "modifiers": ["cmd"]}),
+            ),
             (json!({"key": "return"}), json!({"key": "return"})),
             (
                 json!({"x": 10.0, "y": 20.0, "scope": "desktop", "delivery_mode": "foreground"}),
@@ -387,6 +403,25 @@ mod tests {
         ] {
             hid_plus(&mut req);
             assert_eq!(req, want);
+        }
+    }
+
+    #[test]
+    fn a_combination_presses_its_last_plain_key_with_the_others_held() {
+        for (combo, want) in [
+            ("return", json!({"key": "return"})),
+            (
+                "ctrl+shift+s",
+                json!({"key": "s", "modifiers": ["ctrl", "shift"]}),
+            ),
+            ("s+ctrl", json!({"key": "s", "modifiers": ["ctrl"]})),
+            ("alt+shift", json!({"key": "alt", "modifiers": ["shift"]})),
+        ] {
+            assert_eq!(
+                press_request(key_names(combo, Os::Windows).unwrap()),
+                want,
+                "{combo}"
+            );
         }
     }
 

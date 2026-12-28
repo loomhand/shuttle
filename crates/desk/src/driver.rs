@@ -25,17 +25,8 @@ pub(crate) const TIMED_OUT: &str =
 pub(crate) const CLOSED: &str = "cua-driver closed the connection without an answer, as it does when it stops, so whether the call ran is not known: read the window before sending it again";
 pub(crate) const ACTUAL_FRONT: &str = "; actual foreground window ";
 pub(crate) const USER_BUSY: &str = "the user used the mouse or keyboard";
-pub(crate) const INPUT_TOOLS: [&str; 9] = [
-    "click",
-    "double_click",
-    "right_click",
-    "drag",
-    "scroll",
-    "move_cursor",
-    "type_text",
-    "press_key",
-    "hotkey",
-];
+pub(crate) const DESKTOP_NEVER_READ: &str = "No get_desktop_state screenshot in this session";
+pub(crate) const INPUT_TOOLS: [&str; 5] = ["click", "drag", "scroll", "type_text", "press_key"];
 
 const NEXT_HINT: &str = "\nNext: ";
 const DEFERRED_NOTE: &str = "\n\n\u{23ed}\u{fe0f} Window changes not observed";
@@ -597,13 +588,7 @@ mod tests {
     async fn foreground_input_that_waited_goes_only_to_the_window_in_front_when_the_wait_began() {
         let driver = Driver::new("unused".into());
         let (target, other) = (Some((7, 42)), Some((7, 43)));
-        for tool in [
-            "press_key",
-            "hotkey",
-            "type_text",
-            "click",
-            "bring_to_front",
-        ] {
+        for tool in ["press_key", "type_text", "click", "bring_to_front"] {
             for (before, after, waits) in [
                 (target, target, true),
                 (target, other, true),
@@ -780,7 +765,7 @@ mod tests {
                 .unwrap();
         });
         let d = Driver::new(socket.to_string_lossy().into_owned());
-        let got = d.send("get_screen_size", &json!({})).await.unwrap();
+        let got = d.send("get_desktop_state", &json!({})).await.unwrap();
         assert_eq!(got["width"], 1280);
         daemon.await.unwrap();
     }
@@ -829,7 +814,7 @@ mod tests {
                 lines
             });
             let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
-            let got = d.call("get_screen_size", json!({})).await.unwrap();
+            let got = d.call("get_desktop_state", json!({})).await.unwrap();
             assert_eq!(got["structuredContent"]["width"], 1280);
             d.call("press_key", json!({"key": "a"})).await.unwrap();
             let lines = daemon.await.unwrap();
@@ -838,7 +823,7 @@ mod tests {
                 lines.iter().map(|l| &l["name"]).collect::<Vec<_>>(),
                 [
                     "start_session",
-                    "get_screen_size",
+                    "get_desktop_state",
                     "press_key",
                     "start_session",
                     "press_key"
@@ -924,13 +909,18 @@ mod tests {
         let socket = dir.path().join("cua.sock");
         let daemon = answering(&socket);
         let d = Arc::new(Driver::new(socket.to_string_lossy().into_owned()));
-        d.call("get_screen_size", json!({})).await.unwrap();
+        d.call("get_desktop_state", json!({})).await.unwrap();
         d.call("press_key", json!({"key": "a"})).await.unwrap();
         let lines = daemon.await.unwrap();
         let names: Vec<&Value> = lines.iter().map(|l| &l["name"]).collect();
         assert_eq!(
             names,
-            ["get_screen_size", "end_session", "press_key", "end_session"]
+            [
+                "get_desktop_state",
+                "end_session",
+                "press_key",
+                "end_session"
+            ]
         );
         let sessions: Vec<&Value> = lines.iter().map(|l| &l["args"]["session"]).collect();
         assert_eq!(sessions[0], sessions[1]);
